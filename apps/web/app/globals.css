@@ -1,0 +1,781 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * DESIGN_PROMPT.md §1.2 — the only file in the project containing a literal colour.
+ *
+ * Values are space-separated RGB channels so Tailwind can apply alpha modifiers:
+ * `bg-present-soft/18`, `border-line/60`, `fill-brand/12`.
+ */
+:root {
+  color-scheme: light;
+
+  /* Neutrals — cool grey-blue, sampled from the reel */
+  --canvas: 201 207 212; /* #C9CFD4 */
+  --surface: 232 235 238; /* #E8EBEE */
+  --raised: 244 246 248; /* #F4F6F8 */
+  --line: 183 192 199; /* #B7C0C7 */
+  --ink: 22 25 28; /* #16191C  11.5:1 */
+  --ink2: 64 72 77; /* #40484D   7.4:1 */
+  --ink3: 98 107 112; /* #626B70   4.6:1 */
+
+  /* Brand */
+  --brand: 61 111 165; /* #3D6FA5  fills, active nav, primary button */
+  --brand-ink: 47 92 138; /* #2F5C8A  brand-coloured TEXT and links */
+  --brand-sub: 91 135 184; /* #5B87B8  hover / focus ring */
+  --brand-wash: 221 229 238; /* #DDE5EE  selected row, chip background */
+
+  /* Status pairs: -soft fills, unsuffixed carries text */
+  --present-soft: 69 154 118; /* #459A76 */
+  --present: 53 118 91; /* #35765B  4.51:1 */
+  --absent-soft: 192 160 80; /* #C0A050 */
+  --absent: 126 103 45; /* #7E672D  4.54:1 */
+  --leave-soft: 178 84 79; /* #B2544F */
+  --leave: 143 63 59; /* #8F3F3B  6.0:1  */
+  --half-soft: 217 196 135; /* #D9C487 */
+  --half: 138 110 36; /* #8A6E24 */
+  --weekoff: 152 163 170; /* #98A3AA */
+  --holiday: 124 111 168; /* #7C6FA8 */
+
+  /* Punch actions */
+  --checkin: 36 64 110; /* #24406E navy   */
+  --checkout: 110 47 44; /* #6E2F2C maroon */
+
+  /*
+   * §8.3 chart series.
+   *
+   * FULL COLOURS, not the space-separated channels used above: Recharts takes these
+   * straight into a `fill` prop, which cannot apply Tailwind's alpha syntax. They are
+   * declared here rather than typed into Charts.tsx so this file stays the only place
+   * a literal colour lives — and so a series cannot silently drift from the palette.
+   *
+   * They are DELIBERATELY not the status tokens. On the card surface `absent` (#C0A050)
+   * and `half` (#D9C487) are a gold and a lighter gold — fine as separate chips, but
+   * indistinguishable as neighbouring segments of one stacked bar. The chart set pulls
+   * absent toward orange and half-day toward yellow so all four series separate, and
+   * every series still carries a letter in its tooltip for anyone who cannot use hue.
+   */
+  --chart-present: #459a76; /* green  */
+  --chart-absent: #cf7a29; /* orange */
+  --chart-leave: #b2544f; /* red    */
+  --chart-halfday: #cbab34; /* yellow */
+
+  --chart-salary: #3d6fa5; /* blue    */
+  --chart-pf: #a63d7a; /* magenta */
+  --chart-allowance: #7c6fa8; /* purple  */
+}
+
+/*
+ * §1.3 — dark mode inverts the NEUTRALS only and SWAPS THE STATUS PAIRS.
+ *
+ * On a dark surface the -soft values are the readable ones and the dark siblings
+ * become unusable. Swapping the variables means every existing `text-present` and
+ * `bg-present-soft` keeps working and stays legible — nothing has to be recoloured at
+ * the call site, and nothing can be forgotten.
+ */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+
+    --canvas: 18 23 27; /* #12171B */
+    --surface: 27 34 40; /* #1B2228 */
+    --raised: 35 43 50; /* #232B32 */
+    --line: 46 56 63; /* #2E383F */
+    --ink: 230 235 239; /* #E6EBEF */
+    --ink2: 186 196 203;
+    --ink3: 147 160 168; /* #93A0A8 */
+
+    --brand-wash: 30 44 60;
+    --brand-ink: 123 165 210; /* the link colour has to lighten, not darken */
+
+    /* The pair swap. Same hues, opposite roles. */
+    --present: 105 190 152;
+    --present-soft: 69 154 118;
+    --absent: 216 190 118;
+    --absent-soft: 192 160 80;
+    --leave: 214 128 122;
+    --leave-soft: 178 84 79;
+    --half: 226 209 158;
+    --half-soft: 217 196 135;
+
+    /* The chart series lighten too — the light-mode values are chosen against a white
+       card and go muddy on a dark one. Same hues, same order, same meanings. */
+    --chart-present: #69be98;
+    --chart-absent: #e0954a;
+    --chart-leave: #d6807a;
+    --chart-halfday: #e0c65a;
+
+    --chart-salary: #7ba5d2;
+    --chart-pf: #d07fae;
+    --chart-allowance: #a99bd4;
+  }
+}
+
+@layer base {
+  html {
+    /* §2 — Inter, with the system stack as fallback. No webfont request: it would
+       block first paint for a product whose landing page is measured on it. */
+    font-family: theme('fontFamily.sans');
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    background-color: theme('colors.canvas');
+    color: theme('colors.ink');
+  }
+
+  /* §9 — every interactive element has a visible focus ring at outline-offset 2px. */
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid theme('colors.brand-sub');
+    outline-offset: 2px;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * §4.6 Buttons — the raised pill.
+ *
+ * Four stacked layers on ONE element, which is why this is CSS and not a string of
+ * Tailwind utilities: a gradient border and a two-layer body cannot be expressed as
+ * arbitrary values without repeating the whole stack at every call site.
+ *
+ *   ring shine  ─┐ border-box   a light-top / dark-middle / light-bottom pass over the
+ *   ring base   ─┘              rim colour, so a 2px border reads as turned metal
+ *   body base   ─┐ padding-box  the flat variant colour
+ *   body dome   ─┘              dark at the top edge, lifting toward the bottom
+ *   ::after                     a radial bloom rising from under the label
+ *
+ * EVERY COLOUR COMES FROM A §1.2 TOKEN. A variant class only repoints --btn and
+ * --btn-ring; there is no variant that introduces a hue of its own, which is what keeps
+ * the set from drifting into a palette nobody chose. The gold-on-purple of the
+ * reference is deliberately NOT reproduced — the form is copied, the colour is ours.
+ *
+ * The white and black alphas are shading, not colour: they darken and lighten whatever
+ * token they sit over, so one stack serves navy, maroon, green and the pale secondary
+ * without a per-variant gradient.
+ * ------------------------------------------------------------------------ */
+@layer components {
+  .btn {
+    /* Variant inputs. --btn and --btn-ring take CHANNELS (they go through rgb() with
+       an alpha); --btn-top/--btn-bottom take finished colours. */
+    --btn: var(--brand);
+    --btn-ring: var(--brand-sub);
+    --btn-label: 255 255 255;
+    --btn-top: rgb(0 0 0 / 0.3);
+    --btn-bottom: rgb(255 255 255 / 0.14);
+    --btn-bloom: rgb(255 255 255 / 0.26);
+
+    position: relative;
+    /* Contains the ::after bloom's negative z-index, so it cannot escape and paint
+       under a neighbouring card. */
+    isolation: isolate;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+
+    /* §9 — 44px minimum tap target. min-height, not height: a two-line label on a
+       narrow phone grows the pill instead of overflowing it. */
+    min-height: 44px;
+    padding-inline: 1.25rem;
+    border: 2px solid transparent;
+    border-radius: 999px;
+
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    line-height: 1.2;
+    color: rgb(var(--btn-label));
+    text-shadow: 0 1px 1px rgb(0 0 0 / 0.28);
+
+    /*
+     * The gradient-border trick: the border is transparent, and the ring layers are
+     * clipped to the border box while the body layers stop at the padding box. Origin
+     * is the border box for all four so the dome runs edge to edge rather than
+     * restarting inside the rim.
+     */
+    background-origin: border-box;
+    background-clip: padding-box, padding-box, border-box, border-box;
+    background-image:
+      linear-gradient(180deg, var(--btn-top) 0%, transparent 46%, var(--btn-bottom) 100%),
+      linear-gradient(rgb(var(--btn)), rgb(var(--btn))),
+      linear-gradient(
+        180deg,
+        rgb(255 255 255 / 0.7) 0%,
+        rgb(255 255 255 / 0.06) 34%,
+        rgb(0 0 0 / 0.2) 66%,
+        rgb(255 255 255 / 0.45) 100%
+      ),
+      linear-gradient(rgb(var(--btn-ring)), rgb(var(--btn-ring)));
+
+    box-shadow:
+      /* the bright inner rim, just under the top of the ring */
+      inset 0 1px 0 rgb(255 255 255 / 0.22),
+      0 1px 2px rgb(16 25 32 / 0.2),
+      /* the cast glow is the button's OWN colour, not a neutral drop shadow */
+      0 10px 22px -10px rgb(var(--btn) / 0.6);
+
+    /* §5 — filter and transform only. Nothing here can trigger layout. */
+    transition:
+      filter 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  /*
+   * The bloom under the label.
+   *
+   * z-index -1 with isolation on the button paints it ABOVE the background layers and
+   * BELOW the label — the one ordering that lets a single element carry both a
+   * gradient body and a glow without a wrapper div at every call site.
+   */
+  .btn::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: radial-gradient(62% 120% at 50% 116%, var(--btn-bloom), transparent 70%);
+    pointer-events: none;
+  }
+
+  .btn:hover:not(:disabled) {
+    filter: brightness(1.12);
+  }
+
+  /* Pressed: the pill sinks INTO the rim — outer glow out, inner shadow in. */
+  .btn:active:not(:disabled) {
+    transform: translateY(1px);
+    box-shadow:
+      inset 0 2px 6px rgb(0 0 0 / 0.35),
+      0 1px 1px rgb(16 25 32 / 0.18);
+  }
+
+  /*
+   * §4.6 / §9 — disabled is desaturated AND flattened, never just faded. Opacity alone
+   * leaves the gloss and the glow intact, and a dimmed-but-shiny button still reads as
+   * pressable. The reason still has to be rendered in words by the caller.
+   */
+  .btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+    filter: saturate(0.3);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+  }
+
+  .btn:disabled::after {
+    opacity: 0;
+  }
+
+  /* ── Variants. Each one repoints two tokens; nothing else changes. ── */
+  .btn-primary {
+    --btn: var(--brand);
+    --btn-ring: var(--brand-sub);
+  }
+
+  .btn-checkin {
+    --btn: var(--checkin);
+    --btn-ring: var(--brand-sub);
+  }
+
+  .btn-checkout {
+    --btn: var(--checkout);
+    --btn-ring: var(--leave-soft);
+  }
+
+  .btn-danger {
+    --btn: var(--leave);
+    --btn-ring: var(--leave-soft);
+  }
+
+  .btn-success {
+    --btn: var(--present);
+    --btn-ring: var(--present-soft);
+  }
+
+  /*
+   * The pale sibling. The dome INVERTS — light at the top, faintly shaded at the
+   * bottom — because a dark-topped gradient on a near-white fill reads as a smudge
+   * rather than a curve. The bloom becomes a brand tint: white glows on white are
+   * invisible, and this keeps the secondary tied to the same palette as the primary.
+   */
+  .btn-secondary {
+    --btn: var(--raised);
+    --btn-ring: var(--line);
+    --btn-label: var(--ink);
+    --btn-top: rgb(255 255 255 / 0.7);
+    --btn-bottom: rgb(0 0 0 / 0.06);
+    --btn-bloom: rgb(var(--brand) / 0.12);
+
+    text-shadow: 0 1px 0 rgb(255 255 255 / 0.55);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.75),
+      0 1px 2px rgb(16 25 32 / 0.1),
+      0 8px 18px -12px rgb(16 25 32 / 0.35);
+  }
+
+  /*
+   * Chrome, not command: toolbar and dialog-close controls that need the pill's
+   * geometry so they line up with real buttons, but must not compete with them. The
+   * rim and fill arrive on hover only.
+   */
+  .btn-ghost {
+    --btn-label: var(--ink2);
+    --btn-bloom: transparent;
+
+    background-image: none;
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    text-shadow: none;
+    font-weight: 500;
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    filter: none;
+    color: rgb(var(--ink));
+    background-color: rgb(var(--raised));
+    border-color: rgb(var(--line) / 0.7);
+  }
+
+  .btn-ghost:active:not(:disabled) {
+    box-shadow: inset 0 2px 5px rgb(16 25 32 / 0.14);
+  }
+
+  .btn-ghost:disabled {
+    filter: none;
+  }
+
+  /*
+   * A ghost sitting ON a filled band — the phone header's brand blue, the sync pill.
+   *
+   * Plain `.btn-ghost` hovers to `raised`, a near-white that becomes a pale blob on a
+   * mid-blue header, and hovers its label to `ink`, which is nearly black on it. Both
+   * of those tokens are chosen against the page surface; over a filled band the only
+   * safe pair is white on a white scrim.
+   */
+  .btn-ghost.btn-on-fill {
+    --btn-label: 255 255 255;
+
+    border-color: rgb(255 255 255 / 0.25);
+  }
+
+  .btn-ghost.btn-on-fill:hover:not(:disabled) {
+    color: rgb(255 255 255);
+    background-color: rgb(255 255 255 / 0.14);
+    border-color: rgb(255 255 255 / 0.45);
+  }
+
+  /*
+   * "Not this one's turn" — distinct from disabled.
+   *
+   * The §3.4 punch pair draws BOTH halves at all times so the shape of the day stays
+   * legible, which means the unavailable half is on screen for most of the working day.
+   * At the disabled treatment's 45% it reads as broken rather than as waiting, and its
+   * hue — the navy or the maroon that tells you WHICH half it is — desaturates away.
+   *
+   * So: full opacity, full hue, but flat. No dome, no bloom, no cast glow, nothing that
+   * says "press me". The caller still renders the reason in words.
+   */
+  .btn-inert:disabled {
+    opacity: 1;
+    filter: none;
+    background-image: none;
+    background-color: rgb(var(--raised));
+    border-color: rgb(var(--line));
+    color: rgb(var(--ink3));
+    text-shadow: none;
+    box-shadow: none;
+  }
+
+  .btn-inert:disabled::after {
+    opacity: 0;
+  }
+
+  /* ── Sizes. The 44px floor is only relaxed where the control sits inside another
+     44px target (a table row, a segmented rail). ── */
+  .btn-sm {
+    min-height: 36px;
+    padding-inline: 0.875rem;
+    font-size: 12px;
+    letter-spacing: 0.02em;
+  }
+
+  .btn-lg {
+    min-height: 52px;
+    padding-inline: 1.75rem;
+    font-size: 15px;
+  }
+
+  .btn-block {
+    width: 100%;
+  }
+
+  /* Icon-only: a circle, because a 44px pill around a single glyph is a stadium. */
+  .btn-icon {
+    width: 44px;
+    padding-inline: 0;
+  }
+
+  /*
+   * The one shape exception: a tall stacked control (the §3.4 punch pair) where the
+   * label sits under an icon rather than beside it.
+   *
+   * 999px only draws a pill on a wide, short box. At 112px tall and ~160px wide the
+   * corner radius resolves to half the HEIGHT and the button turns into an oval with
+   * the icon crowded against the curve. Everything else — rim, dome, bloom, press —
+   * is unchanged; only the radius steps down.
+   */
+  .btn-tile {
+    border-radius: 20px;
+    flex-direction: column;
+    padding: 1rem;
+  }
+
+  .btn-icon.btn-sm {
+    width: 36px;
+  }
+
+  .btn-icon.btn-lg {
+    width: 52px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .btn:active:not(:disabled) {
+      transform: none;
+    }
+  }
+}
+
+/*
+ * §1.3 — the neutral variants need a dark-mode pass that the coloured ones do not.
+ *
+ * --brand, --checkin and --leave keep their channels in dark mode, so their domes
+ * still curve correctly. The pale secondary does not: white at 70% over the dark
+ * `raised` is a blown-out band, and the inset white rim becomes a hairline scar.
+ */
+@layer components {
+  @media (prefers-color-scheme: dark) {
+    .btn-secondary {
+      --btn-top: rgb(255 255 255 / 0.12);
+      --btn-bottom: rgb(0 0 0 / 0.22);
+      --btn-bloom: rgb(var(--brand-sub) / 0.16);
+
+      text-shadow: none;
+      box-shadow:
+        inset 0 1px 0 rgb(255 255 255 / 0.1),
+        0 1px 2px rgb(0 0 0 / 0.35),
+        0 8px 18px -12px rgb(0 0 0 / 0.6);
+    }
+  }
+}
+
+@layer utilities {
+  /*
+   * §2 — tabular figures EVERYWHERE a number sits in a column.
+   *
+   * Without this the roster visibly jitters on the 30-second refresh as proportional
+   * digits change width, which reads as the page reloading.
+   */
+  .tnum {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1;
+  }
+
+  /* §4.5 — week-off cells carry a diagonal hatch as well as their tint, so the state
+     survives greyscale printing and colour-blindness. */
+  .hatch {
+    background-image: repeating-linear-gradient(
+      45deg,
+      rgb(var(--ink3) / 0.14) 0 2px,
+      transparent 2px 6px
+    );
+  }
+
+  /* -------------------------------------------------------------------------
+   * The payslip's diagonal watermark.
+   *
+   * Plain CSS rather than Tailwind utilities because it is one cohesive piece of
+   * typography — rotated, repeated, clipped — and splitting it across a dozen
+   * arbitrary-value classes would make it unreadable and no shorter.
+   *
+   * Behind the content at low opacity, never over it: a watermark that obscures a
+   * figure on a payslip has defeated the document.
+   * ---------------------------------------------------------------------- */
+  .payslip-watermark {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-around;
+    transform: rotate(-30deg) scale(1.6);
+    transform-origin: center;
+    opacity: 0.06;
+    z-index: 0;
+  }
+
+  .payslip-watermark-row {
+    display: flex;
+    justify-content: space-around;
+    gap: 2rem;
+    white-space: nowrap;
+    font-weight: 700;
+    font-size: 1.5rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #101920;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Printing a payslip.
+ *
+ * The browser's own "Save as PDF" is the download, so print has to produce the
+ * document alone: no console chrome, no sidebar, no tab bar. Everything is hidden and
+ * the payslip is lifted out of the page flow to the top-left of the sheet.
+ * ------------------------------------------------------------------------ */
+@media print {
+  /*
+   * Hidden by DISPLAY, not by visibility.
+   *
+   * `visibility: hidden` keeps an element's box: the console chrome and the on-screen
+   * salary cards still occupied their full height, so the sheet was as tall as the
+   * whole page and the printer emitted a second, blank sheet after the payslip. The
+   * `print:hidden` utility on the chrome removes the boxes entirely; this only has to
+   * make sure nothing above the payslip contributes height of its own.
+   */
+  html,
+  body {
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #fff !important;
+  }
+
+  #payslip {
+    width: 100%;
+    padding: 0;
+  }
+
+  /* A page break inside a figure would split a total from the sum above it. */
+  #payslip table,
+  #payslip section {
+    break-inside: avoid;
+  }
+
+  /* Without this, browsers drop background graphics when printing "to save ink" —
+     and the watermark IS a background graphic, so the mark would vanish from the
+     one artefact it exists to mark. */
+  .payslip,
+  .payslip * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  @page {
+    margin: 14mm;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * §5 Motion
+ *
+ * Only transform and opacity are ever animated. Animating width/height/top forces
+ * layout on every frame, and §9 requires zero layout shift on the 30-second refresh.
+ * ------------------------------------------------------------------------ */
+
+@keyframes enter-page {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes enter-card {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* §4.7 — the sync-pending dot. One of only two elements permitted to loop. */
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* §5 — skeletons, never spinners. 1.4s shimmer at 8% alpha. */
+@keyframes shimmer {
+  from {
+    background-position: -180% 0;
+  }
+  to {
+    background-position: 180% 0;
+  }
+}
+
+.skeleton {
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(var(--ink3) / 0.08) 50%,
+    transparent 100%
+  );
+  background-size: 180% 100%;
+  animation: shimmer 1.4s linear infinite;
+}
+
+/* ---------------------------------------------------------------------------
+ * Landing page (§7)
+ *
+ * These three rules exist only on the marketing side. The console deliberately has no
+ * glass, no perspective and no scroll-linked anything — a payroll table is read, not
+ * admired, and a blurred backdrop over a dense grid costs a full-page composite on
+ * every scroll frame.
+ * ------------------------------------------------------------------------ */
+
+/*
+ * The glass navbar. `backdrop-filter` with an -webkit- prefix because Safari has
+ * never unprefixed it.
+ *
+ * The background is the brand at high alpha rather than white at low alpha: over the
+ * hero's radial wash a white scrim goes muddy grey, while the brand tint stays a
+ * deliberate colour. The header and the primary button are therefore NOT the same
+ * colour, which is what the two-colour rule asks for.
+ */
+.glass-header {
+  background-color: rgb(var(--checkin) / 0.72);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  backdrop-filter: saturate(180%) blur(14px);
+  border-bottom: 1px solid rgb(255 255 255 / 0.1);
+}
+
+/*
+ * The scroll-driven 3-D reveal.
+ *
+ * `animation-timeline: view()` is a progressive enhancement in the truest sense: in a
+ * browser without it the declaration is dropped, the animation never runs, and the
+ * element sits at its final state — which is the readable one. Nothing here is
+ * required for the page to work, which is why it is safe to run in CSS rather than
+ * through a scroll listener on the main thread.
+ */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    [data-scroll-3d] {
+      animation: scroll-3d linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 40%;
+      transform-origin: 50% 100%;
+      will-change: transform, opacity;
+    }
+  }
+}
+
+@keyframes scroll-3d {
+  from {
+    opacity: 0;
+    transform: perspective(1200px) translateY(48px) rotateX(12deg) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1200px) translateY(0) rotateX(0) scale(1);
+  }
+}
+
+/* §3.4 — the punch success wash. Fires once, never loops. */
+@keyframes punch-wash {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/*
+ * §3.4 — the live punch button's radiating wave.
+ *
+ * A THIRD looping element, against §4.7's rule of two (the sync dot and the live dot).
+ * Deliberate, and the reason is that the pair of punch buttons is the one place where
+ * "which of these can I press" has to be answerable without reading: the enabled one
+ * emits, the disabled one is still. The alternative — colour and opacity alone —
+ * fails for exactly the people §4.3 is written for.
+ *
+ * Transform and opacity only, so it composites and never triggers layout. The global
+ * prefers-reduced-motion block below stops it looping, and the button is fully legible
+ * without it: the wave is reinforcement, never the signal.
+ */
+@keyframes punch-wave {
+  /*
+   * The translate is part of every step ON PURPOSE.
+   *
+   * The ring is centred with `left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2`, and
+   * `transform` is a single property — an animation that sets only `scale()` REPLACES
+   * that centring translate for the whole run, dropping the ring half its own width
+   * down and right of the icon. Carrying the translate through each keyframe is what
+   * keeps it concentric while it grows.
+   */
+  0% {
+    transform: translate(-50%, -50%) scale(0.6);
+    opacity: 0.5;
+  }
+  70% {
+    opacity: 0;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.45);
+    opacity: 0;
+  }
+}
+
+/*
+ * §5, §9 — prefers-reduced-motion collapses ALL motion to opacity at 100ms.
+ *
+ * Not "reduces". A scroll-linked 3-D reveal and a per-character assembly are exactly
+ * what someone who asked their operating system for less motion is asking not to see.
+ * The finished state is always the default, so nothing here is required for the page
+ * to be readable.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 100ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 100ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Movement is removed entirely; only the fade survives. */
+  @keyframes enter-page {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes enter-card {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  .skeleton {
+    animation: none;
+  }
+}

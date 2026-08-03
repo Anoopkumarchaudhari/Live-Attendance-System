@@ -1,0 +1,292 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
+import { Card, Skeleton } from '../../../components/ui/primitives';
+import {
+  PeriodFilter,
+  monthPeriod,
+  type Period,
+} from '../../../components/console/PeriodFilter';
+import {
+  SalaryMonthCard,
+  SalarySummary,
+  SalaryTotal,
+  type SalaryPayload,
+} from '../../../components/console/SalaryBreakdown';
+import { PayslipDocument } from '../../../components/console/PayslipDocument';
+
+/**
+ * §8 Salary — the roster's pay for a period, and any one person's workings.
+ *
+ * The drill-down renders the SAME components the employee's own screen does, from the
+ * same response shape. An owner and an employee reading the same month therefore
+ * cannot be shown different numbers — which is the one thing a payroll screen must
+ * never do.
+ */
+
+interface RosterRow {
+  id: string;
+  name: string;
+  employeeCode: string | null;
+  department: string | null;
+  monthlySalary: string | null;
+  presentDays: number;
+  halfDays: number;
+  absentDays: number;
+  leaveDays: number;
+  payable: string | null;
+}
+
+interface Roster {
+  period: { from: string; to: string };
+  employees: RosterRow[];
+}
+
+export default function OwnerSalaryPage() {
+  const [period, setPeriod] = useState<Period | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const query = period ? `?from=${period.from}&to=${period.to}` : '';
+
+  const { data, error, loading } = useApi<Roster>(`/owner/salary${query}`);
+
+  useEffect(() => {
+    if (!period && data) setPeriod(monthPeriod(data.period.from.slice(0, 7)));
+  }, [data, period]);
+
+  if (loading && !data) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-10 w-48" />
+        <Skeleton className="h-64" />
+        <span role="status" className="sr-only">
+          Loading salaries…
+        </span>
+      </div>
+    );
+  }
+  if (error)
+    return (
+      <p role="alert" className="text-body text-leave">
+        {error}
+      </p>
+    );
+  if (!data) return null;
+
+  return (
+    <div className="space-y-6">
+      {/*
+       * The roster collapses for print.
+       *
+       * The drill-down is an overlay, so this page stays mounted behind it — and
+       * without this the printed payslip came out with the WHOLE COMPANY'S PAY on the
+       * sheet above it. One person's slip must carry one person's figures; handing
+       * somebody a document listing every colleague's salary is the worst possible
+       * version of this feature.
+       */}
+      <div className="space-y-6 print:hidden">
+        <header className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+              Salary
+            </h1>
+            <p className="mt-1 text-body text-ink3">
+              <span className="tnum">{data.period.from}</span> to{' '}
+              <span className="tnum">{data.period.to}</span>. Select anyone to see how
+              their figure is worked out.
+            </p>
+          </div>
+
+          {period && (
+            <PeriodFilter period={period} onChange={setPeriod} today={data.period.to} />
+          )}
+        </header>
+
+        <Card title="Payroll" meta={`${data.employees.length} on the roster`}>
+        {/* The table scrolls inside its own container so the page body never does.
+            `min-w` is what makes it actually scroll: without it five columns squeeze
+            into a 390px screen and every money figure wraps mid-number. */}
+        <div className="-mx-5 overflow-x-auto px-5">
+          <table className="w-full min-w-[40rem] text-body">
+            <thead className="bg-raised text-left font-mono text-label uppercase tracking-[0.08em] text-ink3">
+              <tr>
+                <th scope="col" className="px-4 py-2.5">ID</th>
+                <th scope="col" className="px-4 py-2.5">Name</th>
+                <th scope="col" className="px-4 py-2.5">Department</th>
+                <th scope="col" className="px-4 py-2.5 text-right">Set salary</th>
+                <th scope="col" className="px-4 py-2.5 text-right">Payable</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {data.employees.map((person) => (
+                <tr
+                  key={person.id}
+                  className="cursor-pointer transition-colors duration-micro hover:bg-raised"
+                  onClick={() => setOpenId(person.id)}
+                >
+                  <td className="px-4 py-3 font-mono text-label text-ink3">
+                    {person.employeeCode ?? '—'}
+                  </td>
+                  <td className="px-4 py-3">
+                    <button
+                      type="button"
+                      className="text-left font-medium text-ink underline-offset-2 hover:underline"
+                    >
+                      {person.name}
+                    </button>
+                    <span className="block text-label text-ink3">
+                      {person.presentDays}P · {person.halfDays}H · {person.absentDays}A
+                      · {person.leaveDays}L
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 text-ink3">{person.department ?? '—'}</td>
+                  <td className="tnum px-4 py-3 text-right text-ink2">
+                    {/* NULL is "not configured" and renders as a dash, never ₹0.00. */}
+                    {person.monthlySalary === null
+                      ? '—'
+                      : formatMoney(person.monthlySalary)}
+                  </td>
+                  <td className="tnum px-4 py-3 text-right font-medium text-ink">
+                    {person.payable === null ? '—' : formatMoney(person.payable)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        {data.employees.length === 0 && (
+          <p className="px-4 py-6 text-body text-ink3">Nobody is on the roster yet.</p>
+        )}
+        </Card>
+      </div>
+
+      {openId && period && (
+        <EmployeeSalary
+          userId={openId}
+          from={period.from}
+          to={period.to}
+          onClose={() => setOpenId(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * One person's workings, over the page's period.
+ *
+ * A full-screen sheet rather than a side drawer: this is a table of arithmetic, and it
+ * needs the width to be checkable line by line.
+ */
+function EmployeeSalary({
+  userId,
+  from,
+  to,
+  onClose,
+}: {
+  userId: string;
+  from: string;
+  to: string;
+  onClose: () => void;
+}) {
+  const [data, setData] = useState<SalaryPayload | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setData(null);
+    setError(null);
+    let cancelled = false;
+
+    void authedFetch<SalaryPayload>(`/owner/salary/${userId}?from=${from}&to=${to}`)
+      .then((result) => {
+        if (!cancelled) setData(result);
+      })
+      .catch(() => {
+        if (!cancelled) setError('Could not load that salary.');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [userId, from, to]);
+
+  return (
+    /*
+     * z-40 clears the mobile tab bar (z-30) rather than sitting under it, and the
+     * bottom padding keeps the last row off the home indicator on a phone.
+     *
+     * `print:static` matters: a fixed-position ancestor prints only its first screenful
+     * in some engines, and would clip a two-page payslip to whatever fitted the
+     * viewport.
+     */
+    <div className="fixed inset-0 z-40 overflow-y-auto bg-canvas print:static print:overflow-visible print:bg-white">
+      <div
+        className="mx-auto max-w-4xl px-4 py-6 print:max-w-none print:p-0"
+        style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 2rem)" }}
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4 print:hidden">
+          <div>
+            <h2 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+              {data?.employee.name ?? 'Salary'}
+            </h2>
+            <p className="mt-1 text-body text-ink3">
+              {data?.employee.employeeCode ?? '—'}
+              {data?.employee.department ? ` · ${data.employee.department}` : ''} ·{' '}
+              <span className="tnum">{from}</span> to <span className="tnum">{to}</span>
+            </p>
+          </div>
+          <div className="flex gap-2">
+            {data && (
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="btn btn-primary"
+              >
+                Download slip
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="btn btn-secondary"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <p role="alert" className="mt-6 text-body text-leave">
+            {error}
+          </p>
+        )}
+
+        {!data && !error && (
+          <div className="mt-6 space-y-4">
+            <Skeleton className="h-28" />
+            <Skeleton className="h-64" />
+          </div>
+        )}
+
+        {data && (
+          <div className="mt-6 space-y-6 print:hidden">
+            <SalarySummary totals={data.totals} />
+            {data.months.map((month) => (
+              <SalaryMonthCard key={month.period} month={month} />
+            ))}
+            {data.months.length > 1 && (
+              <SalaryTotal totals={data.totals} months={data.months.length} />
+            )}
+          </div>
+        )}
+
+        {data && (
+          <div className="hidden print:block">
+            <PayslipDocument data={data} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

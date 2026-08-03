@@ -1,0 +1,30 @@
+{
+  "name": "liveattendance",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@11.17.0",
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "eslint .",
+    "test": "turbo run test",
+    "format": "prettier --write \"**/*.{ts,tsx,md,json,yaml}\"",
+    "migrate": "node --env-file=.env scripts/migrate.mjs",
+    "guard:timezone": "node scripts/guard-timezone.mjs",
+    "migrate:status": "node --env-file=.env scripts/migrate.mjs --status"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "@liveattendance/config": "workspace:*",
+    "eslint": "^9.39.1",
+    "pg": "^8.22.0",
+    "prettier": "^3.6.2",
+    "turbo": "^2.5.8",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.4"
+  }
+}

@@ -1,0 +1,201 @@
+import Fastify, { type FastifyInstance } from 'fastify';
+import cors from '@fastify/cors';
+import helmet from '@fastify/helmet';
+import cookie from '@fastify/cookie';
+import { pathToFileURL } from 'node:url';
+import type { Pool } from 'pg';
+import type { Database as Db } from 'better-sqlite3';
+
+import { loadEnv, type Env } from './env.js';
+import { createPool } from './db/pool.js';
+import { assertRls } from './db/assertRls.js';
+import { errorHandlerPlugin } from './plugins/errorHandler.plugin.js';
+import { tenantContextPlugin } from './plugins/tenantContext.plugin.js';
+import { authPlugin } from './plugins/auth.plugin.js';
+import { rateLimitPlugin } from './plugins/rateLimit.plugin.js';
+import { createCompanyCache } from './services/company.service.js';
+import { createMailer, type Mailer } from './services/mail.service.js';
+import { createRulesCache } from './services/rules.service.js';
+import { createStorage, type Storage } from './services/storage.service.js';
+import { startScheduler } from './jobs/scheduler.js';
+import { authRoutes } from './routes/auth.routes.js';
+import { onboardingRoutes } from './routes/onboarding.routes.js';
+import { attendanceRoutes } from './routes/attendance.routes.js';
+import { syncRoutes } from './routes/sync.routes.js';
+import { ownerRoutes } from './routes/owner.routes.js';
+import { employeeRoutes } from './routes/employee.routes.js';
+import { openOutbox } from './offline/sqlite.js';
+import { WriteRouter } from './offline/writeRouter.js';
+
+export interface BuildResult {
+  app: FastifyInstance;
+  pool: Pool;
+  /** The API's SQLite handle, so tests can inspect the outbox directly. */
+  outbox: Db;
+}
+
+export interface BuildOverrides {
+  /**
+   * Substituted by the integration harness so tests can read the OTP that would
+   * have been emailed. Injecting it here beats reaching into the log stream: the
+   * seam is explicit, and nothing about the production path changes shape to
+   * accommodate the test.
+   */
+  mailer?: Mailer;
+  /** ':memory:' in tests, so each run starts with an empty outbox. */
+  outboxPath?: string;
+  /**
+   * Substituted in tests so the photo pipeline can be exercised without MinIO. The
+   * key-generation and prefix-verification logic is the part worth testing, and it is
+   * pure — the S3 client only signs and stores.
+   */
+  storage?: Storage;
+}
+
+export async function buildServer(env: Env, overrides: BuildOverrides = {}): Promise<BuildResult> {
+  const app = Fastify({
+    logger: {
+      level: env.NODE_ENV === 'production' ? 'info' : 'debug',
+      // Structured logs carry a request id and (once auth lands) a company id.
+      // Never a password, token, or decrypted field.
+      redact: {
+        paths: [
+          'req.headers.authorization',
+          'req.headers.cookie',
+          'res.headers["set-cookie"]',
+          '*.password',
+          '*.passwordHash',
+          '*.code',
+          '*.aadhaar',
+        ],
+        censor: '[redacted]',
+      },
+    },
+    trustProxy: true,
+  });
+
+  const pool = createPool(env, (err) =>
+    app.log.warn({ err }, 'idle database client errored; pool will replace it'),
+  );
+
+  await app.register(errorHandlerPlugin);
+  await app.register(helmet, { contentSecurityPolicy: env.NODE_ENV === 'production' });
+  await app.register(cors, {
+    origin: env.WEB_ORIGIN,
+    credentials: true,
+    // The plugin's default is GET,HEAD,POST — which makes the browser veto every
+    // PATCH/PUT/DELETE at preflight. The signup review step PATCHes, so its absence
+    // here surfaced as "could not reach the server" on an API that was up.
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
+  });
+  await app.register(cookie);
+  await app.register(rateLimitPlugin);
+  await app.register(tenantContextPlugin, {
+    pool,
+    statementTimeoutMs: env.PG_STATEMENT_TIMEOUT_MS,
+  });
+
+  // Created here and passed down, never module scope. A per-company cache reachable
+  // from module scope is invariant 10's failure mode: company B judged by company
+  // A's row, silently.
+  const companyCache = createCompanyCache();
+  // §6.7: an LRU keyed by company_id, created here and passed down. A module-level
+  // singleton would judge one company by another's cutoffs, silently.
+  const rulesCache = createRulesCache();
+  const storage = overrides.storage ?? createStorage(env);
+  const mailer = overrides.mailer ?? createMailer(env, (msg) => app.log.info(msg));
+
+  await app.register(authPlugin, { pool, companyCache, jwtSecret: env.JWT_SECRET });
+
+  // The API's own SQLite handle. The sync worker opens its own, in its own process —
+  // WAL is what lets both hold the file at once without the reader blocking the
+  // writer.
+  const outbox = overrides.outboxPath
+    ? openOutbox(overrides.outboxPath)
+    : openOutbox(env.SQLITE_PATH);
+  const writeRouter = new WriteRouter(outbox, pool, (message, err) =>
+    app.log.debug({ err }, message),
+  );
+
+  await app.register(
+    async (instance) => {
+      await authRoutes(instance, { pool, env, mailer, companyCache });
+      await onboardingRoutes(instance, { pool, env, mailer, companyCache });
+      await attendanceRoutes(instance, { writeRouter, rulesCache, storage, env });
+      await syncRoutes(instance, { db: outbox, pool });
+      await ownerRoutes(instance, { rulesCache, companyCache, storage });
+      await employeeRoutes(instance, { rulesCache, storage });
+    },
+    { prefix: '/api' },
+  );
+
+  /**
+   * Nightly jobs run in this process (unlike the sync worker, which must not).
+   *
+   * Off under NODE_ENV=test: cron timers would outlive each test file and keep the
+   * process alive, and the jobs are driven directly by their own tests anyway.
+   */
+  const scheduler =
+    env.NODE_ENV === 'test'
+      ? null
+      : startScheduler({
+          pool,
+          rulesCache,
+          storage,
+          log: (message, meta) => app.log.info(meta ?? {}, message),
+        });
+
+  app.addHook('onClose', async () => {
+    scheduler?.stop();
+    outbox.close();
+    await pool.end();
+  });
+
+  return { app, pool, outbox };
+}
+
+async function main(): Promise<void> {
+  const env = loadEnv();
+  const { app, pool } = await buildServer(env);
+
+  // Before listening, not after. A process that accepts traffic while isolation is
+  // broken has already leaked by the time anyone reads the log line.
+  await assertRls(pool);
+
+  const shutdown = async (signal: string) => {
+    app.log.info({ signal }, 'shutting down');
+    await app.close();
+    process.exit(0);
+  };
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+
+  /**
+   * On reload, tsx watch starts the replacement before the old process has released
+   * the port — on Windows that race reliably kills the new process with EADDRINUSE
+   * and leaves the API serving stale code (or nothing). Retrying for a few seconds
+   * lets the old listener finish dying instead of losing the reload to it.
+   */
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await app.listen({ port: env.API_PORT, host: '0.0.0.0' });
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'EADDRINUSE' && attempt < 20) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+// Only run when executed directly, so tests can import buildServer without listening.
+// String-comparing paths breaks on Windows separators; pathToFileURL normalises both.
+const entry = process.argv[1];
+if (entry && import.meta.url === pathToFileURL(entry).href) {
+  main().catch((err) => {
+    process.stderr.write(`Failed to start: ${(err as Error).message}\n`);
+    process.exit(1);
+  });
+}

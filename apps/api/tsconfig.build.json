@@ -1,0 +1,26 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "outDir": "dist",
+    "rootDir": "src",
+    "declaration": false
+
+    // MODULE SETTINGS ARE INHERITED ON PURPOSE — do not re-add NodeNext here.
+    //
+    // This file used to override module/moduleResolution to NodeNext while `typecheck`
+    // ran under the inherited Bundler resolution. Two resolvers over one source tree
+    // means a green typecheck proves nothing about the build, and it hid 23 errors:
+    // decimal.js ships a single .d.ts with no "type" field, so NodeNext reads it as
+    // CommonJS and types the default import as the module namespace — `new Decimal()`
+    // stops being constructable, while at runtime Node takes the "import" condition to
+    // decimal.mjs, whose default export is the class. The types were wrong, not the code.
+    //
+    // Emitting ESNext is safe for Node here because every relative import in src/
+    // already carries an explicit .js extension, so specifiers survive emit verbatim
+    // and resolve as real ESM. Keep it that way: extensionless relative imports would
+    // now compile and then fail at startup.
+  },
+  "include": ["src/**/*.ts"],
+  "exclude": ["tests/**/*"]
+}

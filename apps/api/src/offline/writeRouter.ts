@@ -1,0 +1,163 @@
+import type { Database as Db } from 'better-sqlite3';
+import type { Pool } from 'pg';
+import { INTENT_PUNCH_RECORD, applyIntent, type PunchRecordPayload } from './intents.js';
+
+/**
+ * The write router (§4.2).
+ *
+ *   1. INSERT into outbox, status 'pending'  (synchronous, cannot fail on a healthy disk)
+ *   2. upsert attendance_mirror so reads in this process see it immediately
+ *   3. RETURN to caller  <- the punch is now durable
+ *   4. fire-and-forget flush: success -> 'synced', failure -> leave 'pending'
+ *
+ * INVARIANT 3: a punch is durable before the HTTP response returns. SQLite insert
+ * first, PostgreSQL second, always. Step 3 is the commitment point — everything after
+ * it is opportunistic, and the drain worker is the safety net if it does not happen.
+ */
+
+export interface EnqueueContext {
+  companyId: string;
+  userId: string;
+  role: string;
+}
+
+export interface EnqueueResult {
+  outboxId: number;
+  /** False when the row is still pending — the caller reports this as `queued`. */
+  synced: boolean;
+  duplicate: boolean;
+}
+
+export class WriteRouter {
+  constructor(
+    private readonly db: Db,
+    private readonly pool: Pool,
+    private readonly onError: (message: string, err: unknown) => void,
+  ) {}
+
+  /**
+   * Records a punch durably and returns as soon as it is on disk.
+   *
+   * Deliberately not async up to the point of return: better-sqlite3 is synchronous,
+   * so by the time this function has built its result the row is committed. Awaiting
+   * a promise here would open a window where the process could die between "accepted"
+   * and "written".
+   */
+  enqueuePunch(ctx: EnqueueContext, payload: PunchRecordPayload): EnqueueResult {
+    const now = Date.now();
+
+    const existing = this.db
+      .prepare(`SELECT id, status FROM outbox WHERE client_event_id = ?`)
+      .get(payload.clientEventId) as { id: number; status: string } | undefined;
+
+    if (existing) {
+      // A retried request — the phone resending after a flaky response. Same event
+      // id, so it is the same punch, and re-queueing it would double the person's day.
+      return { outboxId: existing.id, synced: existing.status === 'synced', duplicate: true };
+    }
+
+    const info = this.db
+      .prepare(
+        `INSERT INTO outbox
+           (company_id, user_id, role, intent, payload, client_event_id,
+            status, next_attempt_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?)`,
+      )
+      .run(
+        ctx.companyId,
+        ctx.userId,
+        ctx.role,
+        INTENT_PUNCH_RECORD,
+        JSON.stringify(payload),
+        payload.clientEventId,
+        now,
+      );
+
+    const outboxId = Number(info.lastInsertRowid);
+
+    this.upsertMirror(ctx.companyId, payload.userId, payload.workDate, payload);
+
+    // Step 4. Not awaited: the caller already has a durable punch, and making them
+    // wait on PostgreSQL would reintroduce exactly the latency the outbox removes.
+    void this.flush(outboxId).catch((err) => this.onError('outbox flush failed', err));
+
+    return { outboxId, synced: false, duplicate: false };
+  }
+
+  /**
+   * Mirrors the day so this process can answer reads while PostgreSQL is unreachable.
+   * Best-effort and derived — the outbox is the record of truth, this is a cache.
+   */
+  private upsertMirror(
+    companyId: string,
+    userId: string,
+    workDate: string,
+    payload: PunchRecordPayload,
+  ): void {
+    const row = this.db
+      .prepare(
+        `SELECT row_json FROM attendance_mirror
+          WHERE company_id = ? AND user_id = ? AND work_date = ?`,
+      )
+      .get(companyId, userId, workDate) as { row_json: string } | undefined;
+
+    const current = row
+      ? (JSON.parse(row.row_json) as { punches?: unknown[] })
+      : { companyId, userId, workDate, punches: [] as unknown[] };
+
+    const punches = Array.isArray(current.punches) ? current.punches : [];
+    punches.push({
+      punchType: payload.punchType,
+      punchedAt: payload.punchedAt,
+      clientEventId: payload.clientEventId,
+      flagged: payload.flagged,
+    });
+
+    this.db
+      .prepare(
+        `INSERT INTO attendance_mirror (company_id, user_id, work_date, row_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (company_id, user_id, work_date) DO UPDATE
+           SET row_json = excluded.row_json, updated_at = excluded.updated_at`,
+      )
+      .run(companyId, userId, workDate, JSON.stringify({ ...current, punches }), Date.now());
+  }
+
+  /** Opportunistic single-row push. Failure is fine — the drain worker retries. */
+  private async flush(outboxId: number): Promise<void> {
+    const row = this.db
+      .prepare(`SELECT * FROM outbox WHERE id = ? AND status = 'pending'`)
+      .get(outboxId) as
+      | { id: number; company_id: string; intent: string; payload: string }
+      | undefined;
+    if (!row) return;
+
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // Same system context as the drain — the inline flush does exactly the same
+      // work, so it needs exactly the same visibility. See 0006_sync_context.sql.
+      await client.query(
+        `SELECT set_config('app.company_id', $1, true),
+                set_config('app.role', 'system', true)`,
+        [row.company_id],
+      );
+      await applyIntent(client, row.intent, row.payload);
+      await client.query('COMMIT');
+
+      this.db
+        .prepare(`UPDATE outbox SET status = 'synced', synced_at = ? WHERE id = ?`)
+        .run(Date.now(), row.id);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      // Left 'pending' on purpose. The drain worker owns retry policy; duplicating
+      // backoff logic here would mean two schedulers disagreeing about one row.
+      this.db
+        .prepare(`UPDATE outbox SET last_error = ? WHERE id = ?`)
+        .run(String((err as Error).message).slice(0, 500), row.id);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+}

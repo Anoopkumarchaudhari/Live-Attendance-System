@@ -1,0 +1,75 @@
+'use client';
+
+import { useApi } from '../../../lib/useApi';
+
+/**
+ * §9 Pending — the one screen an unapproved employee can reach.
+ *
+ * Status badge, company name, request date. Nothing else, and nothing else is
+ * reachable: the server refuses every other route for a pending account, so this page
+ * is not what enforces it.
+ */
+
+interface Status {
+  status: 'pending' | 'approved' | 'rejected' | 'inactive';
+  companyName: string;
+  requestedAt: string;
+  rejectionReason: string | null;
+}
+
+const BADGE: Record<string, { label: string; className: string }> = {
+  pending: { label: 'Awaiting approval', className: 'bg-absent-soft/18 text-absent' },
+  approved: { label: 'Approved', className: 'bg-present-soft/18 text-present' },
+  rejected: { label: 'Not approved', className: 'bg-leave-soft/18 text-leave' },
+  inactive: { label: 'No longer active', className: 'bg-raised text-ink2' },
+};
+
+export default function PendingPage() {
+  const { data, error, loading } = useApi<Status>('/me/status');
+
+  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
+  if (error) return <p className="text-body text-leave">{error}</p>;
+  if (!data) return null;
+
+  const badge = BADGE[data.status] ?? BADGE.pending;
+
+  return (
+    <div className="mx-auto max-w-md">
+      <div className="border border-line bg-surface p-6">
+        {/* A word alongside the colour — the badge must read without colour vision. */}
+        <p className={`inline-flex items-center gap-2 rounded-pill px-3 py-1 text-body font-medium ${badge?.className}`}>
+          <span aria-hidden="true">●</span>
+          {badge?.label}
+        </p>
+
+        <dl className="mt-5 space-y-3 text-body">
+          <div className="flex justify-between gap-4">
+            <dt className="text-ink3">Company</dt>
+            <dd className="font-medium text-ink">{data.companyName}</dd>
+          </div>
+          <div className="flex justify-between gap-4">
+            <dt className="text-ink3">Requested</dt>
+            <dd className="font-medium text-ink">
+              {new Date(data.requestedAt).toLocaleDateString()}
+            </dd>
+          </div>
+        </dl>
+
+        {data.status === 'pending' && (
+          <p className="mt-5 text-body leading-relaxed text-ink3">
+            Your employer has been notified. You cannot record attendance until they
+            approve you — check back here, or sign in again later.
+          </p>
+        )}
+
+        {data.status === 'rejected' && (
+          <p className="mt-5 text-body leading-relaxed text-ink3">
+            {data.rejectionReason
+              ? `Reason given: ${data.rejectionReason}`
+              : 'Your employer did not approve this request. Speak to them directly.'}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}

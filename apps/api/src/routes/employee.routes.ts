@@ -1,0 +1,845 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import Decimal from 'decimal.js';
+import {
+  EmployeeSelfUpdateRequest,
+  FaceEnrolRequest,
+  IsoDate,
+  LeaveRequestCreate,
+  PhotoChangeRequestCreate,
+} from '@liveattendance/shared';
+
+import { AppError } from '../plugins/errorHandler.plugin.js';
+import {
+  assertKeyBelongsToCompany,
+  PhotoKeyError,
+  type Storage,
+} from '../services/storage.service.js';
+import { localDateFor } from '../services/company.service.js';
+import { loadRules, type RulesCache } from '../services/rules.service.js';
+import { daysInMonth } from '../services/payroll.service.js';
+import { computeSalary, resolveSalaryRange } from '../services/salary.service.js';
+import { createLeaveRequest, fetchLeaveRequests } from '../db/queries/leave.queries.js';
+import {
+  createPhotoChangeRequest,
+  fetchMyPhotoChangeRequests,
+  PhotoRequestConflictError,
+  spendPhotoChangeApproval,
+} from '../db/queries/photoRequest.queries.js';
+import { writeAudit } from '../services/audit.service.js';
+
+interface Options {
+  rulesCache: RulesCache;
+  /** Needed to sign a short-lived URL for the profile photo. */
+  storage: Storage;
+}
+
+/**
+ * The employee console API (§9).
+ *
+ * EVERY QUERY HERE NAMES THE USER. It used to lean on the `self_or_owner` RLS policy
+ * instead, on the reasoning that the policy is the filter and a hand-written
+ * `WHERE user_id = ...` would only hide a missing context. That reasoning had a hole:
+ * the policy reads `app_is_owner() OR user_id = app_user_id()`, so it stops narrowing
+ * for an owner — and the owner is an employee of their own company. Their "your own
+ * record only" pages quietly filled with everyone's rows.
+ *
+ * RLS still bounds the COMPANY and is what makes a missing context fail closed. These
+ * filters bound the PERSON. Both, not either.
+ *
+ * Every route is behind `requireApproved`, so a pending employee reaches none of them
+ * — enforced on the SERVER, not by hiding links.
+ */
+export async function employeeRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
+  const { rulesCache, storage } = opts;
+  const approved = { preHandler: fastify.requireApproved };
+
+  function context(req: FastifyRequest) {
+    const tenant = req.tenant;
+    const company = req.company;
+    if (!tenant || !company) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+    return { tenant, company };
+  }
+
+  /** Who is doing this, for the audit row. The name is read, never taken from a token. */
+  async function actor(req: FastifyRequest) {
+    const { tenant } = context(req);
+    const name = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ name: string }>(
+        `SELECT name FROM users WHERE id = $1`,
+        [tenant.userId],
+      );
+      return rows[0]?.name ?? '';
+    });
+    return {
+      id: tenant.userId,
+      name,
+      role: tenant.role,
+      ip: req.ip,
+      userAgent: (req.headers['user-agent'] as string | undefined) ?? null,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // §9 Pending — the ONE screen a pending employee can reach.
+  //
+  // Behind requireAuth rather than requireApproved, because being pending is
+  // precisely the state it reports. Everything else is behind requireApproved.
+  // -------------------------------------------------------------------------
+  fastify.get('/me/status', { preHandler: fastify.requireAuth }, async (req) => {
+    const { tenant, company } = context(req);
+
+    const row = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{
+        status: string;
+        created_at: Date;
+        rejection_reason: string | null;
+      }>(`SELECT status, created_at, rejection_reason FROM users WHERE id = $1`, [tenant.userId]);
+      return rows[0] ?? null;
+    });
+
+    if (!row) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+
+    return {
+      status: row.status,
+      companyName: company.name,
+      requestedAt: new Date(row.created_at).toISOString(),
+      rejectionReason: row.rejection_reason,
+    };
+  });
+
+  // -------------------------------------------------------------------------
+  // §9 Profile — compensation READ-ONLY.
+  // -------------------------------------------------------------------------
+  fastify.get('/me/profile', approved, async (req) => {
+    const { tenant, company } = context(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        `SELECT id, name, email, phone, employee_code, department, joining_date,
+                address_state, address_district, address_full, aadhaar_last4, photo_key
+           FROM users WHERE id = $1`,
+        [tenant.userId],
+      );
+      const user = rows[0];
+      if (!user) throw new AppError(404, 'NOT_FOUND', 'Profile not found.');
+
+      /**
+       * A SIGNED, SHORT-LIVED URL — never the key, and never a public object.
+       *
+       * The bucket stays private, so a photo is only ever reachable through a link
+       * this server minted for this caller, and that link expires in minutes. Handing
+       * out the key instead would be handing out permanent access to anyone the URL
+       * was ever forwarded to.
+       *
+       * A signing failure is not a profile failure: the page renders with initials.
+       */
+      let photoUrl: string | null = null;
+      if (user.photo_key) {
+        try {
+          photoUrl = await storage.createDownloadUrl(String(user.photo_key));
+        } catch (err) {
+          req.log.warn({ err }, 'could not sign the profile photo URL');
+        }
+      }
+
+      /**
+       * NAMED, not left to RLS.
+       *
+       * `self_or_owner` reads `app_is_owner() OR user_id = app_user_id()`, so it stops
+       * narrowing the moment the caller is an owner — and the owner is an employee of
+       * their own company, with a code and a punch card, so they use this console too.
+       * Relying on the policy alone handed them whichever colleague's row sorted first
+       * under the heading "your pay".
+       *
+       * RLS still bounds the company; this bounds the person. Every /me/ query names
+       * the user for the same reason.
+       */
+      const { rows: compensation } = await client.query(
+        `SELECT monthly_salary, pf_percent, allowance, effective_from
+           FROM compensation
+          WHERE user_id = $1 AND effective_from <= current_date
+          ORDER BY effective_from DESC LIMIT 1`,
+        [tenant.userId],
+      );
+
+      return {
+        user: {
+          name: user.name,
+          email: String(user.email),
+          phone: user.phone,
+          employeeCode: user.employee_code,
+          department: user.department,
+          joiningDate: user.joining_date,
+          addressState: user.address_state,
+          addressDistrict: user.address_district,
+          addressFull: user.address_full,
+          // Only the last four are ever returned, and never from a list endpoint.
+          aadhaarLast4: user.aadhaar_last4,
+          photoUrl,
+        },
+        company: {
+          name: company.name,
+          companyCode: company.companyCode,
+          timezone: company.timezone,
+        },
+        /**
+         * READ-ONLY, and not merely in the UI: the update route below accepts no
+         * compensation field at all, and the app role has no UPDATE grant on the
+         * table. Salary is never employee-editable.
+         */
+        compensation: compensation[0]
+          ? {
+              monthlySalary: compensation[0].monthly_salary,
+              pfPercent: String(compensation[0].pf_percent),
+              allowance: String(compensation[0].allowance),
+              effectiveFrom: compensation[0].effective_from,
+            }
+          : null,
+      };
+    });
+  });
+
+  /** Editable: photo, phone, address. Nothing else — see EmployeeSelfUpdateRequest. */
+  fastify.patch('/me/profile', approved, async (req) => {
+    const { tenant } = context(req);
+    const body = EmployeeSelfUpdateRequest.parse(req.body);
+
+    await fastify.withTenant(tenant, async (client) => {
+      await client.query(
+        `UPDATE users
+            SET phone            = COALESCE($2, phone),
+                address_state    = COALESCE($3, address_state),
+                address_district = COALESCE($4, address_district),
+                address_full     = COALESCE($5, address_full),
+                photo_key        = COALESCE($6, photo_key),
+                updated_at = now()
+          WHERE id = $1`,
+        [
+          tenant.userId,
+          body.phone ?? null,
+          body.addressState ?? null,
+          body.addressDistrict ?? null,
+          body.addressFull ?? null,
+          body.photoKey ?? null,
+        ],
+      );
+    });
+
+    return { ok: true };
+  });
+
+  // -------------------------------------------------------------------------
+  // Face attendance — enrolment and the stored template
+  // -------------------------------------------------------------------------
+
+  /**
+   * What this device needs to verify the person in front of it.
+   *
+   * Returns the caller's OWN descriptor. That is deliberate and is what keeps this a
+   * 1:1 verification rather than a 1:N identification: the session already says who
+   * they claim to be, and the face check only confirms it. Shipping the whole roster's
+   * templates to a browser so it could work out who somebody is would be a far larger
+   * exposure to solve a question nobody asked.
+   */
+  fastify.get('/me/face', approved, async (req) => {
+    const { tenant } = context(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{
+        face_descriptor: number[] | null;
+        face_enrolled_at: Date | null;
+        photo_key: string | null;
+        name: string;
+        employee_code: string | null;
+        department: string | null;
+        joining_date: string | null;
+      }>(
+        `SELECT face_descriptor, face_enrolled_at, photo_key,
+                name, employee_code, department, joining_date::text AS joining_date
+           FROM users WHERE id = $1`,
+        [tenant.userId],
+      );
+
+      const row = rows[0];
+
+      /**
+       * THE PHOTO ITSELF, signed — not just a boolean.
+       *
+       * The profile screen shows what is on file next to the camera that would replace
+       * it, and the punch gate needs to know whether there is anything to match
+       * against before it opens a scanner at all. A short-lived signed link, because
+       * the bucket is private and a key would be permanent access.
+       */
+      let photoUrl: string | null = null;
+      if (row?.photo_key) {
+        try {
+          photoUrl = await storage.createDownloadUrl(String(row.photo_key));
+        } catch (err) {
+          req.log.warn({ err }, 'could not sign the face photo URL');
+        }
+      }
+
+      // Where a replacement stands, if one was ever asked for. Only the newest matters
+      // — the unique index allows at most one open at a time.
+      const requests = await fetchMyPhotoChangeRequests(client, tenant.userId);
+      const open = requests.find(
+        (r) => r.status === 'pending' || r.status === 'approved',
+      );
+
+      return {
+        enrolled: Boolean(row?.face_descriptor),
+        enrolledAt: row?.face_enrolled_at ? row.face_enrolled_at.toISOString() : null,
+        descriptor: row?.face_descriptor ?? null,
+        hasPhoto: Boolean(row?.photo_key),
+        photoUrl,
+        /**
+         * Whether this person may capture right now, and why not if they may not.
+         *
+         * Computed on the SERVER. The screen needs it to decide what to offer, but the
+         * enrolment route re-derives the same answer rather than trusting this — a
+         * flag sent to a browser is a suggestion, and the control it stands for is the
+         * one that stops somebody enrolling a colleague's face.
+         */
+        canCapture:
+          !row?.face_descriptor ||
+          tenant.role === 'owner' ||
+          open?.status === 'approved',
+        photoRequest: open
+          ? { id: open.id, status: open.status, createdAt: open.createdAt }
+          : null,
+        /** Owners answer to nobody, so they are never sent to a queue. */
+        needsApprovalToChange: tenant.role !== 'owner',
+        /**
+         * The record this face will be attached to, sent alongside.
+         *
+         * Enrolment is not a form to fill in — the person already exists, with a name,
+         * a code and a department. Showing those back before the camera opens is what
+         * makes "no photo on file" read as *your* record missing a photo rather than
+         * as a stranger being asked for a selfie, and it lets them catch immediately
+         * if they are signed in as somebody else.
+         */
+        person: {
+          name: row?.name ?? '',
+          employeeCode: row?.employee_code ?? null,
+          department: row?.department ?? null,
+          joiningDate: row?.joining_date ?? null,
+        },
+      };
+    });
+  });
+
+  /**
+   * Enrol, or replace an enrolment.
+   *
+   * THE FIRST ONE IS FREE; EVERY REPLACEMENT IS APPROVED.
+   *
+   * Re-enrolling had to stay possible — faces change, and a template that no longer
+   * matches its owner locks somebody out of their own attendance with no way back. But
+   * once a punch is matched against the stored face, whoever can silently replace it
+   * can enrol a colleague and hand over their attendance. That is the buddy-punching
+   * the face check exists to stop, arriving through the front door.
+   *
+   * So: nothing on file yet — capture, it is their own session and there is nothing to
+   * protect. Something on file — an owner must have opened a window first, and the
+   * approval is SPENT in the same transaction that uses it.
+   *
+   * Owners are exempt because there is nobody above them to ask. Their replacements
+   * land in the audit log instead, which is the record that would matter afterwards.
+   */
+  fastify.post('/me/face/enrol', approved, async (req) => {
+    const { tenant } = context(req);
+    const body = FaceEnrolRequest.parse(req.body);
+    const who = await actor(req);
+
+    // Same check as a punch photo: the client returns a key it was issued, and this is
+    // what stops it claiming one belonging to another company's storage prefix.
+    if (body.photoKey) {
+      try {
+        assertKeyBelongsToCompany(body.photoKey, tenant.companyId, 'profile');
+      } catch (err) {
+        if (err instanceof PhotoKeyError) {
+          throw new AppError(403, 'PHOTO_KEY_REJECTED', err.message);
+        }
+        throw err;
+      }
+    }
+
+    const enrol = (client: import('pg').PoolClient) =>
+      client.query(
+        `UPDATE users
+            SET face_descriptor  = $2::real[],
+                face_enrolled_at = now(),
+                face_consent_at  = now(),
+                photo_key        = COALESCE($3, photo_key),
+                updated_at       = now()
+          WHERE id = $1`,
+        [tenant.userId, body.descriptor, body.photoKey ?? null],
+      );
+
+    const { rows: before } = await fastify.withTenant(tenant, (client) =>
+      client.query<{ has_face: boolean }>(
+        `SELECT face_descriptor IS NOT NULL AS has_face FROM users WHERE id = $1`,
+        [tenant.userId],
+      ),
+    );
+    const replacing = before[0]?.has_face === true;
+
+    // First photo, or an owner replacing their own: the caller's own context is enough,
+    // and it is the narrowest one available.
+    if (!replacing || tenant.role === 'owner') {
+      await fastify.withTenant(tenant, async (client) => {
+        await enrol(client);
+        if (replacing) {
+          await writeAudit(client, tenant.companyId, {
+            actorId: who.id,
+            actorName: who.name,
+            actorRole: who.role,
+            action: 'face.replace',
+            entity: 'users',
+            entityId: tenant.userId,
+            after: { self: true, approvedBy: null },
+            ip: who.ip,
+            userAgent: who.userAgent,
+          });
+        }
+      });
+      return { ok: true, enrolled: true };
+    }
+
+    /*
+     * An employee replacing an existing face. ONE TRANSACTION, deliberately.
+     *
+     * Spending the approval and writing the new template must commit together. Split
+     * across two transactions they can disagree in both directions: the template
+     * replaced with the approval still open (a second free replacement), or the
+     * approval burnt with the template unchanged (the employee has to ask again for
+     * something they never got).
+     *
+     * Runs under withCompany — a SYSTEM context — because `owner_decides` gates every
+     * UPDATE on photo_change_requests and an employee context cannot satisfy it. Same
+     * reasoning as 0009: 'system' is unforgeable from a token, and the authorisation
+     * happened above. Both statements still name this user explicitly, so the widened
+     * context cannot reach anybody else's row.
+     */
+    const spent = await fastify.withCompany(tenant.companyId, async (client) => {
+      const requestId = await spendPhotoChangeApproval(client, tenant.userId);
+      if (!requestId) return null;
+
+      await enrol(client);
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: who.role,
+        action: 'face.replace',
+        entity: 'users',
+        entityId: tenant.userId,
+        after: { self: false, photoChangeRequestId: requestId },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+      return requestId;
+    });
+
+    if (!spent) {
+      throw new AppError(
+        403,
+        'PHOTO_CHANGE_NOT_APPROVED',
+        'Your photo is already set. Ask your employer to approve a photo update before taking a new one.',
+      );
+    }
+
+    return { ok: true, enrolled: true, photoChangeRequestId: spent };
+  });
+
+  // -------------------------------------------------------------------------
+  // Photo change requests — see 0012
+  // -------------------------------------------------------------------------
+
+  /** Where the caller's own requests stand. */
+  fastify.get('/me/photo-request', approved, async (req) => {
+    const { tenant } = context(req);
+    return fastify.withTenant(tenant, async (client) => ({
+      requests: await fetchMyPhotoChangeRequests(client, tenant.userId),
+    }));
+  });
+
+  /**
+   * Ask to replace the photo on file.
+   *
+   * Refused for owners, rather than silently accepted and left in a queue nobody
+   * decides: an owner can already replace their own, so a request from one would sit
+   * pending forever and read as a system that had lost it.
+   */
+  fastify.post('/me/photo-request', approved, async (req, reply) => {
+    const { tenant } = context(req);
+    const body = PhotoChangeRequestCreate.parse(req.body);
+
+    if (tenant.role === 'owner') {
+      throw new AppError(
+        409,
+        'NO_APPROVAL_NEEDED',
+        'You can replace your own photo from your profile — there is nobody to ask.',
+      );
+    }
+
+    try {
+      const request = await fastify.withTenant(tenant, (client) =>
+        createPhotoChangeRequest(client, {
+          companyId: tenant.companyId,
+          userId: tenant.userId,
+          reason: body.reason,
+        }),
+      );
+      reply.code(201);
+      return { ok: true, request };
+    } catch (err) {
+      if (err instanceof PhotoRequestConflictError) {
+        throw new AppError(409, 'REQUEST_ALREADY_OPEN', err.message);
+      }
+      throw err;
+    }
+  });
+
+  /**
+   * Withdraw the face template.
+   *
+   * Biometric data has to be erasable on request, so this is a route rather than a
+   * support ticket. All three columns clear together — the CHECK constraint requires
+   * it, and half an enrolment is a record nobody could account for.
+   */
+  fastify.delete('/me/face', approved, async (req) => {
+    const { tenant } = context(req);
+
+    await fastify.withTenant(tenant, async (client) => {
+      await client.query(
+        `UPDATE users
+            SET face_descriptor = NULL, face_enrolled_at = NULL, face_consent_at = NULL,
+                updated_at = now()
+          WHERE id = $1`,
+        [tenant.userId],
+      );
+    });
+
+    return { ok: true, enrolled: false };
+  });
+
+  // -------------------------------------------------------------------------
+  // §9 Dashboard
+  // -------------------------------------------------------------------------
+  fastify.get('/me/dashboard', approved, async (req) => {
+    const { tenant, company } = context(req);
+    const query = req.query as Record<string, string | undefined>;
+
+    const today = localDateFor(company.timezone);
+    const period = query.period ?? today.slice(0, 7);
+    const from = `${period}-01`;
+    const to = `${period}-${String(daysInMonth(period)).padStart(2, '0')}`;
+    IsoDate.parse(from);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+
+      const { rows: todayRows } = await client.query(
+        `SELECT day_status, live_status, first_in, last_out, worked_minutes
+           FROM attendance WHERE user_id = $2 AND work_date = $1`,
+        [today, tenant.userId],
+      );
+
+      /**
+       * Delegated to computeSalary rather than assembled here.
+       *
+       * This used to build one crude segment of its own — no mid-month raise splitting,
+       * and after formula version 2 it would also have needed its own copy of the
+       * week-off derivation. Two assemblies of the same inputs is how the dashboard and
+       * the salary screen start quoting different figures for the same month. One call,
+       * one answer.
+       */
+      const salary = await computeSalary(client, {
+        userId: tenant.userId,
+        from,
+        to,
+        weekOffDays: rules?.weekOffDays ?? [],
+        paidLeavePerMonth: rules?.paidLeavePerMonth ?? 0,
+      });
+      const totals = salary.totals;
+
+      const { rows: calendar } = await client.query(
+        `SELECT work_date, day_status, first_in, last_out
+           FROM attendance
+          WHERE user_id = $3 AND work_date BETWEEN $1 AND $2
+          ORDER BY work_date`,
+        [from, to, tenant.userId],
+      );
+
+      const leave = await fetchLeaveRequests(client, tenant.userId);
+
+      return {
+        today,
+        timezone: company.timezone,
+        period,
+        todayStatus: todayRows[0]
+          ? {
+              dayStatus: todayRows[0].day_status,
+              liveStatus: todayRows[0].live_status,
+              firstIn: todayRows[0].first_in ? new Date(todayRows[0].first_in).toISOString() : null,
+              lastOut: todayRows[0].last_out ? new Date(todayRows[0].last_out).toISOString() : null,
+              workedMinutes: todayRows[0].worked_minutes,
+            }
+          : null,
+        pendingLeave: leave.filter((l) => l.status === 'pending'),
+        totals: {
+          presentDays: totals.presentDays,
+          halfDays: totals.halfDays,
+          absentDays: totals.absentDays,
+          leaveDays: totals.leaveDays,
+          paidLeaveDays: totals.paidLeaveDays,
+          weekOffDays: totals.weekOffDays,
+          holidayDays: totals.holidayDays,
+          // NULL when no salary has been set — an em dash, never a zero (§5.5).
+          monthlySalary: salary.months[salary.months.length - 1]?.monthlySalary ?? null,
+          payable: totals.payable,
+          pfAmount: totals.pfAmount,
+          allowance: totals.allowance,
+        },
+        calendar: calendar.map((row) => ({
+          date: row.work_date as string,
+          dayStatus: row.day_status as string,
+          firstIn: row.first_in ? new Date(row.first_in).toISOString() : null,
+          lastOut: row.last_out ? new Date(row.last_out).toISOString() : null,
+        })),
+      };
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // §9 Attendance — today plus five days. READ-ONLY.
+  //
+  // No user_id predicate: self_or_owner returns only this employee's rows. That is
+  // the DoD item — verified at the database level, not by a WHERE clause.
+  // -------------------------------------------------------------------------
+  fastify.get('/me/attendance', approved, async (req) => {
+    const { tenant, company } = context(req);
+    const query = req.query as Record<string, string | undefined>;
+
+    const today = localDateFor(company.timezone);
+    const to = query.to ?? today;
+    const from = query.from ?? shiftDays(to, -5);
+    IsoDate.parse(from);
+    IsoDate.parse(to);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        `SELECT a.id, a.work_date, a.first_in, a.last_out, a.worked_minutes,
+                a.day_status, a.live_status, a.is_late, a.late_by_minutes,
+                a.edited_at, a.edit_reason, e.name AS edited_by_name
+           FROM attendance a
+           LEFT JOIN users e ON e.id = a.edited_by
+          WHERE a.user_id = $3 AND a.work_date BETWEEN $1 AND $2
+          ORDER BY a.work_date DESC`,
+        [from, to, tenant.userId],
+      );
+
+      return {
+        today,
+        timezone: company.timezone,
+        period: { from, to },
+        rows: rows.map((row) => ({
+          id: row.id,
+          workDate: row.work_date,
+          firstIn: row.first_in ? new Date(row.first_in).toISOString() : null,
+          lastOut: row.last_out ? new Date(row.last_out).toISOString() : null,
+          workedMinutes: row.worked_minutes,
+          dayStatus: row.day_status,
+          liveStatus: row.live_status,
+          isLate: row.is_late,
+          lateByMinutes: row.late_by_minutes,
+          // Corrections are visible to the affected employee, with the reason —
+          // that is what makes owner edits accountable rather than silent.
+          edited: row.edited_at
+            ? {
+                by: row.edited_by_name,
+                at: new Date(row.edited_at).toISOString(),
+                reason: row.edit_reason,
+              }
+            : null,
+        })),
+      };
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // §9 Live — the employee REQUESTS leave; the owner RECORDS it.
+  // -------------------------------------------------------------------------
+  fastify.get('/me/leave', approved, async (req) => {
+    const { tenant } = context(req);
+    return fastify.withTenant(tenant, async (client) => ({
+      requests: await fetchLeaveRequests(client, tenant.userId),
+    }));
+  });
+
+  fastify.post('/me/leave', approved, async (req, reply) => {
+    const { tenant } = context(req);
+    const body = LeaveRequestCreate.parse(req.body);
+
+    try {
+      const id = await fastify.withTenant(tenant, (client) =>
+        createLeaveRequest(client, {
+          companyId: tenant.companyId,
+          userId: tenant.userId,
+          fromDate: body.fromDate,
+          toDate: body.toDate,
+          leaveType: body.leaveType,
+          reason: body.reason,
+        }),
+      );
+      return reply.status(201).send({ id, status: 'pending' });
+    } catch (err) {
+      // 23P01 is the no_overlapping_leave exclusion constraint. The database refuses
+      // it under any concurrency, which is what v1's application-level check could
+      // not do.
+      if ((err as { code?: string }).code === '23P01') {
+        throw new AppError(
+          409,
+          'OVERLAPPING_LEAVE',
+          'You already have approved leave covering one of those days.',
+        );
+      }
+      throw err;
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // §9 Rules — read-only. "Exists to make disputes rarer."
+  // -------------------------------------------------------------------------
+  fastify.get('/me/rules', approved, async (req) => {
+    const { tenant, company } = context(req);
+    const rules = await fastify.withTenant(tenant, (client) =>
+      loadRules(client, rulesCache, tenant.companyId, company.timezone),
+    );
+    if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+    // Deliberately a SUBSET. The employee-facing view answers "what am I judged by",
+    // so it carries the cutoffs and the fence — and not emp_id_next or the company
+    // defaults, which are the owner's operational settings.
+    return {
+      weekOffDays: rules.weekOffDays,
+      workdayStart: rules.workdayStart,
+      halfDayAfter: rules.halfDayAfter,
+      absentAfter: rules.absentAfter,
+      minFullDayMinutes: rules.minFullDayMinutes,
+      geofence: {
+        label: rules.geofence.label,
+        lat: rules.geofence.lat,
+        lng: rules.geofence.lng,
+        radiusM: rules.geofence.radiusM,
+        strict: rules.geofence.strict,
+      },
+      // The Live page needs this to decide whether to load the face models at all.
+      requireFacePunch: rules.requireFacePunch,
+      paidLeavePerMonth: rules.paidLeavePerMonth,
+      defaultPfPercent: rules.defaultPfPercent,
+      defaultAllowance: rules.defaultAllowance,
+      timezone: rules.timezone,
+    };
+  });
+
+  /**
+   * §9 Salary — the worked breakdown for any range, plus what it comes to.
+   *
+   * Live, not frozen: this shows the month AS IT STANDS, which is the question
+   * somebody has mid-month. /me/payroll remains the record of what was actually paid
+   * once a month is snapshotted, and the two agree because both go through
+   * computePayroll rather than reimplementing the arithmetic.
+   */
+  fastify.get('/me/salary', approved, async (req) => {
+    const { tenant, company } = context(req);
+    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, localDateFor(company.timezone));
+
+    return fastify.withTenant(tenant, async (client) => {
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+      const salary = await computeSalary(client, {
+        userId: tenant.userId,
+        from,
+        to,
+        weekOffDays: rules.weekOffDays,
+        paidLeavePerMonth: rules.paidLeavePerMonth,
+      });
+
+      const { rows } = await client.query<{
+        name: string;
+        employee_code: string | null;
+        department: string | null;
+        joining_date: string | null;
+      }>(
+        `SELECT name, employee_code, department, joining_date::text AS joining_date
+           FROM users WHERE id = $1`,
+        [tenant.userId],
+      );
+
+      return {
+        employee: {
+          id: tenant.userId,
+          name: rows[0]?.name ?? '',
+          employeeCode: rows[0]?.employee_code ?? null,
+          department: rows[0]?.department ?? null,
+          joiningDate: rows[0]?.joining_date ?? null,
+        },
+        company: {
+          name: company.name,
+          companyCode: company.companyCode,
+          timezone: company.timezone,
+        },
+        ...salary,
+      };
+    });
+  });
+
+  /** Payable for a period, computed with the same engine the payslip uses. */
+  fastify.get('/me/payroll', approved, async (req) => {
+    const { tenant, company } = context(req);
+    const query = req.query as Record<string, string | undefined>;
+    const period = query.period ?? localDateFor(company.timezone).slice(0, 7);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        `SELECT period, present_days, half_days, absent_days, leave_days,
+                gross_earned, pf_amount, allowance, payable, warning_flags
+           FROM payroll_snapshots WHERE user_id = $2 AND period = $1`,
+        [period, tenant.userId],
+      );
+
+      const snapshot = rows[0];
+      return {
+        period,
+        // Reports read the snapshot, never a recomputation — a frozen month is what
+        // was actually paid.
+        frozen: Boolean(snapshot),
+        payable: snapshot ? (snapshot.payable as string | null) : null,
+        breakdown: snapshot
+          ? {
+              presentDays: Number(snapshot.present_days),
+              halfDays: Number(snapshot.half_days),
+              absentDays: Number(snapshot.absent_days),
+              leaveDays: Number(snapshot.leave_days),
+              grossEarned: String(snapshot.gross_earned),
+              pfAmount: String(snapshot.pf_amount),
+              allowance: String(snapshot.allowance),
+              warningFlags: snapshot.warning_flags as string[],
+            }
+          : null,
+      };
+    });
+  });
+}
+
+/** Plain calendar arithmetic in UTC, so no host zone can shift a day key. */
+function shiftDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+/** Kept for the dashboard's money formatting contract. */
+export const MONEY_ZERO = new Decimal(0).toFixed(2);

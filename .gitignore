@@ -1,0 +1,22 @@
+node_modules/
+dist/
+.next/
+.turbo/
+out/
+
+# Secrets. .env.example is checked in; .env never is.
+.env
+.env.local
+.env.*.local
+
+# SQLite outbox — a persistent volume in production, local noise in dev.
+*.db
+*.db-wal
+*.db-shm
+
+coverage/
+*.log
+.DS_Store
+
+# Working notes and generated documentation — kept local, not part of the repo.
+docs/

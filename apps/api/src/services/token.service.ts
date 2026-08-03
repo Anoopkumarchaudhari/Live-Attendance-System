@@ -1,0 +1,135 @@
+import jwt from 'jsonwebtoken';
+import { randomUUID } from 'node:crypto';
+import {
+  ACCESS_TOKEN_TTL_SECONDS,
+  ONBOARDING_TOKEN_TTL_SECONDS,
+  REFRESH_TOKEN_TTL_SECONDS,
+  AccessTokenClaims,
+  OnboardingTokenClaims,
+  RefreshTokenClaims,
+} from '@liveattendance/shared';
+
+/**
+ * One JWT_SECRET for all three token types. v1 used a per-tenant secret; that is
+ * unnecessary here because the companyId claim is only trusted after verification
+ * and RLS derives its predicate from the verified value.
+ *
+ * `typ` is checked on every verify. Without it, a 7-day refresh token would be
+ * accepted as a 15-minute access token — same signature, same secret, and the whole
+ * point of the short access TTL evaporates.
+ */
+
+const ALGORITHM = 'HS256' as const;
+const ISSUER = 'liveattendance';
+
+export interface AccessPayload {
+  sub: string;
+  role: 'owner' | 'employee';
+  companyId: string;
+  employeeCode: string | null;
+}
+
+export interface RefreshPayload {
+  sub: string;
+  companyId: string;
+  jti: string;
+}
+
+export interface OnboardingPayload {
+  email: string;
+  step: number;
+}
+
+export class TokenError extends Error {
+  constructor(
+    message: string,
+    readonly reason: 'expired' | 'invalid',
+  ) {
+    super(message);
+    this.name = 'TokenError';
+  }
+}
+
+export function signAccessToken(secret: string, payload: AccessPayload): string {
+  return jwt.sign({ ...payload, typ: 'access' }, secret, {
+    algorithm: ALGORITHM,
+    issuer: ISSUER,
+    expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+  });
+}
+
+export function signRefreshToken(
+  secret: string,
+  payload: Omit<RefreshPayload, 'jti'>,
+): { token: string; jti: string; expiresAt: Date } {
+  const jti = randomUUID();
+  const token = jwt.sign({ ...payload, jti, typ: 'refresh' }, secret, {
+    algorithm: ALGORITHM,
+    issuer: ISSUER,
+    expiresIn: REFRESH_TOKEN_TTL_SECONDS,
+  });
+  return { token, jti, expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000) };
+}
+
+export function signOnboardingToken(secret: string, payload: OnboardingPayload): string {
+  return jwt.sign({ ...payload, typ: 'onboarding' }, secret, {
+    algorithm: ALGORITHM,
+    issuer: ISSUER,
+    expiresIn: ONBOARDING_TOKEN_TTL_SECONDS,
+  });
+}
+
+/**
+ * `algorithms` is pinned. Without it, jsonwebtoken will honour whatever `alg` the
+ * token header claims — including `none`, which makes every signature optional.
+ */
+function verify(secret: string, token: string): Record<string, unknown> {
+  try {
+    const decoded = jwt.verify(token, secret, { algorithms: [ALGORITHM], issuer: ISSUER });
+    if (typeof decoded === 'string') throw new TokenError('Token payload is not an object', 'invalid');
+    return decoded as Record<string, unknown>;
+  } catch (e) {
+    if (e instanceof TokenError) throw e;
+    const name = (e as Error).name;
+    throw new TokenError(
+      name === 'TokenExpiredError' ? 'Token has expired' : 'Token is not valid',
+      name === 'TokenExpiredError' ? 'expired' : 'invalid',
+    );
+  }
+}
+
+export function verifyAccessToken(secret: string, token: string): AccessPayload {
+  const parsed = AccessTokenClaims.safeParse(verify(secret, token));
+  if (!parsed.success) throw new TokenError('Not an access token', 'invalid');
+  return {
+    sub: parsed.data.sub,
+    role: parsed.data.role,
+    companyId: parsed.data.companyId,
+    employeeCode: parsed.data.employeeCode,
+  };
+}
+
+export function verifyRefreshToken(secret: string, token: string): RefreshPayload {
+  const parsed = RefreshTokenClaims.safeParse(verify(secret, token));
+  if (!parsed.success) throw new TokenError('Not a refresh token', 'invalid');
+  return { sub: parsed.data.sub, companyId: parsed.data.companyId, jti: parsed.data.jti };
+}
+
+export function verifyOnboardingToken(secret: string, token: string): OnboardingPayload {
+  const parsed = OnboardingTokenClaims.safeParse(verify(secret, token));
+  if (!parsed.success) throw new TokenError('Not an onboarding token', 'invalid');
+  return { email: parsed.data.email, step: parsed.data.step };
+}
+
+/** httpOnly + Secure + SameSite=Strict, per §3.1. Never readable from JavaScript. */
+export const REFRESH_COOKIE_NAME = 'la_refresh';
+
+export function refreshCookieOptions(isProduction: boolean) {
+  return {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: 'strict' as const,
+    path: '/api/auth',
+    maxAge: REFRESH_TOKEN_TTL_SECONDS,
+  };
+}

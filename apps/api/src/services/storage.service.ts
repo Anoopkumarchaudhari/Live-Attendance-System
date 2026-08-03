@@ -1,0 +1,207 @@
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import { randomUUID } from 'node:crypto';
+import type { Env } from '../env.js';
+
+/**
+ * Punch photos (§6.6).
+ *
+ * INVARIANT 9: image bytes NEVER traverse the API server. 2,000 punches × 80 KB is
+ * 160 MB; routing that through Node means 16 MB/s in, 16 MB/s straight back out, and
+ * 160 MB of buffers resident during the exact fifteen minutes the product has to
+ * work. The client PUTs directly to R2 and sends only the key.
+ *
+ *   1. POST /api/attendance/upload-url  -> presigned PUT URL   (~200 bytes)
+ *   2. PUT  https://<acct>.r2.cloudflarestorage.com/...        <- 80 KB DIRECT
+ *   3. POST /api/attendance/check-in    -> { photoKey, ... }   (~400 bytes)
+ */
+
+export const PRESIGNED_UPLOAD_TTL_SECONDS = 300;
+export const SIGNED_DOWNLOAD_TTL_SECONDS = 300;
+
+/** A 400 px JPEG at quality 72 is ~40–80 KB. Anything past this is not that. */
+export const MAX_PHOTO_BYTES = 512 * 1024;
+
+export interface Storage {
+  createUploadUrl(input: {
+    companyId: string;
+    userId: string;
+    workDate: string;
+    contentLength: number;
+    purpose: PhotoKind;
+  }): Promise<{ url: string; photoKey: string; punchId: string; expiresAt: string }>;
+  createDownloadUrl(photoKey: string): Promise<string>;
+  headObject(photoKey: string): Promise<{ exists: boolean; contentLength: number }>;
+  /**
+   * Returns the keys that were ACTUALLY deleted, not a count.
+   *
+   * A count cannot say *which* ones succeeded, and the caller needs that: it nulls
+   * the key only for objects that are genuinely gone. With a count it can only
+   * assume the successes were a prefix of the input, which they are not when the
+   * third of five fails — it would then blank a live object's key (orphaning it
+   * forever) and leave a deleted object's key pointing at nothing.
+   */
+  deleteObjects(photoKeys: string[]): Promise<string[]>;
+}
+
+/**
+ * THE SERVER GENERATES THE KEY. Never accept a client-chosen path.
+ *
+ * Format: punches/{company_id}/{yyyy-mm-dd}/{punch_id}.jpg
+ *
+ * The company_id prefix is what stops a guessed or leaked key from crossing
+ * companies, and it only works if the client cannot choose the prefix. A flat key
+ * namespace is one of the three bugs that appear only with multiple tenants (§12.5).
+ */
+export function buildPhotoKey(companyId: string, workDate: string, punchId: string): string {
+  return `punches/${companyId}/${workDate}/${punchId}.jpg`;
+}
+
+/**
+ * A profile photo's key.
+ *
+ * SEPARATE PREFIX, and that is about retention rather than tidiness. Punch photos are
+ * deleted at the end of the day they belong to; a profile photo is the face every
+ * punch is matched against and must survive until it is replaced. Sharing the
+ * `punches/` prefix would mean the obvious bucket lifecycle rule — expire everything
+ * under punches/ after a day — silently deletes everybody's enrolment photo, and the
+ * failure would show up as attendance quietly refusing to recognise anyone.
+ *
+ * The random suffix rather than a bare user id: a replaced photo gets a new key, so
+ * no signed URL, cache or CDN can hand back the old face after it was changed.
+ */
+export function buildProfilePhotoKey(companyId: string, userId: string, id: string): string {
+  return `profiles/${companyId}/${userId}/${id}.jpg`;
+}
+
+const PUNCH_KEY_PATTERN =
+  /^punches\/([0-9a-f-]{36})\/(\d{4}-\d{2}-\d{2})\/([0-9a-f-]{36})\.jpg$/;
+
+const PROFILE_KEY_PATTERN =
+  /^profiles\/([0-9a-f-]{36})\/([0-9a-f-]{36})\/([0-9a-f-]{36})\.jpg$/;
+
+export type PhotoKind = 'punch' | 'profile';
+
+/**
+ * Rejects any key that is not this company's, and not of the kind expected here.
+ *
+ * Called against the key the client sends back. Without it, the last step of the
+ * pipeline is a hole: a client could present a key from another company's prefix and
+ * attach that photo to their own record. The presigned URL constrains what a client
+ * can WRITE; this constrains what they can CLAIM.
+ *
+ * The KIND is required rather than defaulted, because the two are not
+ * interchangeable: a profile photo presented as a punch photo would make the punch's
+ * evidence a picture taken on some other day. Making the caller say which one it
+ * expects is the difference between a check and a formality.
+ */
+export function assertKeyBelongsToCompany(
+  photoKey: string,
+  companyId: string,
+  kind: PhotoKind,
+): void {
+  const pattern = kind === 'punch' ? PUNCH_KEY_PATTERN : PROFILE_KEY_PATTERN;
+  const match = pattern.exec(photoKey);
+  if (!match) {
+    throw new PhotoKeyError('That photo reference is not in a form we issued.');
+  }
+  if (match[1] !== companyId) {
+    throw new PhotoKeyError('That photo reference does not belong to this company.');
+  }
+}
+
+export class PhotoKeyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PhotoKeyError';
+  }
+}
+
+export function createStorage(env: Env): Storage {
+  const client = new S3Client({
+    region: env.S3_REGION,
+    endpoint: env.S3_ENDPOINT,
+    // R2 and MinIO both need path-style; virtual-host style assumes an AWS domain.
+    forcePathStyle: true,
+    credentials: {
+      accessKeyId: env.S3_ACCESS_KEY_ID,
+      secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+    },
+  });
+
+  return {
+    async createUploadUrl({ companyId, userId, workDate, contentLength, purpose }) {
+      if (contentLength <= 0 || contentLength > MAX_PHOTO_BYTES) {
+        throw new PhotoKeyError(
+          `Photos must be under ${Math.floor(MAX_PHOTO_BYTES / 1024)} KB. ` +
+            `Compress the image on the device before uploading.`,
+        );
+      }
+
+      const punchId = randomUUID();
+      const photoKey =
+        purpose === 'profile'
+          ? buildProfilePhotoKey(companyId, userId, punchId)
+          : buildPhotoKey(companyId, workDate, punchId);
+
+      const url = await getSignedUrl(
+        client,
+        new PutObjectCommand({
+          Bucket: env.S3_BUCKET,
+          Key: photoKey,
+          ContentType: 'image/jpeg',
+          // Signed into the URL, so a client cannot upload more than it declared.
+          ContentLength: contentLength,
+        }),
+        { expiresIn: PRESIGNED_UPLOAD_TTL_SECONDS },
+      );
+
+      return {
+        url,
+        photoKey,
+        punchId,
+        expiresAt: new Date(Date.now() + PRESIGNED_UPLOAD_TTL_SECONDS * 1000).toISOString(),
+      };
+    },
+
+    /** The bucket is private; photos are only ever served through a short-lived URL. */
+    async createDownloadUrl(photoKey) {
+      return getSignedUrl(
+        client,
+        new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: photoKey }),
+        { expiresIn: SIGNED_DOWNLOAD_TTL_SECONDS },
+      );
+    },
+
+    async headObject(photoKey) {
+      try {
+        const result = await client.send(
+          new HeadObjectCommand({ Bucket: env.S3_BUCKET, Key: photoKey }),
+        );
+        return { exists: true, contentLength: result.ContentLength ?? 0 };
+      } catch {
+        return { exists: false, contentLength: 0 };
+      }
+    },
+
+    async deleteObjects(photoKeys) {
+      const deleted: string[] = [];
+      for (const key of photoKeys) {
+        try {
+          await client.send(new DeleteObjectCommand({ Bucket: env.S3_BUCKET, Key: key }));
+          deleted.push(key);
+        } catch {
+          // Omitted from the result so purgePhotos leaves that row untouched for the
+          // next run, rather than nulling a key whose object is still there.
+        }
+      }
+      return deleted;
+    },
+  };
+}

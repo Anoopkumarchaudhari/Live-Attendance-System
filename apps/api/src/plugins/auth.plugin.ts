@@ -1,0 +1,194 @@
+import fp from 'fastify-plugin';
+import { LRUCache } from 'lru-cache';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Pool } from 'pg';
+import { AppError } from './errorHandler.plugin.js';
+import { TokenError, verifyAccessToken } from '../services/token.service.js';
+import {
+  loadCompany,
+  localDateFor,
+  type CompanyCache,
+  type CompanyContext,
+} from '../services/company.service.js';
+
+/**
+ * Turns a verified bearer token into req.tenant.
+ *
+ * INVARIANT 2: tenant context comes only from a verified JWT. Never from a header, a
+ * query parameter, or an unverified token. Everything req.tenant carries is either a
+ * signed claim or read from the database using one.
+ */
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    company?: CompanyContext;
+  }
+  interface FastifyInstance {
+    requireAuth(req: FastifyRequest, reply: FastifyReply): Promise<void>;
+    requireOwner(req: FastifyRequest, reply: FastifyReply): Promise<void>;
+    requireApproved(req: FastifyRequest, reply: FastifyReply): Promise<void>;
+  }
+}
+
+interface Options {
+  pool: Pool;
+  companyCache: CompanyCache;
+  jwtSecret: string;
+}
+
+async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
+  const { pool, companyCache, jwtSecret } = opts;
+
+  /**
+   * Last-known user status, keyed by `${companyId}:${userId}` — per-user, never a
+   * singleton, for the same reason the company cache is (invariant 10).
+   *
+   * Exists only so authenticated requests survive a database outage. requireApproved
+   * reads `users` on every call, so without this the offline outbox is unreachable:
+   * the request that would queue a punch fails before it gets there.
+   *
+   * A short TTL keeps approval latency low when the database is healthy, which is
+   * the case that matters — approvals do not happen during outages.
+   */
+  const userStatusCache = new LRUCache<string, { status: string; role: string }>({
+    max: 5_000,
+    ttl: 60_000,
+  });
+
+  async function requireAuth(req: FastifyRequest): Promise<void> {
+    const header = req.headers.authorization;
+    if (!header?.startsWith('Bearer ')) {
+      throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+    }
+
+    let claims;
+    try {
+      claims = verifyAccessToken(jwtSecret, header.slice('Bearer '.length));
+    } catch (e) {
+      if (e instanceof TokenError && e.reason === 'expired') {
+        // Distinguished from 'invalid' on purpose: the client refreshes on this
+        // code, and treating an ordinary 15-minute expiry as a hard failure would
+        // sign everyone out every quarter hour.
+        throw new AppError(401, 'TOKEN_EXPIRED', 'Your session expired. Signing you back in.');
+      }
+      throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+    }
+
+    // skipCache: a deactivated company must break its sessions at the NEXT request
+    // (Phase 10 DoD). A cached status would keep it alive for up to the cache TTL,
+    // which is exactly the window the control exists to close.
+    //
+    // onStale is the offline path: if PostgreSQL is unreachable, loadCompany serves
+    // the cached row rather than throwing, so authenticated requests keep working and
+    // punches can still reach the outbox. See the comment in company.service.ts for
+    // why that trade is the right way round.
+    const company = await loadCompany(pool, companyCache, claims.companyId, {
+      skipCache: true,
+      onStale: (err) =>
+        req.log.warn(
+          { err, companyId: claims.companyId },
+          'serving cached company status; database unreachable',
+        ),
+    });
+    if (!company || company.status !== 'active') {
+      throw new AppError(
+        403,
+        'COMPANY_INACTIVE',
+        'This company account is not active. Contact your administrator.',
+      );
+    }
+
+    req.company = company;
+    req.tenant = {
+      companyId: claims.companyId,
+      userId: claims.sub,
+      role: claims.role,
+      // The company's local date, not the server's. Every RLS policy that compares
+      // against a day reads this.
+      today: localDateFor(company.timezone),
+    };
+  }
+
+  /**
+   * §3.5 step 4: a pending employee reaches nothing but their own status page, and
+   * that must be enforced server-side rather than by hiding routes in the UI.
+   *
+   * Status is read live rather than carried in the token, so an approval takes effect
+   * on the employee's next request instead of after their access token expires.
+   */
+  async function requireApproved(req: FastifyRequest): Promise<void> {
+    // Chained rather than assumed: these are also used individually as preHandlers,
+    // so requireApproved cannot rely on requireAuth having already run.
+    if (!req.tenant) await requireAuth(req);
+
+    const tenant = req.tenant;
+    if (!tenant) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+
+    const cacheKey = `${tenant.companyId}:${tenant.userId}`;
+
+    let status: string | null;
+    try {
+      status = await fastify.withTenant(tenant, async (client) => {
+        const { rows } = await client.query<{ status: string }>(
+          `SELECT status FROM users WHERE id = $1`,
+          [tenant.userId],
+        );
+        return rows[0]?.status ?? null;
+      });
+      if (status) userStatusCache.set(cacheKey, { status, role: tenant.role });
+    } catch (err) {
+      // Database unreachable. Fall back to what this user was last known to be, so
+      // an approved employee can still punch into the outbox during an outage.
+      const cached = userStatusCache.get(cacheKey);
+      if (!cached) {
+        // Never seen this session succeed, so there is nothing to fall back on.
+        // Failing closed is correct: authorising an unknown user because the
+        // database is down would be a hole, not a graceful degradation.
+        throw new AppError(
+          503,
+          'DATABASE_UNAVAILABLE',
+          'We cannot reach our systems right now. Try again in a moment.',
+        );
+      }
+      req.log.warn({ err, userId: tenant.userId }, 'serving cached user status; database unreachable');
+      status = cached.status;
+    }
+
+    if (status === 'pending') {
+      throw new AppError(
+        403,
+        'APPROVAL_PENDING',
+        'Your request to join is still awaiting approval from the company owner.',
+      );
+    }
+    if (status !== 'approved') {
+      throw new AppError(403, 'ACCOUNT_NOT_ACTIVE', 'This account is no longer active.');
+    }
+  }
+
+  async function requireOwner(req: FastifyRequest): Promise<void> {
+    await requireApproved(req);
+    if (req.tenant?.role !== 'owner') {
+      throw new AppError(403, 'OWNER_ONLY', 'Only the company owner can do that.');
+    }
+  }
+
+  // Fastify passes (request, reply) to a preHandler; these guards only ever need the
+  // request. The wrappers keep the internal signatures honest instead of threading a
+  // reply nothing uses.
+  fastify.decorate('requireAuth', async (req: FastifyRequest, _reply: FastifyReply) => {
+    await requireAuth(req);
+  });
+  fastify.decorate('requireApproved', async (req: FastifyRequest, _reply: FastifyReply) => {
+    await requireApproved(req);
+  });
+  fastify.decorate('requireOwner', async (req: FastifyRequest, _reply: FastifyReply) => {
+    await requireOwner(req);
+  });
+}
+
+export const authPlugin = fp(plugin, {
+  name: 'auth',
+  fastify: '5.x',
+  dependencies: ['tenant-context'],
+});

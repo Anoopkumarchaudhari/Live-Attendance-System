@@ -1,0 +1,1030 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import {
+  ApproveEmployeeRequest,
+  AttendanceEditRequest,
+  CompensationCreateRequest,
+  EmployeeDepartmentRequest,
+  IsoDate,
+  RejectEmployeeRequest,
+  LeaveDecisionRequest,
+  PhotoChangeDecisionRequest,
+  RulesUpdateRequest,
+} from '@liveattendance/shared';
+
+import { AppError } from '../plugins/errorHandler.plugin.js';
+import { localDateFor, invalidateCompany, type CompanyCache } from '../services/company.service.js';
+import { invalidateRules, loadRules, type RulesCache } from '../services/rules.service.js';
+import { writeAudit, diff } from '../services/audit.service.js';
+import type { Storage } from '../services/storage.service.js';
+import {
+  fetchAttendanceMix,
+  fetchCalendar,
+  fetchDayDetail,
+  fetchKpis,
+  fetchPayrollComposition,
+  fetchTileMembers,
+  type TileKey,
+} from '../db/queries/dashboard.queries.js';
+import {
+  AlreadyDecidedError,
+  EffectiveDateTakenError,
+  approveEmployee,
+  fetchCompensationHistory,
+  fetchPendingApprovals,
+  fetchRoster,
+  insertCompensation,
+  rejectEmployee,
+} from '../db/queries/employees.queries.js';
+import {
+  LeaveConflictError,
+  decideLeaveRequest,
+  fetchLeaveRequests,
+} from '../db/queries/leave.queries.js';
+import {
+  PhotoRequestConflictError,
+  decidePhotoChangeRequest,
+  fetchPhotoChangeRequests,
+} from '../db/queries/photoRequest.queries.js';
+// The same engine and the same filter resolver the employee's own salary screen uses,
+// so month/year/custom mean exactly the same thing on both sides.
+import { computeSalary, resolveSalaryRange } from '../services/salary.service.js';
+
+interface Options {
+  rulesCache: RulesCache;
+  companyCache: CompanyCache;
+  /** Signs the short-lived links for photos shown in the photo-change queue. */
+  storage: Storage;
+}
+
+/**
+ * The owner console API (§8).
+ *
+ * Every route here is behind `requireOwner`, which chains requireAuth ->
+ * requireApproved -> role check. RLS is the isolation boundary underneath; this is the
+ * authorisation layer on top of it, and both are load-bearing.
+ */
+export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
+  const { rulesCache, companyCache, storage } = opts;
+  const owner = { preHandler: fastify.requireOwner };
+
+  function context(req: FastifyRequest) {
+    const tenant = req.tenant;
+    const company = req.company;
+    if (!tenant || !company) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+    return { tenant, company };
+  }
+
+  /** Actor identity for the audit trail, read once per mutating request. */
+  async function actor(req: FastifyRequest) {
+    const { tenant } = context(req);
+    const name = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ name: string }>(
+        `SELECT name FROM users WHERE id = $1`,
+        [tenant.userId],
+      );
+      return rows[0]?.name ?? '';
+    });
+    return {
+      id: tenant.userId,
+      name,
+      ip: req.ip,
+      userAgent: (req.headers['user-agent'] as string | undefined) ?? null,
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // §8.3 Dashboard
+  // -------------------------------------------------------------------------
+  fastify.get('/owner/dashboard', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const query = req.query as Record<string, string | undefined>;
+
+    // The period governs the whole page and lives in the query string, so a view is
+    // shareable — that is the spec's reason, and it also means a refresh keeps it.
+    const today = localDateFor(company.timezone);
+    const from = query.from ?? `${today.slice(0, 7)}-01`;
+    const to = query.to ?? today;
+    IsoDate.parse(from);
+    IsoDate.parse(to);
+    if (from > to) {
+      throw new AppError(400, 'BAD_PERIOD', 'The start date must not be after the end date.');
+    }
+
+    return fastify.withTenant(tenant, async (client) => {
+      // The calendar needs the owner's week-off rule: a Sunday is a week-off because
+      // the RULES say so, not because an attendance row exists for it.
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+
+      return {
+        today,
+        // The client formats times in the company's zone, so it has to be told which
+        // one. Every timezone literal in the system comes from this column.
+        timezone: company.timezone,
+        period: { from, to },
+        weekOffDays: rules?.weekOffDays ?? [],
+        kpis: await fetchKpis(client, from, to, today),
+        attendanceMix: await fetchAttendanceMix(client, from, to),
+        payrollComposition: await fetchPayrollComposition(
+          client,
+          from.slice(0, 7),
+          to.slice(0, 7),
+        ),
+        calendar: await fetchCalendar(client, from, to, rules?.weekOffDays ?? []),
+      };
+    });
+  });
+
+  /**
+   * §8.3 — "each a button opening a drawer". The drawer's contents.
+   *
+   * Takes the same from/to as the dashboard itself, so the list is drawn from exactly
+   * the rows the tile counted. A single `date` is still accepted for compatibility and
+   * simply collapses to a one-day range.
+   */
+  fastify.get('/owner/dashboard/tile/:tile', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const { tile } = req.params as { tile: string };
+    const query = req.query as Record<string, string | undefined>;
+
+    const allowed: TileKey[] = [
+      'total', 'present', 'half_day', 'absent', 'leave', 'checked_in', 'checked_out', 'live',
+    ];
+    if (!allowed.includes(tile as TileKey)) {
+      throw new AppError(400, 'UNKNOWN_TILE', 'That is not a dashboard tile.');
+    }
+
+    const todayLocal = localDateFor(company.timezone);
+    const fallback = query.date ?? todayLocal;
+    let from = query.from ?? fallback;
+    let to = query.to ?? fallback;
+    IsoDate.parse(from);
+    IsoDate.parse(to);
+    if (from > to) {
+      throw new AppError(400, 'BAD_PERIOD', 'The start date must not be after the end date.');
+    }
+
+    /*
+     * `live` is the one tile that is always NOW, whatever the filter says — see the
+     * KPI query. Its drawer is pinned to today for the same reason, so the list cannot
+     * come back longer than the tile by including people who were live last Tuesday.
+     */
+    if (tile === 'live') {
+      from = todayLocal;
+      to = todayLocal;
+    }
+
+    return fastify.withTenant(tenant, async (client) => ({
+      tile,
+      period: { from, to },
+      members: await fetchTileMembers(client, tile as TileKey, from, to),
+    }));
+  });
+
+  /**
+   * One calendar day, opened from a cell: every employee's record for it plus the
+   * day's summary and what it cost. §8.3's calendar is a drill-down, not a heat map.
+   */
+  fastify.get('/owner/dashboard/day/:date', owner, async (req) => {
+    const { tenant } = context(req);
+    const { date } = req.params as { date: string };
+    IsoDate.parse(date);
+
+    return fastify.withTenant(tenant, (client) => fetchDayDetail(client, date));
+  });
+
+  // -------------------------------------------------------------------------
+  // §8.4 Employees
+  // -------------------------------------------------------------------------
+  fastify.get('/owner/employees/pending', owner, async (req) => {
+    const { tenant } = context(req);
+    return fastify.withTenant(tenant, async (client) => ({
+      pending: await fetchPendingApprovals(client),
+    }));
+  });
+
+  fastify.post('/owner/employees/:id/approve', owner, async (req, reply) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = ApproveEmployeeRequest.parse(req.body ?? {});
+    const who = await actor(req);
+
+    try {
+      const result = await fastify.withTenant(tenant, (client) =>
+        approveEmployee(client, {
+          companyId: tenant.companyId,
+          userId: id,
+          actorId: who.id,
+          actorName: who.name,
+          joiningDate: body.joiningDate,
+          department: body.department,
+          ip: who.ip,
+          userAgent: who.userAgent,
+        }),
+      );
+      return reply.status(200).send(result);
+    } catch (err) {
+      if (err instanceof AlreadyDecidedError) {
+        throw new AppError(409, 'ALREADY_DECIDED', err.message);
+      }
+      throw err;
+    }
+  });
+
+  fastify.post('/owner/employees/:id/reject', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = RejectEmployeeRequest.parse(req.body);
+    const who = await actor(req);
+
+    try {
+      await fastify.withTenant(tenant, (client) =>
+        rejectEmployee(client, {
+          companyId: tenant.companyId,
+          userId: id,
+          actorId: who.id,
+          actorName: who.name,
+          reason: body.reason,
+          ip: who.ip,
+          userAgent: who.userAgent,
+        }),
+      );
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof AlreadyDecidedError) {
+        throw new AppError(409, 'ALREADY_DECIDED', err.message);
+      }
+      throw err;
+    }
+  });
+
+  fastify.get('/owner/employees', owner, async (req) => {
+    const { tenant, company } = context(req);
+    return fastify.withTenant(tenant, async (client) => ({
+      employees: await fetchRoster(client, localDateFor(company.timezone)),
+    }));
+  });
+
+  /**
+   * The employee's department.
+   *
+   * Separate from compensation on purpose: a department is a profile fact, not a pay
+   * record, and appending a compensation row every time somebody moves team would put
+   * noise into the history that §5.4's segment splitting has to read. It was settable
+   * at approval and nowhere afterwards, so a roster column existed that nothing could
+   * fill in.
+   */
+  fastify.patch('/owner/employees/:id/department', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = EmployeeDepartmentRequest.parse(req.body);
+    const who = await actor(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows: before } = await client.query<{ department: string | null }>(
+        `SELECT department FROM users WHERE id = $1 AND status IN ('approved','inactive')`,
+        [id],
+      );
+      if (!before[0]) {
+        throw new AppError(404, 'EMPLOYEE_NOT_FOUND', 'No such employee on this roster.');
+      }
+
+      // Blank clears it back to "unassigned" rather than storing an empty string, so
+      // the roster's em dash means one thing.
+      const next = body.department?.trim() ? body.department.trim() : null;
+
+      await client.query(
+        `UPDATE users SET department = $2, updated_at = now() WHERE id = $1`,
+        [id, next],
+      );
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'employee.department',
+        entity: 'users',
+        entityId: id,
+        before: { department: before[0].department },
+        after: { department: next },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return { ok: true, department: next };
+    });
+  });
+
+  fastify.get('/owner/employees/:id/compensation', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    return fastify.withTenant(tenant, async (client) => ({
+      history: await fetchCompensationHistory(client, id),
+    }));
+  });
+
+  /** Never an UPDATE — a change appends a row (invariant 5). */
+  fastify.post('/owner/employees/:id/compensation', owner, async (req, reply) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = CompensationCreateRequest.parse(req.body);
+    const who = await actor(req);
+
+    try {
+      const compensationId = await fastify.withTenant(tenant, (client) =>
+        insertCompensation(client, {
+          companyId: tenant.companyId,
+          userId: id,
+          actorId: who.id,
+          actorName: who.name,
+          monthlySalary: body.monthlySalary,
+          pfPercent: body.pfPercent,
+          allowance: body.allowance,
+          customFields: body.customFields,
+          effectiveFrom: body.effectiveFrom,
+          note: body.note,
+          ip: who.ip,
+          userAgent: who.userAgent,
+        }),
+      );
+      return reply.status(201).send({ id: compensationId });
+    } catch (err) {
+      // Two shapes, one meaning. The upsert refuses a configured row by returning
+      // nothing (EffectiveDateTakenError); a genuine race still surfaces as 23505.
+      if (
+        err instanceof EffectiveDateTakenError ||
+        (err as { code?: string }).code === '23505'
+      ) {
+        throw new AppError(
+          409,
+          'EFFECTIVE_DATE_TAKEN',
+          'A change is already recorded from that date. Pick a different effective date.',
+        );
+      }
+      throw err;
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Salary — the roster's pay, and one person's workings
+  // -------------------------------------------------------------------------
+
+  /**
+   * Every approved employee with what they are owed for the period.
+   *
+   * Computed per person through the same engine the employee's own screen uses, so an
+   * owner and an employee looking at the same month cannot be shown different figures.
+   * That is the whole reason this does not aggregate in SQL: a second implementation
+   * of the formula would drift from the first, and the drift would surface as a
+   * disputed payslip rather than a failing test.
+   */
+  fastify.get('/owner/salary', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, localDateFor(company.timezone));
+
+    return fastify.withTenant(tenant, async (client) => {
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+      const { rows: staff } = await client.query<{
+        id: string;
+        name: string;
+        employee_code: string | null;
+        department: string | null;
+      }>(
+        `SELECT id, name, employee_code, department
+           FROM users WHERE status = 'approved'
+          ORDER BY employee_code NULLS LAST, name`,
+      );
+
+      const employees = [];
+      for (const person of staff) {
+        const salary = await computeSalary(client, {
+          userId: person.id,
+          from,
+          to,
+          weekOffDays: rules.weekOffDays,
+          paidLeavePerMonth: rules.paidLeavePerMonth,
+        });
+
+        employees.push({
+          id: person.id,
+          name: person.name,
+          employeeCode: person.employee_code,
+          department: person.department,
+          // The configured monthly figure — "set salary" — as distinct from what the
+          // period actually earned. NULL stays NULL so the roster shows a dash.
+          monthlySalary: salary.months[salary.months.length - 1]?.monthlySalary ?? null,
+          presentDays: salary.totals.presentDays,
+          halfDays: salary.totals.halfDays,
+          absentDays: salary.totals.absentDays,
+          leaveDays: salary.totals.leaveDays,
+          payable: salary.totals.payable,
+        });
+      }
+
+      return { period: { from, to }, employees };
+    });
+  });
+
+  /** One employee's full workings, identical in shape to what they see themselves. */
+  fastify.get('/owner/salary/:id', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const { id } = req.params as { id: string };
+    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, localDateFor(company.timezone));
+
+    return fastify.withTenant(tenant, async (client) => {
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+      const { rows } = await client.query<{
+        name: string;
+        employee_code: string | null;
+        department: string | null;
+        joining_date: string | null;
+      }>(
+        `SELECT name, employee_code, department, joining_date::text AS joining_date
+           FROM users WHERE id = $1 AND status IN ('approved','inactive')`,
+        [id],
+      );
+      if (!rows[0]) {
+        throw new AppError(404, 'EMPLOYEE_NOT_FOUND', 'No such employee on this roster.');
+      }
+
+      const salary = await computeSalary(client, {
+        userId: id,
+        from,
+        to,
+        weekOffDays: rules.weekOffDays,
+        paidLeavePerMonth: rules.paidLeavePerMonth,
+      });
+
+      return {
+        employee: {
+          id,
+          name: rows[0].name,
+          employeeCode: rows[0].employee_code,
+          department: rows[0].department,
+          joiningDate: rows[0].joining_date,
+        },
+        company: {
+          name: company.name,
+          companyCode: company.companyCode,
+          timezone: company.timezone,
+        },
+        ...salary,
+      };
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // §8.5 Attendance
+  // -------------------------------------------------------------------------
+  fastify.get('/owner/attendance', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const query = req.query as Record<string, string | undefined>;
+    const today = localDateFor(company.timezone);
+
+    // History defaults to the five days before today (§8.5).
+    const to = query.to ?? today;
+    const from = query.from ?? shiftDays(to, -5);
+    IsoDate.parse(from);
+    IsoDate.parse(to);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        `SELECT a.id, a.user_id, u.employee_code, u.name, u.department,
+                a.work_date, a.first_in, a.last_out, a.worked_minutes,
+                a.day_status, a.live_status, a.is_late, a.late_by_minutes,
+                a.edited_at, a.edit_field, a.edit_old_value, a.edit_new_value,
+                a.edit_reason, e.name AS edited_by_name
+           FROM attendance a
+           JOIN users u ON u.id = a.user_id
+           LEFT JOIN users e ON e.id = a.edited_by
+          WHERE a.work_date BETWEEN $1 AND $2
+          ORDER BY a.work_date DESC, u.employee_code NULLS LAST, u.name`,
+        [from, to],
+      );
+
+      return {
+        today,
+        // Times are rendered in the company's zone, never the browser's.
+        timezone: company.timezone,
+        period: { from, to },
+        rows: rows.map((row) => ({
+          id: row.id,
+          userId: row.user_id,
+          employeeCode: row.employee_code,
+          name: row.name,
+          department: row.department,
+          workDate: row.work_date,
+          firstIn: row.first_in ? new Date(row.first_in).toISOString() : null,
+          lastOut: row.last_out ? new Date(row.last_out).toISOString() : null,
+          workedMinutes: row.worked_minutes,
+          dayStatus: row.day_status,
+          liveStatus: row.live_status,
+          isLate: row.is_late,
+          lateByMinutes: row.late_by_minutes,
+          // `editable` is a UI HINT ONLY. The database decides: the edit_today_only
+          // RLS policy rejects anything else, so hiding the control is convenience,
+          // not the control.
+          editable: row.work_date === today,
+          edited: row.edited_at
+            ? {
+                by: row.edited_by_name,
+                at: new Date(row.edited_at).toISOString(),
+                field: row.edit_field,
+                oldValue: row.edit_old_value,
+                newValue: row.edit_new_value,
+                reason: row.edit_reason,
+              }
+            : null,
+        })),
+      };
+    });
+  });
+
+  /**
+   * §8.5 — editing check-in/check-out times.
+   *
+   * Today only, and that is enforced by the edit_today_only RLS policy rather than by
+   * this handler. A zero-row result here means the database refused, which is exactly
+   * what the Phase 8 Definition of Done requires: "editing yesterday's check-in is
+   * rejected BY THE DATABASE, not just hidden in the UI".
+   *
+   * The reason is required by the schema, and edit_* is filled in the same statement
+   * so a correction can never exist without its attribution.
+   */
+  fastify.patch('/owner/attendance/:id', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = AttendanceEditRequest.parse(req.body);
+    const who = await actor(req);
+
+    if (body.firstIn === undefined && body.lastOut === undefined) {
+      throw new AppError(400, 'NOTHING_TO_CHANGE', 'Change a check-in or check-out time.');
+    }
+
+    const result = await fastify.withTenant(tenant, async (client) => {
+      const { rows: before } = await client.query(
+        `SELECT work_date, first_in, last_out FROM attendance WHERE id = $1`,
+        [id],
+      );
+      const previous = before[0];
+
+      const field = body.firstIn !== undefined ? 'first_in' : 'last_out';
+      const oldValue = previous
+        ? previous[field] === null
+          ? null
+          : new Date(previous[field]).toISOString()
+        : null;
+      const newValue = body.firstIn !== undefined ? body.firstIn : body.lastOut;
+
+      const { rowCount } = await client.query(
+        `UPDATE attendance
+            SET first_in = COALESCE($2::timestamptz, first_in),
+                last_out = COALESCE($3::timestamptz, last_out),
+                edited_by = $4, edited_at = now(), edit_field = $5,
+                edit_old_value = $6, edit_new_value = $7, edit_reason = $8,
+                updated_at = now()
+          WHERE id = $1`,
+        [
+          id,
+          body.firstIn ?? null,
+          body.lastOut ?? null,
+          who.id,
+          field,
+          oldValue,
+          newValue === null ? null : String(newValue),
+          body.reason,
+        ],
+      );
+
+      if ((rowCount ?? 0) > 0) {
+        await writeAudit(client, tenant.companyId, {
+          actorId: who.id,
+          actorName: who.name,
+          actorRole: 'owner',
+          action: 'attendance.edit',
+          entity: 'attendance',
+          entityId: id,
+          before: { [field]: oldValue },
+          after: { [field]: newValue, reason: body.reason },
+          ip: who.ip,
+          userAgent: who.userAgent,
+        });
+      }
+
+      return { changed: rowCount ?? 0, workDate: previous?.work_date ?? null };
+    });
+
+    if (result.changed === 0) {
+      // Either the row is not today's, or it does not exist in this company. Both
+      // reach here as zero rows because RLS filters rather than raising.
+      throw new AppError(
+        403,
+        'EDIT_WINDOW_CLOSED',
+        'Attendance can only be corrected on the day it happened. Older records are permanent.',
+      );
+    }
+
+    return { ok: true };
+  });
+
+  // -------------------------------------------------------------------------
+  // §8.7 Rules
+  // -------------------------------------------------------------------------
+  fastify.get('/owner/rules', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const rules = await fastify.withTenant(tenant, (client) =>
+      loadRules(client, rulesCache, tenant.companyId, company.timezone),
+    );
+    if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+    const { companyId: _companyId, ...rest } = rules;
+    return {
+      ...rest,
+      /**
+       * §8.7 rule 5: the scheme locks once an EMPLOYEE code has been issued, because
+       * renumbering a workforce whose ID cards are printed is not a thing you can undo.
+       *
+       * `> empIdStart + 1`, not `> empIdStart`. Provisioning gives the owner the base
+       * code and sets emp_id_next = emp_id_start + 1, so the older test was true from
+       * the instant the company existed — the scheme was locked before anyone could
+       * ever change it, and the screen showed "codes have already been issued" to an
+       * owner with no staff. The owner's own code is the one that CAN be reissued,
+       * since it is the same person doing the reissuing.
+       */
+      employeeIdLocked: rules.empIdNext > rules.empIdStart + 1,
+    };
+  });
+
+  fastify.patch('/owner/rules', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const body = RulesUpdateRequest.parse(req.body);
+    const who = await actor(req);
+
+    await fastify.withTenant(tenant, async (client) => {
+      const SNAPSHOT = `SELECT week_off_days, workday_start::text, half_day_after::text,
+                absent_after::text, min_full_day_minutes, min_half_day_minutes,
+                geofence_label, geofence_lat, geofence_lng, geofence_radius_m,
+                geofence_strict, require_face_punch, emp_id_prefix, emp_id_start,
+                default_pf_percent, default_allowance, paid_leave_per_month
+           FROM attendance_rules`;
+
+      const { rows: before } = await client.query(SNAPSHOT);
+      const previous = before[0];
+      if (!previous) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+      /**
+       * §8.7 rule 5 — the ID scheme is editable only until an EMPLOYEE holds a code.
+       *
+       * Read from a fresh row inside this transaction rather than from whatever the
+       * client last saw: two owners on the screen at once, or an approval landing
+       * between page load and save, must not be able to renumber issued cards.
+       */
+      const changingScheme =
+        body.empIdPrefix !== undefined || body.empIdStart !== undefined;
+
+      if (changingScheme) {
+        const { rows: issued } = await client.query<{ locked: boolean }>(
+          `SELECT emp_id_next > emp_id_start + 1 AS locked FROM attendance_rules`,
+        );
+        if (issued[0]?.locked) {
+          throw new AppError(
+            409,
+            'EMPLOYEE_ID_LOCKED',
+            'Employee codes have already been issued, so the prefix and starting ' +
+              'number cannot change — renumbering staff whose ID cards are printed ' +
+              'cannot be undone.',
+          );
+        }
+      }
+
+      const { rowCount } = await client.query(
+        `UPDATE attendance_rules SET
+            week_off_days        = COALESCE($1, week_off_days),
+            workday_start        = COALESCE($2::time, workday_start),
+            half_day_after       = COALESCE($3::time, half_day_after),
+            absent_after         = COALESCE($4::time, absent_after),
+            min_full_day_minutes = COALESCE($5, min_full_day_minutes),
+            min_half_day_minutes = COALESCE($6, min_half_day_minutes),
+            geofence_label       = COALESCE($7, geofence_label),
+            geofence_lat         = COALESCE($8, geofence_lat),
+            geofence_lng         = COALESCE($9, geofence_lng),
+            geofence_radius_m    = COALESCE($10, geofence_radius_m),
+            geofence_strict      = COALESCE($11, geofence_strict),
+            require_face_punch   = COALESCE($19, require_face_punch),
+            default_pf_percent   = COALESCE($12, default_pf_percent),
+            default_allowance    = COALESCE($13, default_allowance),
+            paid_leave_per_month = COALESCE($14, paid_leave_per_month),
+            emp_id_prefix        = COALESCE($15, emp_id_prefix),
+            emp_id_start         = COALESCE($16, emp_id_start),
+            -- Moving the start moves the next allocation with it, or the first hire
+            -- would be numbered from the OLD sequence and collide with the owner.
+            emp_id_next          = CASE
+                                     WHEN $16::int IS NULL THEN emp_id_next
+                                     ELSE $16::int + 1
+                                   END,
+            updated_by = $17, updated_at = now()
+          WHERE company_id = $18`,
+        [
+          body.weekOffDays ?? null,
+          body.workdayStart ?? null,
+          body.halfDayAfter ?? null,
+          body.absentAfter ?? null,
+          body.minFullDayMinutes ?? null,
+          body.minHalfDayMinutes ?? null,
+          body.geofence?.label ?? null,
+          body.geofence?.lat ?? null,
+          body.geofence?.lng ?? null,
+          body.geofence?.radiusM ?? null,
+          body.geofence?.strict ?? null,
+          body.defaultPfPercent ?? null,
+          body.defaultAllowance ?? null,
+          body.paidLeavePerMonth ?? null,
+          body.empIdPrefix ?? null,
+          body.empIdStart ?? null,
+          who.id,
+          tenant.companyId,
+          body.requireFacePunch ?? null,
+        ],
+      );
+      if ((rowCount ?? 0) === 0) throw new AppError(500, 'RULES_MISSING', 'No rules row updated.');
+
+      /**
+       * The owner's own code follows the scheme it describes.
+       *
+       * Provisioning gives the owner the base code (GFD + 1000 -> GFD1000). If the
+       * scheme changes and this does not, the owner keeps EMP1000 while every hire is
+       * numbered GFD1001 upward — a roster with two prefixes and no explanation.
+       * Nobody else can hold a code at this point, which is what the lock above
+       * guarantees, so there is nothing to collide with.
+       */
+      if (changingScheme) {
+        await client.query(
+          `UPDATE users u
+              SET employee_code = r.emp_id_prefix || r.emp_id_start::text,
+                  updated_at = now()
+             FROM attendance_rules r
+            WHERE u.role = 'owner' AND r.company_id = u.company_id`,
+        );
+      }
+
+      const { rows: after } = await client.query(SNAPSHOT);
+
+      // The audit entry carries only what changed, so the change-history drawer can
+      // show field / old / new without the reader diffing two blobs themselves.
+      const changes = diff(previous, after[0] ?? {});
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'rules.update',
+        entity: 'attendance_rules',
+        entityId: null,
+        before: changes.before,
+        after: changes.after,
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+    });
+
+    /**
+     * PROSPECTIVE ONLY.
+     *
+     * Dropping the cache makes the new rules apply to punches from now on. It does
+     * NOT touch history: every attendance row carries its own rules_snapshot, so a
+     * cutoff moved in August cannot re-derive July (invariant 4).
+     */
+    invalidateRules(rulesCache, tenant.companyId);
+    invalidateCompany(companyCache, company.id);
+
+    return { ok: true };
+  });
+
+  // -------------------------------------------------------------------------
+  // Leave decisions (§8.4 queue, §9 round trip)
+  // -------------------------------------------------------------------------
+  fastify.get('/owner/leave', owner, async (req) => {
+    const { tenant } = context(req);
+    return fastify.withTenant(tenant, async (client) => ({
+      requests: await fetchLeaveRequests(client),
+    }));
+  });
+
+  /**
+   * Approving does two things atomically: decides the request, and writes the
+   * attendance rows so the day flips to `leave` on both calendars.
+   *
+   * Runs under withCompany — a SYSTEM context — because no other context can do both:
+   * `owner_decides` gates the decision and `edit_today_only` gates attendance for any
+   * date that is not today, and leave is almost never for today. See 0009 for why
+   * that is safe: 'system' is unforgeable from a token, and the authorisation happens
+   * here at the route, which is behind requireOwner.
+   */
+  fastify.post('/owner/leave/:id/decision', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const { id } = req.params as { id: string };
+    const body = LeaveDecisionRequest.parse(req.body);
+    const who = await actor(req);
+
+    const rules = await fastify.withTenant(tenant, (client) =>
+      loadRules(client, rulesCache, tenant.companyId, company.timezone),
+    );
+    if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+    try {
+      const result = await fastify.withCompany(tenant.companyId, (client) =>
+        decideLeaveRequest(client, {
+          companyId: tenant.companyId,
+          leaveId: id,
+          status: body.status,
+          note: body.note,
+          actorId: who.id,
+          actorName: who.name,
+          rules,
+          ip: who.ip,
+          userAgent: who.userAgent,
+        }),
+      );
+      return { ok: true, daysMarked: result.daysMarked };
+    } catch (err) {
+      if (err instanceof LeaveConflictError) {
+        throw new AppError(409, 'ALREADY_DECIDED', err.message);
+      }
+      throw err;
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // Photo change requests — see 0012
+  // -------------------------------------------------------------------------
+
+  /**
+   * The queue, with the photo being replaced attached to each row.
+   *
+   * The current photo is signed and sent because the decision is meaningless without
+   * it: "may Priya replace her photo" is answerable only by looking at the one on file
+   * and knowing whether it still resembles her.
+   */
+  fastify.get('/owner/photo-requests', owner, async (req) => {
+    const { tenant } = context(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const rows = await fetchPhotoChangeRequests(client);
+
+      const requests = await Promise.all(
+        rows.map(async ({ photoKey, ...rest }) => {
+          let photoUrl: string | null = null;
+          if (photoKey) {
+            try {
+              photoUrl = await storage.createDownloadUrl(photoKey);
+            } catch (err) {
+              // One unsigned photo must not empty the queue — the row still shows a
+              // name and a date, which is enough to decide on.
+              req.log.warn({ err }, 'could not sign a photo-request thumbnail');
+            }
+          }
+          return { ...rest, photoUrl };
+        }),
+      );
+
+      return { requests };
+    });
+  });
+
+  /**
+   * Approve or reject.
+   *
+   * Approving stores NO image. It opens a window in which that employee may capture a
+   * new photo live on their own device, under the same liveness checks as the first
+   * enrolment, and the window closes the moment it is used (see spendPhotoChangeApproval).
+   */
+  fastify.post('/owner/photo-requests/:id/decision', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = PhotoChangeDecisionRequest.parse(req.body);
+    const who = await actor(req);
+
+    try {
+      const decided = await fastify.withTenant(tenant, async (client) => {
+        const result = await decidePhotoChangeRequest(client, {
+          requestId: id,
+          status: body.status,
+          note: body.note,
+          actorId: who.id,
+        });
+
+        await writeAudit(client, tenant.companyId, {
+          actorId: who.id,
+          actorName: who.name,
+          actorRole: 'owner',
+          action: 'photoRequest.decide',
+          entity: 'photo_change_requests',
+          entityId: id,
+          after: { status: body.status, userId: result.userId, note: body.note ?? null },
+          ip: who.ip,
+          userAgent: who.userAgent,
+        });
+
+        return result;
+      });
+
+      return { ok: true, name: decided.name, status: body.status };
+    } catch (err) {
+      if (err instanceof PhotoRequestConflictError) {
+        throw new AppError(409, 'ALREADY_DECIDED', err.message);
+      }
+      throw err;
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // §8.2 Profile and change history
+  // -------------------------------------------------------------------------
+  fastify.get('/owner/profile', owner, async (req) => {
+    const { tenant, company } = context(req);
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        `SELECT c.name, c.company_code, c.gstin, c.organization_size, c.timezone,
+                c.address_line1, c.address_line2, c.address_city, c.address_state,
+                c.address_pincode, c.address_country, c.created_at,
+                u.name AS owner_name, u.email AS owner_email, u.phone AS owner_phone,
+                u.employee_code AS owner_code
+           FROM companies c
+           JOIN users u ON u.company_id = c.id AND u.role = 'owner'
+          WHERE c.id = $1`,
+        [company.id],
+      );
+
+      const row = rows[0];
+      if (!row) throw new AppError(404, 'NOT_FOUND', 'Company not found.');
+
+      return {
+        company: {
+          name: row.name,
+          // Immutable, and shown large with a copy button and a QR (§8.2).
+          companyCode: row.company_code,
+          gstin: row.gstin,
+          organizationSize: row.organization_size,
+          timezone: row.timezone,
+          address: {
+            line1: row.address_line1,
+            line2: row.address_line2,
+            city: row.address_city,
+            state: row.address_state,
+            pincode: row.address_pincode,
+            country: row.address_country,
+          },
+          registeredAt: new Date(row.created_at).toISOString(),
+        },
+        owner: {
+          name: row.owner_name,
+          email: String(row.owner_email),
+          phone: row.owner_phone,
+          employeeCode: row.owner_code,
+        },
+      };
+    });
+  });
+
+  /** §8.2 — reverse-chronological change history. Append-only, so this is the record. */
+  fastify.get('/owner/audit', owner, async (req) => {
+    const { tenant } = context(req);
+    const query = req.query as Record<string, string | undefined>;
+    const limit = Math.min(200, Math.max(1, Number(query.limit ?? 50)));
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        `SELECT id, actor_name, actor_role, action, entity, entity_id,
+                before, after, at
+           FROM audit_log
+          ${query.action ? 'WHERE action = $2' : ''}
+          ORDER BY at DESC
+          LIMIT $1`,
+        query.action ? [limit, query.action] : [limit],
+      );
+
+      return {
+        entries: rows.map((row) => ({
+          id: String(row.id),
+          actorName: row.actor_name,
+          actorRole: row.actor_role,
+          action: row.action,
+          entity: row.entity,
+          entityId: row.entity_id,
+          before: row.before,
+          after: row.after,
+          at: new Date(row.at).toISOString(),
+        })),
+      };
+    });
+  });
+}
+
+/** Plain calendar arithmetic in UTC, so no host zone can shift a day key. */
+function shiftDays(date: string, days: number): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}

@@ -1,0 +1,407 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { randomUUID } from 'node:crypto';
+import { PunchRequest, UploadUrlRequest } from '@liveattendance/shared';
+
+import { AppError } from '../plugins/errorHandler.plugin.js';
+import { byUser } from '../plugins/rateLimit.plugin.js';
+import { localDateFor } from '../services/company.service.js';
+import { geofenceMessage, verifyPunch } from '../services/geo.service.js';
+import { toRulesSnapshot } from '../services/attendance.service.js';
+import { loadRules, staleRules, type RulesCache } from '../services/rules.service.js';
+import {
+  PhotoKeyError,
+  assertKeyBelongsToCompany,
+  type Storage,
+} from '../services/storage.service.js';
+import type { WriteRouter } from '../offline/writeRouter.js';
+import type { PunchRecordPayload } from '../offline/intents.js';
+import type { Env } from '../env.js';
+import { fetchEnrolledFace, verifyAgainstOwnFace } from '../services/face.service.js';
+
+interface Options {
+  writeRouter: WriteRouter;
+  rulesCache: RulesCache;
+  storage: Storage;
+  env: Env;
+}
+
+export async function attendanceRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
+  const { writeRouter, rulesCache, storage, env } = opts;
+
+  /**
+   * PER USER, never per IP (§11, §12.2).
+   *
+   * A factory has its whole workforce behind one NAT, so an IP-keyed limit throttles
+   * the eleventh person to arrive at 09:00 and everyone after them — during the only
+   * fifteen minutes of the day this endpoint has to work.
+   */
+  const PUNCH_LIMIT = byUser(10, 60_000);
+
+  function requireContext(req: FastifyRequest) {
+    const tenant = req.tenant;
+    const company = req.company;
+    if (!tenant || !company) {
+      throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+    }
+    return { tenant, company };
+  }
+
+  // -------------------------------------------------------------------------
+  // Step 1 of the photo pipeline (§6.6): a presigned URL, ~200 bytes.
+  //
+  // The 80 KB image then goes DIRECTLY to R2. Image bytes never traverse this
+  // server — invariant 9, and the reason 2,000 punches is a trivial load rather
+  // than 160 MB of buffers.
+  // -------------------------------------------------------------------------
+  fastify.post(
+    '/attendance/upload-url',
+    { preHandler: fastify.requireApproved, config: { rateLimit: PUNCH_LIMIT } },
+    async (req) => {
+      const { tenant, company } = requireContext(req);
+      const body = UploadUrlRequest.parse(req.body);
+
+      try {
+        // The SERVER generates the key. A client-chosen path could write into another
+        // company's prefix, which is the whole reason keys are tenant-prefixed.
+        const issued = await storage.createUploadUrl({
+          companyId: tenant.companyId,
+          userId: tenant.userId,
+          workDate: localDateFor(company.timezone),
+          contentLength: body.contentLength,
+          purpose: body.purpose,
+        });
+
+        return {
+          url: issued.url,
+          photoKey: issued.photoKey,
+          expiresAt: issued.expiresAt,
+          // Client-side compression is mandatory, not an optimisation: a raw phone
+          // photo is 3–5 MB, roughly 50× the budget, and photos are the only thing
+          // that can fill the disk (§11 capacity).
+          maxDimension: env.PHOTO_MAX_DIMENSION,
+          jpegQuality: env.PHOTO_JPEG_QUALITY,
+        };
+      } catch (err) {
+        if (err instanceof PhotoKeyError) {
+          throw new AppError(400, 'PHOTO_TOO_LARGE', err.message);
+        }
+        throw err;
+      }
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Step 3: the punch itself, ~400 bytes.
+  // -------------------------------------------------------------------------
+  async function handlePunch(req: FastifyRequest, punchType: 'in' | 'out') {
+    const { tenant, company } = requireContext(req);
+    const body = PunchRequest.parse(req.body);
+
+    const punchedAt = new Date(body.punchedAt);
+    const skewMs = Math.abs(Date.now() - punchedAt.getTime());
+    if (Number.isNaN(punchedAt.getTime()) || skewMs > 24 * 60 * 60 * 1000) {
+      throw new AppError(
+        400,
+        'CLOCK_SKEW',
+        'Your device clock looks wrong. Correct the time on your phone and try again.',
+      );
+    }
+
+    // §6.4: the company's LOCAL date. A punch at 00:30 IST belongs to that IST date,
+    // not the previous UTC one.
+    const workDate = localDateFor(company.timezone, punchedAt);
+
+    /**
+     * Rules come from an LRU keyed by company_id (§6.7) — never a module singleton,
+     * which would judge this company by whichever company was loaded last and
+     * produce wrong salaries discovered a month later.
+     *
+     * Read through withTenant so RLS scopes it, and cached so the 09:00 spike does
+     * not become one rules query per punch.
+     */
+    let rules;
+    try {
+      rules = await fastify.withTenant(tenant, (client) =>
+        loadRules(client, rulesCache, tenant.companyId, company.timezone),
+      );
+    } catch (err) {
+      // withTenant calls pool.connect() first, so a database outage fails here rather
+      // than inside loadRules. Falling back keeps the offline outbox reachable — a
+      // punch that 500s on the way to being queued is a punch lost, which is exactly
+      // what invariant 3 forbids.
+      rules = staleRules(rulesCache, tenant.companyId);
+      if (!rules) throw err;
+      req.log.warn({ err }, 'serving cached attendance rules; database unreachable');
+    }
+
+    if (!rules) {
+      throw new AppError(
+        500,
+        'RULES_MISSING',
+        'This company has no attendance rules configured. Ask the owner to open the Rules page.',
+      );
+    }
+
+    // §6.3 — verify BEFORE recording, and always report the measured distance. This
+    // comes first because an unreadable fix or a punch outside a strict fence makes
+    // the attempt unusable regardless of what the rest of the day looks like.
+    const verdict = verifyPunch(body.coords, rules.geofence);
+    if (!verdict.ok) {
+      throw new AppError(422, verdict.code, geofenceMessage(verdict), {
+        distance: verdict.distance === null ? null : Math.round(verdict.distance),
+        accuracy: Math.round(verdict.accuracy),
+        radius: verdict.radius,
+      });
+    }
+
+    // The client returns the key it was issued. Verifying the prefix is what stops
+    // it presenting a key from another company's photos — the presigned URL limits
+    // what a client can WRITE, this limits what it can CLAIM.
+    if (body.photoKey) {
+      try {
+        assertKeyBelongsToCompany(body.photoKey, tenant.companyId, 'punch');
+      } catch (err) {
+        if (err instanceof PhotoKeyError) {
+          throw new AppError(403, 'PHOTO_KEY_REJECTED', err.message);
+        }
+        throw err;
+      }
+    }
+
+    /**
+     * ONE CHECK-IN AND ONE CHECK-OUT PER DAY — enforced by DERIVATION, not by refusing
+     * the request here. This is deliberate, and it was tried the other way first.
+     *
+     * `deriveDayStatus` already takes ins[0] and outs[last], so a day has exactly one
+     * arrival and one departure however many punches arrive. The recorded day is
+     * therefore already the rule; the punch log underneath it stays an append-only
+     * record of what physically happened, which is what an owner needs when somebody
+     * disputes a day.
+     *
+     * A 409 at this route cannot be made consistent with the rest of the system:
+     *
+     *   - It cannot run offline at all. pool.connect() throws while PostgreSQL is down,
+     *     and invariant 3 says the punch must still reach the outbox — so the rule
+     *     would apply online and silently not apply offline, for the same tap.
+     *   - It races its own writes. A check-in sits in the outbox until it drains, so a
+     *     check-out moments later reads no first_in and would be refused as
+     *     NOT_CHECKED_IN — rejecting a legitimate punch because of replication lag the
+     *     user cannot see. That failure is worse than the duplicate it prevents.
+     *
+     * The rule the user experiences lives in the client state machine (`enabledAction`
+     * offers exactly one action, and nothing after check-out), and the rule the data
+     * obeys lives in derivation. Both hold offline.
+     */
+
+    /**
+     * IS THIS ACTUALLY THE ACCOUNT HOLDER?
+     *
+     * The check that makes a shared password insufficient, and the reason this block
+     * exists at all. Everything else about a punch — the session, the geofence, the
+     * clock — is satisfied by whoever is holding the phone. Only this asks whether
+     * that person is the employee whose attendance is about to be marked.
+     *
+     * THREE THINGS CHANGED HERE, and each was a way through:
+     *
+     *   1. It no longer depends on the owner having switched a rule on. Once somebody
+     *      has a face on file, punching without one is refused — a protection that can
+     *      be turned off by a setting nobody visited is not a protection.
+     *   2. It compares against the SIGNED-IN USER'S OWN template, not the roster. The
+     *      old code searched everybody and recorded attendance for whoever won, so a
+     *      colleague's face on your device marked THEM present and left the account
+     *      holder's day untouched. On a personal device that is the wrong question.
+     *   3. The comparison happens HERE, not in the browser. The device's own score is
+     *      a claim from software the employee can edit; this one is measured by code
+     *      they cannot, against data they cannot read.
+     *
+     * The punch is always recorded for `tenant.userId`. It is never reassigned.
+     */
+    let faceVerified: boolean | null = null;
+    let faceSimilarity: number | null = null;
+    let subjectName: string | null = null;
+
+    /*
+     * INVARIANT 3 LIVES HERE. The template is in PostgreSQL, and a punch has to be
+     * recordable while PostgreSQL is unreachable. So a lookup failure is not a
+     * refusal — it is recorded as unverified, which `face_verified = false` says out
+     * loud so an owner can find those punches later. Refusing instead would mean an
+     * outage stops everybody being able to clock in, which is the failure this whole
+     * system is built to avoid.
+     */
+    let enrolled: Awaited<ReturnType<typeof fetchEnrolledFace>> = null;
+    let templateReadable = true;
+    try {
+      enrolled = await fastify.withTenant(tenant, (client) =>
+        fetchEnrolledFace(client, tenant.userId),
+      );
+    } catch (err) {
+      templateReadable = false;
+      req.log.warn({ err }, 'could not read the enrolled face; recording unverified');
+    }
+
+    if (templateReadable && enrolled) {
+      subjectName = enrolled.name;
+
+      // Cannot be defeated by sending less. A client that omits the face when one is
+      // enrolled is refused rather than quietly treated as having no face.
+      if (!body.face?.descriptor) {
+        throw new AppError(
+          428,
+          'FACE_CHECK_REQUIRED',
+          'Attendance is confirmed with your face. Open the app and let it scan you — ' +
+            'the photo on your profile is what it checks against.',
+        );
+      }
+
+      const check = verifyAgainstOwnFace(body.face.descriptor, enrolled.descriptor);
+      faceSimilarity = Number(check.similarity.toFixed(3));
+
+      if (!check.matched) {
+        throw new AppError(
+          422,
+          'FACE_MISMATCH',
+          'Face does not match. The face in front of the camera is not the one saved on ' +
+            'this profile, so attendance was not recorded. If this is your account and ' +
+            'your appearance has changed, ask your employer to approve a photo update.',
+          { similarity: faceSimilarity },
+        );
+      }
+
+      faceVerified = true;
+    } else if (templateReadable && rules.requireFacePunch) {
+      /*
+       * The rule is on and this person has no photo yet. Refused rather than waved
+       * through: the app sends them to their profile to take one, and letting the
+       * punch land meanwhile would make "set your photo" advice rather than a gate.
+       */
+      throw new AppError(
+        428,
+        'FACE_ENROLMENT_REQUIRED',
+        'Set your profile photo before recording attendance. It is what your face is ' +
+          'checked against, and it takes a few seconds on your profile.',
+      );
+    } else if (!templateReadable && body.face) {
+      // Accepted on trust during an outage, and marked as such.
+      faceVerified = false;
+      faceSimilarity = body.face.similarity;
+    }
+
+    /**
+     * The punch photo is kept for TODAY ONLY.
+     *
+     * It exists so an owner can look at a disputed punch on the day it happens, and
+     * that is a question answered within hours, not months. Expiring at the end of the
+     * company's local day means the nightly purge removes it, so the system holds the
+     * smallest amount of somebody's face it can while still being useful. The 90-day
+     * retention setting still governs anything else that stores a photo.
+     */
+    const endOfLocalDay = new Date(`${workDate}T23:59:59Z`);
+    const photoExpiresAt = body.photoKey ? endOfLocalDay.toISOString() : null;
+
+    const payload: PunchRecordPayload = {
+      // ALWAYS the authenticated user. The face decides whether this punch happens at
+      // all; it never decides whose day it lands on.
+      userId: tenant.userId,
+      workDate,
+      punchType,
+      punchedAt: punchedAt.toISOString(),
+      lat: body.coords.lat,
+      lng: body.coords.lng,
+      accuracyM: body.coords.accuracy,
+      distanceM: verdict.distance === null ? null : Number(verdict.distance.toFixed(2)),
+      flagged: verdict.flagged,
+      photoKey: body.photoKey,
+      photoExpiresAt,
+      deviceHash: body.deviceHash ?? null,
+      // The SERVER's measurement when it made one — see 0013. The client's number is
+      // only stored when the template could not be read.
+      faceSimilarity,
+      faceVerified,
+      // Still the device's own scores: liveness and anti-spoof run in the browser
+      // because they need the video, and the server has no way to recompute them.
+      faceLiveness: body.face?.liveness ?? null,
+      faceAntispoof: body.face?.antispoof ?? null,
+      source: 'web',
+      clientEventId: body.clientEventId,
+      // Invariant 4: the rules that applied on THIS date, frozen now. A cutoff change
+      // in August must not silently re-derive July.
+      rulesSnapshot: toRulesSnapshot(rules),
+    };
+
+    // Durable by the time this returns: SQLite first, PostgreSQL second, always.
+    const result = writeRouter.enqueuePunch(
+      { companyId: tenant.companyId, userId: tenant.userId, role: tenant.role },
+      payload,
+    );
+
+    return {
+      accepted: true,
+      workDate,
+      punchType,
+      /*
+       * The name on the account, echoed so the screen can say "Recorded for Anoop
+       * Kumar". It is no longer the result of a search — the punch belongs to the
+       * authenticated user by construction — but it is still worth showing: seeing
+       * somebody else's name here is how a person discovers they are signed in as
+       * a colleague.
+       */
+      identified:
+        subjectName && faceVerified
+          ? { name: subjectName, similarity: faceSimilarity ?? 0 }
+          : null,
+      clientEventId: body.clientEventId,
+      queued: !result.synced,
+      duplicate: result.duplicate,
+      geofence: {
+        flagged: verdict.flagged,
+        distance: verdict.distance === null ? null : Math.round(verdict.distance),
+        radius: verdict.radius,
+      },
+    };
+  }
+
+  fastify.post(
+    '/attendance/check-in',
+    { preHandler: fastify.requireApproved, config: { rateLimit: PUNCH_LIMIT } },
+    async (req, reply) => reply.status(201).send(await handlePunch(req, 'in')),
+  );
+
+  fastify.post(
+    '/attendance/check-out',
+    { preHandler: fastify.requireApproved, config: { rateLimit: PUNCH_LIMIT } },
+    async (req, reply) => reply.status(201).send(await handlePunch(req, 'out')),
+  );
+
+  fastify.get('/attendance/event-id', { preHandler: fastify.requireApproved }, async () => ({
+    clientEventId: randomUUID(),
+  }));
+
+  /** Read-only rules, so the client can show accuracy and the radius before punching. */
+  fastify.get('/attendance/rules', { preHandler: fastify.requireApproved }, async (req) => {
+    const { tenant, company } = requireContext(req);
+    const rules = await fastify.withTenant(tenant, (client) =>
+      loadRules(client, rulesCache, tenant.companyId, company.timezone, {
+        onStale: (err) =>
+          req.log.warn({ err }, 'serving cached attendance rules; database unreachable'),
+      }),
+    );
+    if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+    return {
+      weekOffDays: rules.weekOffDays,
+      workdayStart: rules.workdayStart,
+      halfDayAfter: rules.halfDayAfter,
+      absentAfter: rules.absentAfter,
+      minFullDayMinutes: rules.minFullDayMinutes,
+      geofence: {
+        label: rules.geofence.label,
+        lat: rules.geofence.lat,
+        lng: rules.geofence.lng,
+        radiusM: rules.geofence.radiusM,
+        strict: rules.geofence.strict,
+      },
+      timezone: rules.timezone,
+      today: localDateFor(company.timezone),
+    };
+  });
+}

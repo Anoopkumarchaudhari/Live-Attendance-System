@@ -1,0 +1,162 @@
+"use client";
+
+import { Segmented } from "../ui/Segmented";
+
+/**
+ * §8.3 — the period control that governs the whole dashboard.
+ *
+ * Month / Year / Custom, and it resolves to a plain from/to pair because that is what
+ * every query underneath already takes. Keeping one period for the entire page rather
+ * than one per panel is deliberate: three independent filters produce a screen whose
+ * tiles, charts and calendar describe different spans, and nobody can tell which.
+ *
+ * The month and year inputs are `type="month"` and a year <select>, not free text —
+ * a period is a fixed set of choices, and typing "2026-13" should not be expressible.
+ */
+
+export type PeriodMode = "month" | "year" | "custom";
+
+export interface Period {
+  mode: PeriodMode;
+  from: string;
+  to: string;
+}
+
+/** Last calendar day of a 'YYYY-MM', in UTC — a calendar fact, not an instant. */
+function endOfMonth(month: string): string {
+  const [year = "2000", m = "01"] = month.split("-");
+  const last = new Date(Date.UTC(Number(year), Number(m), 0)).getUTCDate();
+  return `${month}-${String(last).padStart(2, "0")}`;
+}
+
+export function monthPeriod(month: string): Period {
+  return { mode: "month", from: `${month}-01`, to: endOfMonth(month) };
+}
+
+export function yearPeriod(year: string): Period {
+  return { mode: "year", from: `${year}-01-01`, to: `${year}-12-31` };
+}
+
+const MODES = [
+  { value: "month" as const, label: "Month" },
+  { value: "year" as const, label: "Year" },
+  { value: "custom" as const, label: "Custom" },
+];
+
+const field =
+  "mt-1 block h-11 w-full border border-line bg-surface px-3 text-body text-ink";
+const labelText = "block font-mono text-label uppercase tracking-[0.08em] text-ink3";
+
+export function PeriodFilter({
+  period,
+  onChange,
+  /** Drives the year list, so it never offers a year the company did not exist in. */
+  today,
+  actions,
+}: {
+  period: Period;
+  onChange: (period: Period) => void;
+  today: string;
+  /**
+   * Buttons that belong beside the filter — a download, usually.
+   *
+   * Taken as a slot rather than rendered as a sibling of this component: two nested
+   * flex-wrap rows wrap independently, so a button placed next to <PeriodFilter />
+   * dropped onto its own line as soon as the header narrowed. Inside the same row it
+   * wraps with the fields and aligns to their baseline.
+   */
+  actions?: React.ReactNode;
+}) {
+  const currentYear = Number(today.slice(0, 4));
+  // A short, bounded list: five years back covers every payroll anyone reviews, and
+  // next year exists because leave and holidays are filed ahead.
+  const years = Array.from({ length: 7 }, (_, i) => String(currentYear + 1 - i));
+
+  return (
+    <div className="flex flex-wrap items-end gap-3">
+      <Segmented
+        label="Period"
+        options={MODES}
+        value={period.mode}
+        onChange={(mode) => {
+          if (mode === "month") {
+            onChange(monthPeriod(period.from.slice(0, 7)));
+          } else if (mode === "year") {
+            onChange(yearPeriod(period.from.slice(0, 4)));
+          } else {
+            // Custom inherits whatever range is on screen, so switching to it never
+            // moves the data — it only unlocks the two ends.
+            onChange({ mode: "custom", from: period.from, to: period.to });
+          }
+        }}
+      />
+
+      {period.mode === "month" && (
+        <label className="min-w-[10rem]">
+          <span className={labelText}>Month</span>
+          <input
+            type="month"
+            value={period.from.slice(0, 7)}
+            max={today.slice(0, 7)}
+            onChange={(event) => {
+              if (event.target.value) onChange(monthPeriod(event.target.value));
+            }}
+            className={field}
+          />
+        </label>
+      )}
+
+      {period.mode === "year" && (
+        <label className="min-w-[8rem]">
+          <span className={labelText}>Year</span>
+          <select
+            value={period.from.slice(0, 4)}
+            onChange={(event) => onChange(yearPeriod(event.target.value))}
+            className={field}
+          >
+            {years.map((year) => (
+              <option key={year} value={year}>
+                {year}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+
+      {period.mode === "custom" && (
+        <>
+          <label className="min-w-[9rem]">
+            <span className={labelText}>From</span>
+            <input
+              type="date"
+              value={period.from}
+              max={period.to}
+              onChange={(event) => {
+                if (event.target.value) {
+                  onChange({ ...period, from: event.target.value });
+                }
+              }}
+              className={field}
+            />
+          </label>
+          <label className="min-w-[9rem]">
+            <span className={labelText}>To</span>
+            <input
+              type="date"
+              value={period.to}
+              min={period.from}
+              onChange={(event) => {
+                if (event.target.value) {
+                  onChange({ ...period, to: event.target.value });
+                }
+              }}
+              className={field}
+            />
+          </label>
+        </>
+      )}
+
+      {actions}
+    </div>
+  );
+}

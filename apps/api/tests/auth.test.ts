@@ -1,0 +1,845 @@
+/**
+ * Phase 3 Definition of Done.
+ *
+ *   - Both wizards complete end to end against Testcontainers Postgres
+ *   - A forced failure mid-provisioning leaves zero rows in companies
+ *   - A token for company A returns no data on company B's routes
+ *   - Wrong OTP five times forces a resend
+ *
+ * Plus the §3.6 security properties, which are the part most likely to rot quietly:
+ * anti-enumeration, lockout, and revocation actually revoking.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { latestOtpFor, startHarness, type Harness } from './helpers/harness.js';
+
+let h: Harness;
+
+const OWNER_PASSWORD = 'a-sufficiently-long-password';
+const EMPLOYEE_PASSWORD = 'another-long-enough-password';
+
+beforeAll(async () => {
+  h = await startHarness();
+}, 300_000);
+
+afterAll(async () => {
+  await h?.stop();
+});
+
+/** Drives the whole owner wizard: details -> OTP -> review -> complete. */
+async function signUpOwner(email: string, companyName: string) {
+  const step1 = await h.inject({
+    method: 'POST',
+    url: '/api/onboarding/owner/details',
+    payload: {
+      companyName,
+      ownerName: 'Ravi Sharma',
+      email,
+      password: OWNER_PASSWORD,
+      confirmPassword: OWNER_PASSWORD,
+      organizationSize: 12,
+    },
+  });
+  expect(step1.statusCode, step1.body).toBe(201);
+  const { onboardingToken } = step1.json();
+
+  await h.inject({
+    method: 'POST',
+    url: '/api/auth/otp/request',
+    payload: { email, purpose: 'signup' },
+  });
+
+  const verify = await h.inject({
+    method: 'POST',
+    url: '/api/auth/otp/verify',
+    payload: { email, purpose: 'signup', code: latestOtpFor(h, email) },
+  });
+  expect(verify.statusCode, verify.body).toBe(200);
+
+  const complete = await h.inject({
+    method: 'POST',
+    url: '/api/onboarding/owner/complete',
+    payload: { onboardingToken },
+  });
+  expect(complete.statusCode, complete.body).toBe(201);
+  return complete.json() as {
+    companyCode: string;
+    companyName: string;
+    ownerEmployeeCode: string;
+    accessToken: string;
+  };
+}
+
+async function signUpEmployee(email: string, name: string, companyCode: string, ownerEmail: string) {
+  const step1 = await h.inject({
+    method: 'POST',
+    url: '/api/onboarding/employee/details',
+    payload: {
+      name,
+      email,
+      password: EMPLOYEE_PASSWORD,
+      confirmPassword: EMPLOYEE_PASSWORD,
+      addressState: 'Goa',
+      addressDistrict: 'North Goa',
+      addressFull: '12 Beach Road, Mapusa',
+    },
+  });
+  expect(step1.statusCode, step1.body).toBe(201);
+
+  const join = await h.inject({
+    method: 'POST',
+    url: '/api/onboarding/employee/join',
+    payload: {
+      onboardingToken: step1.json().onboardingToken,
+      companyEmail: ownerEmail,
+      companyCode,
+    },
+  });
+  return join;
+}
+
+// ---------------------------------------------------------------------------
+
+describe('owner wizard, end to end', () => {
+  it('provisions a company, rules, owner user and holidays in one go', async () => {
+    const result = await signUpOwner('owner@alpha.test', 'Alpha Works');
+
+    // The owner takes the base code: prefix EMP + start 1000.
+    expect(result.ownerEmployeeCode).toBe('EMP1000');
+    expect(result.companyCode).toMatch(/^[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$/);
+
+    const { rows } = await h.superuser.query(
+      `SELECT c.name,
+              (SELECT count(*) FROM users u WHERE u.company_id = c.id) AS users,
+              (SELECT count(*) FROM attendance_rules r WHERE r.company_id = c.id) AS rules,
+              (SELECT count(*) FROM holidays hh WHERE hh.company_id = c.id) AS holidays,
+              (SELECT count(*) FROM audit_log a WHERE a.company_id = c.id) AS audits,
+              (SELECT emp_id_next FROM attendance_rules r WHERE r.company_id = c.id) AS next_code
+         FROM companies c WHERE c.company_code = $1`,
+      [result.companyCode],
+    );
+
+    expect(rows[0]).toMatchObject({ name: 'Alpha Works', users: '1', rules: '1', audits: '1' });
+    // Three gazetted holidays per year, for this year and next.
+    expect(Number(rows[0].holidays)).toBe(6);
+    // First hire will be EMP1001.
+    expect(rows[0].next_code).toBe(1001);
+  });
+
+  it('refuses to complete without a verified email', async () => {
+    const step1 = await h.inject({
+      method: 'POST',
+      url: '/api/onboarding/owner/details',
+      payload: {
+        companyName: 'Unverified Ltd',
+        ownerName: 'Nobody',
+        email: 'unverified@test.test',
+        password: OWNER_PASSWORD,
+        confirmPassword: OWNER_PASSWORD,
+      },
+    });
+
+    const complete = await h.inject({
+      method: 'POST',
+      url: '/api/onboarding/owner/complete',
+      payload: { onboardingToken: step1.json().onboardingToken },
+    });
+
+    expect(complete.statusCode).toBe(403);
+    expect(complete.json().error.code).toBe('EMAIL_NOT_VERIFIED');
+
+    const { rows } = await h.superuser.query(
+      `SELECT count(*)::int AS n FROM companies WHERE name = 'Unverified Ltd'`,
+    );
+    expect(rows[0].n).toBe(0);
+  });
+
+  it('sends the wizard back to step 2 when the email changes at review', async () => {
+    const step1 = await h.inject({
+      method: 'POST',
+      url: '/api/onboarding/owner/details',
+      payload: {
+        companyName: 'Edited Ltd',
+        ownerName: 'Someone',
+        email: 'before@test.test',
+        password: OWNER_PASSWORD,
+        confirmPassword: OWNER_PASSWORD,
+      },
+    });
+
+    await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/request',
+      payload: { email: 'before@test.test', purpose: 'signup' },
+    });
+    await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/verify',
+      payload: {
+        email: 'before@test.test',
+        purpose: 'signup',
+        code: latestOtpFor(h, 'before@test.test'),
+      },
+    });
+
+    const review = await h.inject({
+      method: 'PATCH',
+      url: '/api/onboarding/owner/details',
+      payload: { onboardingToken: step1.json().onboardingToken, email: 'after@test.test' },
+    });
+
+    expect(review.statusCode, review.body).toBe(200);
+    expect(review.json()).toMatchObject({ emailChanged: true, step: 2 });
+
+    // Verification must have been discarded, not carried over to the new address.
+    const { rows } = await h.superuser.query(
+      `SELECT email_verified FROM pending_signups WHERE email = 'after@test.test'`,
+    );
+    expect(rows[0].email_verified).toBe(false);
+  });
+
+  it('rejects a second owner signup for the same email', async () => {
+    const again = await h.inject({
+      method: 'POST',
+      url: '/api/onboarding/owner/details',
+      payload: {
+        companyName: 'Duplicate Works',
+        ownerName: 'Ravi Again',
+        email: 'owner@alpha.test',
+        password: OWNER_PASSWORD,
+        confirmPassword: OWNER_PASSWORD,
+      },
+    });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error.code).toBe('EMAIL_IN_USE');
+  });
+});
+
+describe('provisioning rolls back completely on a forced failure', () => {
+  it('leaves zero rows in companies when a later statement fails', async () => {
+    const step1 = await h.inject({
+      method: 'POST',
+      url: '/api/onboarding/owner/details',
+      payload: {
+        companyName: 'Doomed Industries',
+        ownerName: 'Will Fail',
+        email: 'doomed@test.test',
+        password: OWNER_PASSWORD,
+        confirmPassword: OWNER_PASSWORD,
+      },
+    });
+    await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/request',
+      payload: { email: 'doomed@test.test', purpose: 'signup' },
+    });
+    await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/verify',
+      payload: {
+        email: 'doomed@test.test',
+        purpose: 'signup',
+        code: latestOtpFor(h, 'doomed@test.test'),
+      },
+    });
+
+    // Force a failure partway through: attendance_rules is inserted after companies,
+    // so a constraint that rejects the insert aborts a transaction that has already
+    // created the company row. If provisioning were not one transaction, the company
+    // would survive.
+    //
+    // NOT VALID is required — companies already provisioned by earlier tests violate
+    // this check, and without it the ALTER itself fails while validating them. NOT
+    // VALID skips the backfill scan and applies to new rows only, which is exactly
+    // the scope wanted here.
+    await h.superuser.query(
+      `ALTER TABLE attendance_rules
+         ADD CONSTRAINT force_failure CHECK (emp_id_start < 0) NOT VALID`,
+    );
+
+    try {
+      const complete = await h.inject({
+        method: 'POST',
+        url: '/api/onboarding/owner/complete',
+        payload: { onboardingToken: step1.json().onboardingToken },
+      });
+      expect(complete.statusCode).toBeGreaterThanOrEqual(400);
+    } finally {
+      await h.superuser.query(`ALTER TABLE attendance_rules DROP CONSTRAINT force_failure`);
+    }
+
+    const { rows } = await h.superuser.query(
+      `SELECT count(*)::int AS n FROM companies WHERE name = 'Doomed Industries'`,
+    );
+    expect(rows[0].n).toBe(0);
+
+    // And nothing orphaned anywhere else either.
+    const orphans = await h.superuser.query(
+      `SELECT count(*)::int AS n FROM users WHERE email = 'doomed@test.test'`,
+    );
+    expect(orphans.rows[0].n).toBe(0);
+  });
+});
+
+describe('employee wizard, end to end', () => {
+  it('joins a company and lands in pending', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    const join = await signUpEmployee(
+      'priya@alpha.test',
+      'Priya Menon',
+      rows[0].company_code,
+      'owner@alpha.test',
+    );
+
+    expect(join.statusCode, join.body).toBe(201);
+    expect(join.json()).toMatchObject({ companyName: 'Alpha Works', status: 'pending' });
+
+    const user = await h.superuser.query(
+      `SELECT status, employee_code FROM users WHERE email = 'priya@alpha.test'`,
+    );
+    expect(user.rows[0].status).toBe('pending');
+    // No code until approved — that is allocated in the Phase 8 approval transaction.
+    expect(user.rows[0].employee_code).toBeNull();
+  });
+
+  it('emails the owner about the request', async () => {
+    const toOwner = h.sentMail.filter((m) => m.to === 'owner@alpha.test');
+    expect(toOwner.some((m) => m.subject.includes('Priya Menon'))).toBe(true);
+  });
+
+  it('gives the same answer for a wrong code and a wrong company email', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+
+    const wrongCode = await signUpEmployee(
+      'wrongcode@test.test',
+      'Arun Das',
+      'ZZZZ-ZZZZ-ZZZZ',
+      'owner@alpha.test',
+    );
+    const wrongEmail = await signUpEmployee(
+      'wrongemail@test.test',
+      'Bina Roy',
+      rows[0].company_code,
+      'not-the-owner@test.test',
+    );
+
+    expect(wrongCode.statusCode).toBe(404);
+    expect(wrongEmail.statusCode).toBe(404);
+    // Identical, so the endpoint cannot be used to test whether a code is real.
+    expect(wrongCode.json()).toEqual(wrongEmail.json());
+  });
+
+  it('refuses a duplicate join request', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    const again = await signUpEmployee(
+      'priya@alpha.test',
+      'Priya Menon',
+      rows[0].company_code,
+      'owner@alpha.test',
+    );
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error.code).toBe('ALREADY_REQUESTED');
+  });
+
+  /**
+   * Signing up as staff with the email that already OWNS the company.
+   *
+   * The insert conflicts on (company_id, email) exactly as a repeat request does, so
+   * this used to answer "you have already asked to join — wait for approval" while the
+   * owner's Requests page correctly showed nobody waiting: two screens telling opposite
+   * stories, and no way for either person to act. The conflict has to be explained by
+   * the row that caused it, not assumed.
+   */
+  it('tells an owner using their own email that they already own the company', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    const res = await signUpEmployee(
+      'owner@alpha.test',
+      'Owner Again',
+      rows[0].company_code,
+      'owner@alpha.test',
+    );
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('EMAIL_IS_OWNER');
+    // The message has to name the way out, because the person cannot fix a duplicate
+    // request that does not exist.
+    expect(res.json().error.message).toMatch(/different email|sign in as the owner/i);
+
+    // And nothing was created, so the owner's approval queue stays empty.
+    const { rows: pending } = await h.superuser.query(
+      `SELECT count(*)::int AS n FROM users WHERE email = 'owner@alpha.test' AND status = 'pending'`,
+    );
+    expect(pending[0].n).toBe(0);
+  });
+});
+
+describe('OTP limits', () => {
+  it('kills the challenge after five wrong codes and forces a resend', async () => {
+    const email = 'otp-victim@test.test';
+    await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/request',
+      payload: { email, purpose: 'signup' },
+    });
+
+    const codes: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const res = await h.inject({
+        method: 'POST',
+        url: '/api/auth/otp/verify',
+        payload: { email, purpose: 'signup', code: '000000' },
+      });
+      codes.push(res.statusCode);
+    }
+
+    // Four rejections that count down, then the fifth kills the challenge.
+    expect(codes.slice(0, 4)).toEqual([400, 400, 400, 400]);
+    expect(codes[4]).toBe(429);
+
+    // Even the correct code no longer works — the user must request a new one.
+    const real = latestOtpFor(h, email);
+    const afterDeath = await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/verify',
+      payload: { email, purpose: 'signup', code: real },
+    });
+    expect(afterDeath.statusCode).toBe(410);
+    expect(afterDeath.json().error.code).toBe('OTP_EXPIRED');
+  });
+
+  it('enforces the 60-second resend cooldown server-side', async () => {
+    const email = 'cooldown@test.test';
+    const first = await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/request',
+      payload: { email, purpose: 'signup' },
+    });
+    expect(first.statusCode).toBe(200);
+
+    const immediate = await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/request',
+      payload: { email, purpose: 'signup' },
+    });
+    expect(immediate.statusCode).toBe(429);
+    expect(immediate.json().error.code).toBe('RESEND_TOO_SOON');
+  });
+
+  it('never returns or stores the plaintext code', async () => {
+    const email = 'plaintext@test.test';
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/request',
+      payload: { email, purpose: 'signup' },
+    });
+    const code = latestOtpFor(h, email);
+
+    expect(res.body).not.toContain(code);
+
+    const { rows } = await h.superuser.query(
+      `SELECT code_hash FROM otp_challenges WHERE email = $1 ORDER BY created_at DESC LIMIT 1`,
+      [email],
+    );
+    expect(rows[0].code_hash).not.toContain(code);
+    expect(rows[0].code_hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+});
+
+describe('login', () => {
+  it('signs an employee in with email, password and company code', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: rows[0].company_code,
+      },
+    });
+
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().user).toMatchObject({ role: 'employee', status: 'pending' });
+    expect(res.cookies.some((c) => c.name === 'la_refresh' && c.httpOnly)).toBe(true);
+  });
+
+  /**
+   * The staff sign-in accepted an OWNER's credentials, because it resolved a user by
+   * company code and email and never looked at their role. The owner was then dropped
+   * into the employee console — staff navigation, no Employees or Requests, every page
+   * captioned "your own record only" — with no way to tell from inside it that they
+   * were in the wrong place.
+   */
+  it('refuses an owner on the staff sign-in and points them at their own', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'owner@alpha.test',
+        password: OWNER_PASSWORD,
+        companyCode: rows[0].company_code,
+      },
+    });
+
+    expect(res.statusCode, res.body).toBe(403);
+    expect(res.json().error.code).toBe('USE_OWNER_SIGN_IN');
+    // Refused, not signed in: no session may be established on this path.
+    expect(res.cookies.some((c) => c.name === 'la_refresh')).toBe(false);
+  });
+
+  it('does not reveal who owns a company to someone without the password', async () => {
+    /*
+     * The role check runs AFTER the password is verified, so a wrong password gets the
+     * same generic refusal an unknown address does. Otherwise this form would answer
+     * "which of these emails owns a company?" to anyone who asked.
+     */
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'owner@alpha.test',
+        password: 'not-the-owners-password',
+        companyCode: rows[0].company_code,
+      },
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json().error.code).toBe('INVALID_CREDENTIALS');
+  });
+
+  it('requires a second factor for the owner and issues nothing until it is verified', async () => {
+    const first = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner',
+      payload: { email: 'owner@alpha.test', password: OWNER_PASSWORD },
+    });
+
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json()).toMatchObject({ mfaRequired: true });
+    expect(first.json().accessToken).toBeUndefined();
+    expect(first.cookies.length).toBe(0);
+
+    const second = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner/verify',
+      payload: { email: 'owner@alpha.test', code: latestOtpFor(h, 'owner@alpha.test') },
+    });
+
+    expect(second.statusCode, second.body).toBe(200);
+    expect(second.json().user).toMatchObject({ role: 'owner', status: 'approved' });
+  });
+
+  it('answers an unknown email exactly like a wrong password', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+
+    const unknown = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'nobody-at-all@test.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: rows[0].company_code,
+      },
+    });
+    const wrongPassword = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: 'definitely-not-the-password',
+        companyCode: rows[0].company_code,
+      },
+    });
+    const wrongCompany = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: 'ZZZZ-ZZZZ-ZZZZ',
+      },
+    });
+
+    // All three identical: the form cannot be used to discover which emails or
+    // company codes exist.
+    expect(unknown.statusCode).toBe(401);
+    expect(unknown.json()).toEqual(wrongPassword.json());
+    expect(unknown.json()).toEqual(wrongCompany.json());
+  });
+
+  it('rate-limits repeated login attempts from one IP', async () => {
+    // h.inject varies the source IP per call so the limiter does not throttle the
+    // rest of the suite. Pinning it here is what actually exercises LOGIN_LIMIT.
+    const codes: number[] = [];
+    for (let i = 0; i < 14; i++) {
+      const res = await h.inject({
+        method: 'POST',
+        url: '/api/auth/login/employee',
+        remoteAddress: '203.0.113.9',
+        payload: {
+          email: `flood-${i}@test.test`,
+          password: 'some-long-enough-password',
+          companyCode: 'ZZZZ-ZZZZ-ZZZZ',
+        },
+      });
+      codes.push(res.statusCode);
+    }
+
+    expect(codes).toContain(429);
+    // And it is IP-keyed, not global: a different address is unaffected.
+    const elsewhere = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'elsewhere@test.test',
+        password: 'some-long-enough-password',
+        companyCode: 'ZZZZ-ZZZZ-ZZZZ',
+      },
+    });
+    expect(elsewhere.statusCode).toBe(401);
+  });
+
+  it('locks an account after five failures', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    const payload = {
+      email: 'priya@alpha.test',
+      password: 'wrong-password-here',
+      companyCode: rows[0].company_code,
+    };
+
+    let last = 0;
+    for (let i = 0; i < 6; i++) {
+      const res = await h.inject({
+        method: 'POST',
+        url: '/api/auth/login/employee',
+        payload,
+      });
+      last = res.statusCode;
+    }
+    expect(last).toBe(423);
+
+    // Even the right password is refused while locked.
+    const correct = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: { ...payload, password: EMPLOYEE_PASSWORD },
+    });
+    expect(correct.statusCode).toBe(423);
+
+    await h.superuser.query(
+      `UPDATE users SET failed_logins = 0, locked_until = NULL WHERE email = 'priya@alpha.test'`,
+    );
+  });
+});
+
+describe('cross-tenant isolation at the route layer', () => {
+  it("a token for company A sees nothing of company B", async () => {
+    const beta = await signUpOwner('owner@beta.test', 'Beta Works');
+
+    const me = await h.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${beta.accessToken}` },
+    });
+
+    expect(me.statusCode, me.body).toBe(200);
+    expect(me.json().user.companyName).toBe('Beta Works');
+
+    // Beta's owner, using Beta's token, must not see Alpha's people. The route sets
+    // no WHERE company_id anywhere — RLS supplies it.
+    const alphaUsers = await h.inject({
+      method: 'POST',
+      url: '/api/auth/logout/all',
+      headers: { authorization: `Bearer ${beta.accessToken}` },
+    });
+    expect(alphaUsers.statusCode).toBe(200);
+
+    const stillAlive = await h.superuser.query(
+      `SELECT count(*)::int AS n FROM refresh_sessions rs
+         JOIN companies c ON c.id = rs.company_id
+        WHERE c.name = 'Alpha Works' AND rs.revoked_at IS NULL`,
+    );
+    // Beta's revoke-all touched none of Alpha's sessions.
+    expect(stillAlive.rows[0].n).toBeGreaterThan(0);
+  });
+
+  it('rejects a tampered token', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: 'Bearer not.a.real.token' },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('rejects an alg=none token', async () => {
+    // The classic JWT bypass. verify() pins algorithms to HS256 for exactly this.
+    const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    const claims = Buffer.from(
+      JSON.stringify({
+        sub: '00000000-0000-0000-0000-000000000000',
+        role: 'owner',
+        companyId: '00000000-0000-0000-0000-000000000000',
+        employeeCode: null,
+        typ: 'access',
+        iss: 'liveattendance',
+      }),
+    ).toString('base64url');
+
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${header}.${claims}.` },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+});
+
+describe('pending employees are gated server-side', () => {
+  it('lets a pending employee read /auth/me but nothing that requires approval', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    const login = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: rows[0].company_code,
+      },
+    });
+    expect(login.statusCode, login.body).toBe(200);
+    const token = login.json().accessToken;
+
+    // They need a session to see the pending page at all.
+    const me = await h.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(me.statusCode).toBe(200);
+    expect(me.json().user.status).toBe('pending');
+  });
+});
+
+describe('sessions', () => {
+  it('revokes a refresh token so it stops working immediately', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    const login = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: rows[0].company_code,
+      },
+    });
+    const cookie = login.cookies.find((c) => c.name === 'la_refresh');
+    if (!cookie) throw new Error('Login did not set a refresh cookie');
+
+    const refreshed = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: cookie.value },
+    });
+    expect(refreshed.statusCode, refreshed.body).toBe(200);
+    expect(refreshed.json().accessToken).toBeTruthy();
+
+    await h.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      cookies: { la_refresh: cookie.value },
+    });
+
+    // The signature is still valid. The session row is not — which is the whole
+    // reason refresh_sessions exists.
+    const afterLogout = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: cookie.value },
+    });
+    expect(afterLogout.statusCode).toBe(401);
+    expect(afterLogout.json().error.code).toBe('SESSION_REVOKED');
+  });
+});
+
+describe('a deactivated company stops working within one request', () => {
+  it('rejects an existing token as soon as status flips', async () => {
+    const gamma = await signUpOwner('owner@gamma.test', 'Gamma Works');
+
+    const before = await h.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${gamma.accessToken}` },
+    });
+    expect(before.statusCode).toBe(200);
+
+    await h.superuser.query(
+      `UPDATE companies SET status = 'inactive' WHERE company_code = $1`,
+      [gamma.companyCode],
+    );
+
+    // No waiting for a cache TTL: auth reads company status with skipCache for
+    // exactly this reason.
+    const after = await h.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${gamma.accessToken}` },
+    });
+    expect(after.statusCode).toBe(403);
+    expect(after.json().error.code).toBe('COMPANY_INACTIVE');
+  });
+});
+
+describe('the owner directory stays in step with users', () => {
+  it('follows an owner email change and drops the old address', async () => {
+    const { rows: before } = await h.superuser.query(
+      `SELECT email FROM owner_directory od
+         JOIN companies c ON c.id = od.company_id WHERE c.name = 'Beta Works'`,
+    );
+    expect(before[0].email).toBe('owner@beta.test');
+
+    await h.superuser.query(
+      `UPDATE users SET email = 'newowner@beta.test'
+        WHERE email = 'owner@beta.test' AND role = 'owner'`,
+    );
+
+    const { rows: after } = await h.superuser.query(
+      `SELECT email FROM owner_directory od
+         JOIN companies c ON c.id = od.company_id WHERE c.name = 'Beta Works'`,
+    );
+    expect(after).toHaveLength(1);
+    expect(after[0].email).toBe('newowner@beta.test');
+
+    const stale = await h.superuser.query(
+      `SELECT count(*)::int AS n FROM owner_directory WHERE email = 'owner@beta.test'`,
+    );
+    expect(stale.rows[0].n).toBe(0);
+  });
+});

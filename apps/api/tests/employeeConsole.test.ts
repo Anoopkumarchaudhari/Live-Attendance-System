@@ -1,0 +1,597 @@
+/**
+ * Phase 9 Definition of Done.
+ *
+ *   - A pending employee cannot reach any console route (test the SERVER, not the UI)
+ *   - An employee querying attendance history gets only their own rows — verified at
+ *     the DB level
+ *   - Leave request -> owner approval -> the day flips to `leave` on both calendars
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { latestOtpFor, startHarness, type Harness } from './helpers/harness.js';
+
+let h: Harness;
+let companyId = '';
+let companyCode = '';
+let ownerToken = '';
+
+const PASSWORD = 'a-sufficiently-long-password';
+
+/** Two colleagues, so "only their own rows" has something to be wrong about. */
+const staff: Record<'priya' | 'arjun' | 'pending', { id: string; token: string }> = {
+  priya: { id: '', token: '' },
+  arjun: { id: '', token: '' },
+  pending: { id: '', token: '' },
+};
+
+beforeAll(async () => {
+  h = await startHarness();
+
+  const details = await h.inject({
+    method: 'POST',
+    url: '/api/onboarding/owner/details',
+    payload: {
+      companyName: 'Employee Works',
+      ownerName: 'Ravi Sharma',
+      email: 'owner@emp9.test',
+      password: PASSWORD,
+      confirmPassword: PASSWORD,
+    },
+  });
+  await h.inject({
+    method: 'POST',
+    url: '/api/auth/otp/request',
+    payload: { email: 'owner@emp9.test', purpose: 'signup' },
+  });
+  await h.inject({
+    method: 'POST',
+    url: '/api/auth/otp/verify',
+    payload: { email: 'owner@emp9.test', purpose: 'signup', code: latestOtpFor(h, 'owner@emp9.test') },
+  });
+  const complete = await h.inject({
+    method: 'POST',
+    url: '/api/onboarding/owner/complete',
+    payload: { onboardingToken: details.json().onboardingToken },
+  });
+  ownerToken = complete.json().accessToken;
+  companyCode = complete.json().companyCode;
+
+  const { rows } = await h.superuser.query(
+    `SELECT id FROM companies WHERE name = 'Employee Works'`,
+  );
+  companyId = rows[0].id;
+
+  // The owner's own password hash, reused so these accounts can actually sign in.
+  const { rows: hash } = await h.superuser.query(
+    `SELECT password_hash FROM users WHERE company_id = $1 AND role = 'owner'`,
+    [companyId],
+  );
+
+  const create = async (name: string, email: string, status: string) => {
+    const { rows: created } = await h.superuser.query(
+      `INSERT INTO users (company_id, role, status, name, email, password_hash)
+       VALUES ($1, 'employee', $2, $3, $4, $5) RETURNING id`,
+      [companyId, status, name, email, hash[0].password_hash],
+    );
+    return created[0].id as string;
+  };
+
+  staff.priya.id = await create('Priya Menon', 'priya@emp9.test', 'pending');
+  staff.arjun.id = await create('Arjun Nair', 'arjun@emp9.test', 'pending');
+  staff.pending.id = await create('Never Approved', 'waiting@emp9.test', 'pending');
+
+  // Approve two of the three through the real endpoint, so they get real codes and
+  // real compensation rows.
+  for (const key of ['priya', 'arjun'] as const) {
+    const res = await h.inject({
+      method: 'POST',
+      url: `/api/owner/employees/${staff[key].id}/approve`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { joiningDate: '2026-01-01' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  }
+
+  for (const key of ['priya', 'arjun', 'pending'] as const) {
+    const email =
+      key === 'priya' ? 'priya@emp9.test' : key === 'arjun' ? 'arjun@emp9.test' : 'waiting@emp9.test';
+    const login = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: { email, password: PASSWORD, companyCode },
+    });
+    expect(login.statusCode, `${key}: ${login.body}`).toBe(200);
+    staff[key].token = login.json().accessToken;
+  }
+}, 300_000);
+
+afterAll(async () => {
+  await h?.stop();
+});
+
+const as = (token: string) => ({ authorization: `Bearer ${token}` });
+
+// ---------------------------------------------------------------------------
+
+describe('THE DoD: a pending employee cannot reach any console route', () => {
+  /** Every employee route except the one that exists to report being pending. */
+  const CONSOLE_ROUTES = [
+    '/api/me/profile',
+    '/api/me/dashboard',
+    '/api/me/attendance',
+    '/api/me/leave',
+    '/api/me/rules',
+    '/api/me/payroll',
+  ];
+
+  it('refuses every one of them, from the SERVER', async () => {
+    // Not "the links are hidden" — the server is asked directly, with a valid token
+    // for a real account that simply has not been approved.
+    for (const url of CONSOLE_ROUTES) {
+      const res = await h.inject({ method: 'GET', url, headers: as(staff.pending.token) });
+      expect(res.statusCode, url).toBe(403);
+      expect(res.json().error.code, url).toBe('APPROVAL_PENDING');
+    }
+  });
+
+  it('refuses the punch endpoints too', async () => {
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/attendance/check-in',
+      headers: as(staff.pending.token),
+      payload: {
+        photoKey: null,
+        coords: { lat: 15.49, lng: 73.82, accuracy: 10 },
+        clientEventId: '11111111-1111-1111-1111-111111111111',
+        punchedAt: new Date().toISOString(),
+      },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('APPROVAL_PENDING');
+  });
+
+  it('refuses the owner console as well', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/dashboard',
+      headers: as(staff.pending.token),
+    });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('DOES let them see their own status — the one screen they can reach', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/status',
+      headers: as(staff.pending.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({ status: 'pending', companyName: 'Employee Works' });
+    expect(res.json().requestedAt).toBeTruthy();
+  });
+
+  it('opens up the moment the owner approves', async () => {
+    const before = await h.inject({
+      method: 'GET',
+      url: '/api/me/profile',
+      headers: as(staff.pending.token),
+    });
+    expect(before.statusCode).toBe(403);
+
+    await h.inject({
+      method: 'POST',
+      url: `/api/owner/employees/${staff.pending.id}/approve`,
+      headers: as(ownerToken),
+      payload: {},
+    });
+
+    // Status is read live rather than carried in the token, so approval takes effect
+    // on the next request instead of after the access token expires.
+    const after = await h.inject({
+      method: 'GET',
+      url: '/api/me/profile',
+      headers: as(staff.pending.token),
+    });
+    expect(after.statusCode, after.body).toBe(200);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe('THE DoD: an employee sees only their own rows', () => {
+  beforeAll(async () => {
+    // Attendance for BOTH colleagues on the same dates. If scoping were missing, one
+    // would see the other's rows and the counts would be double.
+    for (const key of ['priya', 'arjun'] as const) {
+      for (const day of ['2026-07-06', '2026-07-07', '2026-07-08']) {
+        await h.superuser.query(
+          `INSERT INTO attendance (company_id, user_id, work_date, day_status, rules_snapshot)
+           VALUES ($1, $2, $3, 'present', '{}'::jsonb)
+           ON CONFLICT (company_id, user_id, work_date) DO NOTHING`,
+          [companyId, staff[key].id, day],
+        );
+      }
+    }
+  });
+
+  it('returns only their own attendance over HTTP', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/attendance?from=2026-07-01&to=2026-07-31',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const rows = res.json().rows as { id: string }[];
+    expect(rows).toHaveLength(3);
+
+    // Every returned row must belong to Priya. Checked against the database rather
+    // than trusting the response's own shape.
+    const { rows: owners } = await h.superuser.query(
+      `SELECT DISTINCT user_id FROM attendance WHERE id = ANY($1)`,
+      [rows.map((r) => r.id)],
+    );
+    expect(owners).toHaveLength(1);
+    expect(owners[0].user_id).toBe(staff.priya.id);
+  });
+
+  it('IS ENFORCED AT THE DATABASE, not by a WHERE clause', async () => {
+    // The DoD's wording. This runs the bare query the route runs — no user_id
+    // predicate anywhere — with only Priya's context set, straight through the app
+    // role. Six rows exist for the period; RLS returns three.
+    const client = await h.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `SELECT set_config('app.company_id', $1, true),
+                set_config('app.user_id', $2, true),
+                set_config('app.role', 'employee', true)`,
+        [companyId, staff.priya.id],
+      );
+      const { rows } = await client.query(
+        `SELECT user_id FROM attendance WHERE work_date BETWEEN '2026-07-01' AND '2026-07-31'`,
+      );
+      await client.query('COMMIT');
+
+      expect(rows).toHaveLength(3);
+      expect(new Set(rows.map((r: { user_id: string }) => r.user_id))).toEqual(
+        new Set([staff.priya.id]),
+      );
+    } finally {
+      client.release();
+    }
+
+    // And the same period really does hold six rows for the company.
+    const { rows: all } = await h.superuser.query(
+      `SELECT count(*)::int AS n FROM attendance
+        WHERE company_id = $1 AND work_date BETWEEN '2026-07-01' AND '2026-07-31'`,
+      [companyId],
+    );
+    expect(all[0].n).toBe(6);
+  });
+
+  it('scopes compensation to the caller too', async () => {
+    await h.inject({
+      method: 'POST',
+      url: `/api/owner/employees/${staff.arjun.id}/compensation`,
+      headers: as(ownerToken),
+      payload: {
+        monthlySalary: '99999.00',
+        pfPercent: '0',
+        allowance: '0',
+        effectiveFrom: '2026-06-01',
+      },
+    });
+
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/profile',
+      headers: as(staff.priya.token),
+    });
+    // Priya's own row, which has no salary set — never Arjun's 99999.
+    expect(res.json().compensation?.monthlySalary ?? null).toBeNull();
+  });
+
+  /**
+   * THE OWNER IS AN EMPLOYEE TOO, and their own record must still be their own.
+   *
+   * Every /me/ route ran queries that named no user and leaned entirely on the
+   * `self_or_owner` RLS policy — which reads `app_is_owner() OR user_id =
+   * app_user_id()`. That is correct for an employee and WRONG for an owner: the first
+   * branch short-circuits, RLS stops narrowing, and the owner's own "Your month",
+   * "This is your own record only" and payslip quietly fill up with everybody's rows.
+   *
+   * Asserted from the owner's side because that is the only role that can see the
+   * failure. An employee could never have detected it.
+   */
+  it("shows the owner only their OWN record on the employee console", async () => {
+    // Staff rows exist for July from the fixture above; give the owner exactly one, on
+    // a date nobody else has, so "only mine" is countable rather than a judgement call.
+    const { rows: owner } = await h.superuser.query(
+      `SELECT id FROM users WHERE company_id = $1 AND role = 'owner'`,
+      [companyId],
+    );
+    await h.superuser.query(
+      `INSERT INTO attendance (company_id, user_id, work_date, day_status, live_status,
+                               rules_snapshot, first_in)
+       VALUES ($1, $2, '2026-07-02', 'present', 'checked_out', '{}'::jsonb,
+               '2026-07-02T03:30:00Z')
+       ON CONFLICT (company_id, user_id, work_date) DO UPDATE SET day_status = 'present'`,
+      [companyId, owner[0].id],
+    );
+
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/attendance?from=2026-07-01&to=2026-07-31',
+      headers: as(ownerToken),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const rows = res.json().rows as { workDate: string }[];
+    expect(rows.length, 'the owner must see only their own day').toBe(1);
+    expect(rows[0]?.workDate).toBe('2026-07-02');
+
+    // The dashboard calendar is the same query in a different shape.
+    const dash = await h.inject({
+      method: 'GET',
+      url: '/api/me/dashboard?period=2026-07',
+      headers: as(ownerToken),
+    });
+    const calendar = dash.json().calendar as { date: string }[];
+    expect(calendar.length, 'the calendar must not include staff days').toBe(1);
+    expect(calendar[0]?.date).toBe('2026-07-02');
+  });
+
+  it('never lets an employee edit their own salary', async () => {
+    // The update route accepts no compensation field at all, so an attempt is simply
+    // ignored rather than silently applied.
+    const res = await h.inject({
+      method: 'PATCH',
+      url: '/api/me/profile',
+      headers: as(staff.arjun.token),
+      payload: { phone: '+91 9000000000', monthlySalary: '500000.00' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const { rows } = await h.superuser.query(
+      `SELECT monthly_salary FROM compensation
+        WHERE user_id = $1 ORDER BY effective_from DESC LIMIT 1`,
+      [staff.arjun.id],
+    );
+    expect(rows[0].monthly_salary).toBe('99999.00');
+  });
+
+  it('cannot UPDATE compensation through the database either', async () => {
+    const client = await h.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `SELECT set_config('app.company_id', $1, true),
+                set_config('app.user_id', $2, true),
+                set_config('app.role', 'employee', true)`,
+        [companyId, staff.arjun.id],
+      );
+      /*
+       * An employee cannot raise their own pay by touching the table directly.
+       *
+       * 0010 replaced the blanket REVOKE with a RESTRICTIVE `monthly_salary IS NULL`
+       * policy, so that an owner can fill in the placeholder written at approval. The
+       * protection that matters is unchanged and is asserted here as an effect rather
+       * than an error code: a configured row is not visible to an UPDATE, so this
+       * statement touches nothing.
+       */
+      const res = await client.query(
+        `UPDATE compensation SET monthly_salary = 500000 WHERE monthly_salary IS NOT NULL`,
+      );
+      expect(res.rowCount).toBe(0);
+
+      const { rows } = await h.superuser.query(
+        `SELECT count(*)::int AS n FROM compensation WHERE monthly_salary = 500000`,
+      );
+      expect(rows[0].n).toBe(0);
+    } finally {
+      await client.query('ROLLBACK').catch(() => {});
+      client.release();
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe('THE DoD: leave request -> approval -> the day flips on both calendars', () => {
+  let leaveId = '';
+
+  it('lets the employee REQUEST leave', async () => {
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/me/leave',
+      headers: as(staff.priya.token),
+      payload: {
+        fromDate: '2026-07-13',
+        toDate: '2026-07-14',
+        leaveType: 'paid',
+        reason: 'Family wedding',
+      },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    expect(res.json().status).toBe('pending');
+    leaveId = res.json().id;
+  });
+
+  it('does NOT let the employee decide it', async () => {
+    // The employee requests; the owner records. Enforced by requireOwner on the
+    // decision route, and by owner_decides in the database beneath it.
+    const res = await h.inject({
+      method: 'POST',
+      url: `/api/owner/leave/${leaveId}/decision`,
+      headers: as(staff.priya.token),
+      payload: { status: 'approved' },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('OWNER_ONLY');
+  });
+
+  it('shows the pending request on the employee dashboard', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/dashboard?period=2026-07',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().pendingLeave).toHaveLength(1);
+  });
+
+  it('FLIPS THE DAY when the owner approves', async () => {
+    const decision = await h.inject({
+      method: 'POST',
+      url: `/api/owner/leave/${leaveId}/decision`,
+      headers: as(ownerToken),
+      payload: { status: 'approved', note: 'Approved' },
+    });
+    expect(decision.statusCode, decision.body).toBe(200);
+    // 13 and 14 July 2026 are a Monday and a Tuesday — two working days.
+    expect(decision.json().daysMarked).toBe(2);
+
+    const { rows } = await h.superuser.query(
+      `SELECT work_date::text AS work_date, day_status FROM attendance
+        WHERE user_id = $1 AND work_date BETWEEN '2026-07-13' AND '2026-07-14'
+        ORDER BY work_date`,
+      [staff.priya.id],
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows.every((r: { day_status: string }) => r.day_status === 'leave')).toBe(true);
+  });
+
+  it('shows leave on the EMPLOYEE calendar', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/dashboard?period=2026-07',
+      headers: as(staff.priya.token),
+    });
+    const calendar = res.json().calendar as { date: string; dayStatus: string }[];
+    const leaveDays = calendar.filter((d) => d.dayStatus === 'leave').map((d) => d.date);
+    expect(leaveDays).toEqual(['2026-07-13', '2026-07-14']);
+    expect(res.json().totals.leaveDays).toBe(2);
+    expect(res.json().pendingLeave).toHaveLength(0);
+  });
+
+  it('shows leave on the OWNER calendar', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/dashboard?from=2026-07-01&to=2026-07-31',
+      headers: as(ownerToken),
+    });
+    const calendar = res.json().calendar as { date: string; leave: number }[];
+    const leaveDays = calendar.filter((d) => d.leave > 0).map((d) => d.date);
+    expect(leaveDays).toEqual(['2026-07-13', '2026-07-14']);
+  });
+
+  it('does not consume leave on a week-off inside the range', async () => {
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/me/leave',
+      headers: as(staff.arjun.token),
+      // Fri 17 to Mon 20 July 2026 — four calendar days. Saturday the 18th and Sunday
+      // the 19th are the default week-offs (DEFAULT_WEEK_OFF_DAYS='0,6', a Monday to
+      // Friday week) and must not be marked as leave: they were never working days, so
+      // charging them against the paid-leave allowance would take days the employee
+      // never owed.
+      payload: { fromDate: '2026-07-17', toDate: '2026-07-20', leaveType: 'paid' },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+
+    const decision = await h.inject({
+      method: 'POST',
+      url: `/api/owner/leave/${res.json().id}/decision`,
+      headers: as(ownerToken),
+      payload: { status: 'approved' },
+    });
+    // Only the Friday and the Monday.
+    expect(decision.json().daysMarked).toBe(2);
+
+    const { rows } = await h.superuser.query(
+      `SELECT count(*)::int AS n FROM attendance
+        WHERE user_id = $1 AND day_status = 'leave'
+          AND work_date IN ('2026-07-18', '2026-07-19')`,
+      [staff.arjun.id],
+    );
+    expect(rows[0].n).toBe(0);
+  });
+
+  it('records the decision in the append-only audit log', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/audit?action=leave.approved',
+      headers: as(ownerToken),
+    });
+    expect((res.json().entries as unknown[]).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('refuses a second decision on the same request', async () => {
+    const res = await h.inject({
+      method: 'POST',
+      url: `/api/owner/leave/${leaveId}/decision`,
+      headers: as(ownerToken),
+      payload: { status: 'rejected' },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('ALREADY_DECIDED');
+  });
+
+  it('lets the database refuse overlapping approved leave', async () => {
+    // no_overlapping_leave is an exclusion constraint, so it holds under any
+    // concurrency — which an application-level check could not.
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/me/leave',
+      headers: as(staff.priya.token),
+      payload: { fromDate: '2026-07-14', toDate: '2026-07-15', leaveType: 'unpaid' },
+    });
+    // Pending requests may overlap; only approved ones cannot. The constraint fires
+    // at approval time.
+    if (res.statusCode === 201) {
+      const decision = await h.inject({
+        method: 'POST',
+        url: `/api/owner/leave/${res.json().id}/decision`,
+        headers: as(ownerToken),
+        payload: { status: 'approved' },
+      });
+      expect(decision.statusCode).toBe(409);
+      expect(decision.json().error.code).toBe('OVERLAPPING_LEAVE');
+    } else {
+      expect(res.statusCode).toBe(409);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe('§9 the read-only rules screen', () => {
+  it('shows an employee what they are judged by', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/rules',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const rules = res.json();
+    expect(rules.halfDayAfter).toBe('09:15');
+    expect(rules.absentAfter).toBe('13:00');
+    expect(rules.geofence.radiusM).toBeGreaterThan(0);
+    // A deliberate subset: the owner's operational settings are not an employee's
+    // business, and showing emp_id_next would only invite questions.
+    expect(rules.empIdNext).toBeUndefined();
+    expect(rules.empIdPrefix).toBeUndefined();
+  });
+
+  it('is read-only — there is no employee route that writes rules', async () => {
+    const res = await h.inject({
+      method: 'PATCH',
+      url: '/api/owner/rules',
+      headers: as(staff.priya.token),
+      payload: { halfDayAfter: '11:00' },
+    });
+    expect(res.statusCode).toBe(403);
+  });
+});

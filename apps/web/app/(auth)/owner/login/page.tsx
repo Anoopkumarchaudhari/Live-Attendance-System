@@ -1,0 +1,125 @@
+'use client';
+
+import Link from 'next/link';
+import { useState } from 'react';
+import { apiFetch } from '../../../../lib/api';
+import { BackButton } from '../../../../components/ui/BackButton';
+import { useAlert } from '../../../../components/ui/AlertDialog';
+import { AuthCard, Field, SubmitButton } from '../../../../components/ui/Form';
+import { OtpInput } from '../../../../components/ui/OtpInput';
+
+/**
+ * Owner sign-in: email + password, then a one-time code (§3.6).
+ *
+ * No company code, unlike the employee form — an owner's email is globally unique, so
+ * it resolves a company on its own.
+ *
+ * Two legs, and nothing is issued until the second completes: the first call only
+ * verifies the password and sends the code.
+ */
+export default function OwnerLoginPage() {
+  const [stage, setStage] = useState<'credentials' | 'code'>('credentials');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
+  const alert = useAlert();
+  const [pending, setPending] = useState(false);
+
+  async function submitCredentials(event: React.FormEvent) {
+    event.preventDefault();
+    setPending(true);
+    try {
+      await apiFetch('/auth/login/owner', { method: 'POST', body: { email, password } });
+      setStage('code');
+    } catch (err) {
+      alert.showError(err);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function submitCode(event: React.FormEvent) {
+    event.preventDefault();
+    setPending(true);
+    try {
+      await apiFetch('/auth/login/owner/verify', { method: 'POST', body: { email, code } });
+      // A full navigation rather than a client push: the console is a different
+      // layout tree and this is the moment the session cookie starts mattering.
+      window.location.assign('/owner/dashboard');
+    } catch (err) {
+      alert.showError(err);
+      setCode('');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  if (stage === 'code') {
+    return (
+      <AuthCard
+        title="Check your email"
+        subtitle={`We sent a six-digit code to ${email}. It expires in ten minutes.`}
+        back={
+          <BackButton
+            href="/choose-role"
+            onBack={() => {
+              setStage('credentials');
+              setCode('');
+                      }}
+          />
+        }
+      >
+        <form onSubmit={submitCode} className="space-y-5">
+          <OtpInput value={code} onChange={setCode} />
+          <SubmitButton pending={pending}>Sign in</SubmitButton>
+        </form>
+        <button
+          type="button"
+          onClick={() => {
+            setStage('credentials');
+            setCode('');
+                  }}
+          className="btn btn-ghost btn-sm"
+        >
+          Use a different email
+        </button>
+      </AuthCard>
+    );
+  }
+
+  return (
+    <AuthCard
+      title="Owner sign-in"
+      subtitle="Your email, then a code we send you."
+      back={<BackButton href="/choose-role" />}
+    >
+      <form onSubmit={submitCredentials} className="space-y-5">
+        <Field
+          label="Email"
+          type="email"
+          value={email}
+          onChange={setEmail}
+          required
+          autoComplete="email"
+          inputMode="email"
+        />
+        <Field
+          label="Password"
+          type="password"
+          value={password}
+          onChange={setPassword}
+          required
+          autoComplete="current-password"
+        />
+        <SubmitButton pending={pending}>Continue</SubmitButton>
+      </form>
+
+      <p className="text-body text-ink3">
+        Not registered yet?{' '}
+        <Link href="/owner/signup" className="underline underline-offset-2 hover:text-brand-ink">
+          Create a company
+        </Link>
+      </p>
+    </AuthCard>
+  );
+}

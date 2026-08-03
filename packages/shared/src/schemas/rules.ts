@@ -1,0 +1,127 @@
+import { z } from 'zod';
+import { Money, Percent, TimeOfDay, Uuid } from './common.js';
+
+/** 0 = Sunday … 6 = Saturday, matching attendance_rules.week_off_days smallint[]. */
+export const WeekDay = z.number().int().min(0).max(6);
+
+export const GeofenceSchema = z.object({
+  label: z.string().trim().max(200).nullable(),
+  lat: z.number().min(-90).max(90).nullable(),
+  lng: z.number().min(-180).max(180).nullable(),
+  /**
+   * Default 10 m, as specified by the product owner.
+   *
+   * Worth knowing what that buys: phone GPS lands within 5–20 m, so a 10 m fence is
+   * the same order as its own measurement error. It is safe here only because
+   * `strict` defaults to false — an out-of-fence punch is RECORDED AND FLAGGED, not
+   * refused, so ordinary GPS drift cannot stop somebody starting work. Turning strict
+   * on at this radius will reject legitimate punches; raise the radius first.
+   */
+  radiusM: z.number().int().min(10).max(5000).default(10),
+  /** Default false: flag-and-allow rather than hard rejection. */
+  strict: z.boolean().default(false),
+});
+
+export const AttendanceRules = z.object({
+  companyId: Uuid,
+  weekOffDays: z.array(WeekDay).max(7),
+  workdayStart: TimeOfDay,
+  halfDayAfter: TimeOfDay,
+  absentAfter: TimeOfDay,
+  minFullDayMinutes: z.number().int().min(0).max(1440),
+  minHalfDayMinutes: z.number().int().min(0).max(1440),
+  geofence: GeofenceSchema,
+  empIdPrefix: z.string().regex(/^[A-Z]{2,5}$/),
+  empIdStart: z.number().int().min(1),
+  empIdNext: z.number().int().min(1),
+  defaultPfPercent: Percent,
+  defaultAllowance: Money,
+  paidLeavePerMonth: z.number().min(0).max(31),
+  autoAbsentHour: z.number().int().min(0).max(23),
+  updatedAt: z.string(),
+  updatedBy: Uuid.nullable(),
+});
+
+/**
+ * The employee-ID scheme IS editable here, but only until the first employee code is
+ * issued — the route enforces that and returns 409 afterwards.
+ *
+ * §8.7 rule 5's lock is about not renumbering a workforce whose ID cards are already
+ * printed. Before anyone has a card there is nothing to protect, and an owner who
+ * accepted the default prefix during signup has no other way to correct it.
+ */
+export const EmployeeIdScheme = z.object({
+  /**
+   * Uppercased HERE, not only in the input field: the client cannot be the thing that
+   * guarantees the format, or a direct API call produces "gfd1000" alongside every
+   * "GFD1001" and nothing downstream can tell they are one scheme.
+   */
+  empIdPrefix: z
+    .string()
+    .trim()
+    .transform((value) => value.toUpperCase())
+    .refine((value) => /^[A-Z]{2,5}$/.test(value), {
+      message: 'Two to five letters, e.g. GFD.',
+    }),
+  /** The owner's own number. The first hire is this + 1. */
+  empIdStart: z.number().int().min(1).max(9_999_999),
+});
+
+export const RulesUpdateRequest = z
+  .object({
+    weekOffDays: z.array(WeekDay).max(6, 'At least one day must be a working day.'),
+    workdayStart: TimeOfDay,
+    halfDayAfter: TimeOfDay,
+    absentAfter: TimeOfDay,
+    minFullDayMinutes: z.number().int().min(0).max(1440),
+    minHalfDayMinutes: z.number().int().min(0).max(1440),
+    /**
+     * `.partial()` on the outer object makes `geofence` optional, but its FIELDS stay
+     * required — so sending `{ geofence: { radiusM: 120 } }` to change only the radius
+     * fails validation demanding a label, a lat and a lng.
+     *
+     * The rules screen edits one control at a time (§8.7), so the nested object has to
+     * be partial too. Otherwise every radius tweak has to round-trip the whole
+     * geofence, and a client that forgets one field silently clears it.
+     */
+    geofence: GeofenceSchema.partial(),
+    requireFacePunch: z.boolean(),
+    empIdPrefix: EmployeeIdScheme.shape.empIdPrefix,
+    empIdStart: EmployeeIdScheme.shape.empIdStart,
+    defaultPfPercent: Percent,
+    defaultAllowance: Money,
+    paidLeavePerMonth: z.number().min(0).max(31),
+  })
+  .partial()
+  .refine(
+    (r) => !r.halfDayAfter || !r.absentAfter || r.halfDayAfter < r.absentAfter,
+    { path: ['absentAfter'], message: 'The absent cutoff must be later than the half-day cutoff.' },
+  )
+  .refine(
+    (r) =>
+      r.minHalfDayMinutes === undefined ||
+      r.minFullDayMinutes === undefined ||
+      r.minHalfDayMinutes <= r.minFullDayMinutes,
+    { path: ['minHalfDayMinutes'], message: 'A half day cannot require more time than a full day.' },
+  );
+
+/**
+ * Snapshotted onto every attendance row so a rule change in August cannot silently
+ * re-derive July's statuses (invariant 4). Deliberately a narrow subset — only the
+ * fields deriveDayStatus actually reads.
+ */
+export const RulesSnapshot = z.object({
+  weekOffDays: z.array(WeekDay),
+  halfDayAfter: TimeOfDay,
+  absentAfter: TimeOfDay,
+  minFullDayMinutes: z.number().int(),
+  minHalfDayMinutes: z.number().int(),
+  geofenceRadiusM: z.number().int(),
+  geofenceStrict: z.boolean(),
+  timezone: z.string(),
+});
+
+export type AttendanceRules = z.infer<typeof AttendanceRules>;
+export type RulesUpdateRequest = z.infer<typeof RulesUpdateRequest>;
+export type RulesSnapshot = z.infer<typeof RulesSnapshot>;
+export type GeofenceSchema = z.infer<typeof GeofenceSchema>;

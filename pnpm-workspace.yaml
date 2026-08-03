@@ -1,0 +1,15 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+
+# pnpm 11 requires each native build to be approved explicitly. Only the ones the
+# stack actually depends on are enabled; the rest are optional accelerators whose
+# install scripts we have no reason to run.
+allowBuilds:
+  argon2: true # password hashing — native bindings are the whole package
+  better-sqlite3: true # the offline outbox; synchronous by design
+  esbuild: true # tsx and vitest
+  sharp: true # Next.js image optimisation
+  cpu-features: false # optional ssh2 accelerator, pulled in by testcontainers
+  ssh2: false # dev-only transitive dep of testcontainers
+  protobufjs: false # transitive; its postinstall only regenerates bundled files

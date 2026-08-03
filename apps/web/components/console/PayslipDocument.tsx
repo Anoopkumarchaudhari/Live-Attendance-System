@@ -1,0 +1,204 @@
+"use client";
+
+import { formatMoney } from "../../lib/useApi";
+import type { SalaryPayload } from "./SalaryBreakdown";
+
+/**
+ * The downloadable payslip.
+ *
+ * PRINTED, NOT GENERATED. The browser's own "Save as PDF" is the download path, so
+ * there is no PDF library in the bundle, no server-side renderer to keep in step with
+ * this markup, and no second copy of the figures that could disagree with the screen.
+ * It costs one extra step in the print dialog and buys a document that always matches
+ * what the person just read.
+ *
+ * THE WATERMARK is the company's own name, repeated diagonally across the page and
+ * printed rather than screened out — `print-color-adjust: exact` is what stops a
+ * browser helpfully dropping backgrounds. It marks the sheet as this company's record
+ * without obscuring a single figure, which is why it is set at low opacity behind the
+ * content rather than over it.
+ */
+
+function today(): string {
+  return new Date().toLocaleDateString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+function monthName(period: string): string {
+  return new Date(`${period}-01T00:00:00Z`).toLocaleDateString("en-IN", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+}
+
+export function PayslipDocument({ data }: { data: SalaryPayload }) {
+  const single = data.months.length === 1;
+  const heading = single && data.months[0] ? monthName(data.months[0].period) : `${data.from} to ${data.to}`;
+
+  return (
+    <div id="payslip" className="payslip relative overflow-hidden bg-white p-10 text-[#101920]">
+      {/*
+       * The diagonal watermark. aria-hidden and pointer-events-none: it is decoration
+       * on a document whose content is already fully readable without it.
+       */}
+      <div
+        aria-hidden="true"
+        className="payslip-watermark pointer-events-none absolute inset-0 select-none"
+      >
+        {Array.from({ length: 7 }, (_, row) => (
+          <div key={row} className="payslip-watermark-row">
+            {Array.from({ length: 3 }, (_, col) => (
+              <span key={col}>{data.company.name}</span>
+            ))}
+          </div>
+        ))}
+      </div>
+
+      <div className="relative">
+        <header className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#101920] pb-4">
+          <div>
+            <h1 className="text-2xl font-bold uppercase tracking-wide">
+              {data.company.name}
+            </h1>
+            <p className="mt-1 text-sm text-[#4a5a66]">
+              Company code {data.company.companyCode}
+            </p>
+          </div>
+          <div className="text-right">
+            <p className="text-lg font-semibold uppercase tracking-wide">Salary slip</p>
+            <p className="text-sm text-[#4a5a66]">{heading}</p>
+            <p className="text-sm text-[#4a5a66]">Issued {today()}</p>
+          </div>
+        </header>
+
+        <section className="mt-5 grid grid-cols-2 gap-x-8 gap-y-1 text-sm">
+          <Line label="Employee" value={data.employee.name} />
+          <Line label="Employee ID" value={data.employee.employeeCode ?? "—"} />
+          <Line label="Department" value={data.employee.department ?? "—"} />
+          <Line label="Joined" value={data.employee.joiningDate ?? "—"} />
+        </section>
+
+        <section className="mt-6">
+          <h2 className="border-b border-[#c9d2d8] pb-1 text-sm font-semibold uppercase tracking-wide">
+            Attendance
+          </h2>
+          <div className="mt-2 grid grid-cols-4 gap-3 text-sm">
+            <Stat label="Present" value={data.totals.presentDays} />
+            <Stat label="Half day" value={data.totals.halfDays} />
+            <Stat label="Absent" value={data.totals.absentDays} />
+            <Stat label="Leave" value={data.totals.leaveDays} />
+            <Stat label="Paid leave" value={data.totals.paidLeaveDays} />
+            <Stat label="Week offs" value={data.totals.weekOffDays} />
+            <Stat label="Holidays" value={data.totals.holidayDays} />
+          </div>
+        </section>
+
+        {data.months.map((month) => (
+          <section key={month.period} className="mt-6">
+            <h2 className="border-b border-[#c9d2d8] pb-1 text-sm font-semibold uppercase tracking-wide">
+              {monthName(month.period)} — how it is calculated
+            </h2>
+
+            {month.monthlySalary === null ? (
+              <p className="mt-2 text-sm">No salary was configured for this month.</p>
+            ) : (
+              <table className="mt-2 w-full text-sm">
+                <tbody>
+                  <Cell
+                    label={`Monthly salary`}
+                    value={formatMoney(month.monthlySalary)}
+                  />
+                  <Cell
+                    label={`Daily rate (salary ÷ ${month.daysInMonth} days)`}
+                    value={formatMoney(Number(month.unitSalary).toFixed(2))}
+                  />
+                  <Cell
+                    label={`Full days (${month.presentDays} present − ${month.halfDays} half + ${month.paidLeaveDays} paid leave + ${month.weekOffDays} week off + ${month.holidayDays} holiday)`}
+                    value={month.fullDays}
+                  />
+                  {month.weekOffDays > 0 && (
+                    <Cell
+                      label={`  of which week offs (${month.weekOffDays} days, paid)`}
+                      value={formatMoney(
+                        (month.weekOffDays * Number(month.unitSalary)).toFixed(2),
+                      )}
+                    />
+                  )}
+                  {month.holidayDays > 0 && (
+                    <Cell
+                      label={`  of which holidays (${month.holidayDays} days, paid)`}
+                      value={formatMoney(
+                        (month.holidayDays * Number(month.unitSalary)).toFixed(2),
+                      )}
+                    />
+                  )}
+                  <Cell label="Earned" value={formatMoney(month.grossEarned)} />
+                  <Cell label="Allowance" value={`+ ${formatMoney(month.allowance)}`} />
+                  <Cell
+                    label={`PF (${month.pfPercent}% of earned)`}
+                    value={`− ${formatMoney(month.pfAmount)}`}
+                  />
+                  <tr className="border-t-2 border-[#101920]">
+                    <td className="py-2 font-semibold uppercase tracking-wide">Payable</td>
+                    <td className="py-2 text-right text-lg font-bold">
+                      {month.payable === null ? "—" : formatMoney(month.payable)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
+          </section>
+        ))}
+
+        {!single && (
+          <section className="mt-6 flex items-baseline justify-between border-t-2 border-[#101920] pt-3">
+            <span className="font-semibold uppercase tracking-wide">Total payable</span>
+            <span className="text-xl font-bold">
+              {data.totals.payable === null ? "—" : formatMoney(data.totals.payable)}
+            </span>
+          </section>
+        )}
+
+        <footer className="mt-8 border-t border-[#c9d2d8] pt-3 text-xs text-[#4a5a66]">
+          <p>
+            Computer generated from recorded attendance — no signature is required.
+            Figures are derived from {data.from} to {data.to}.
+          </p>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function Line({ label, value }: { label: string; value: string }) {
+  return (
+    <p>
+      <span className="text-[#4a5a66]">{label}: </span>
+      <span className="font-medium">{value}</span>
+    </p>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="border border-[#c9d2d8] px-2 py-1.5">
+      <span className="block text-[10px] uppercase tracking-wide text-[#4a5a66]">
+        {label}
+      </span>
+      <span className="text-base font-semibold">{value}</span>
+    </div>
+  );
+}
+
+function Cell({ label, value }: { label: string; value: string }) {
+  return (
+    <tr className="border-b border-[#e3e9ed]">
+      <td className="py-1.5">{label}</td>
+      <td className="py-1.5 text-right font-medium">{value}</td>
+    </tr>
+  );
+}
