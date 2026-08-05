@@ -13,7 +13,37 @@ export interface SocialLink {
   url: string;
   /** Inline SVG path. No external requests: they cost a round trip and a Lighthouse point. */
   path: string;
+  /**
+   * The platform's own brand colour.
+   *
+   * NULL FOR X, and that is not an omission. Its mark is pure black, which disappears
+   * against the dark footer this app renders under `prefers-color-scheme: dark`. A null
+   * means "inherit the current text colour", so it follows the theme and stays visible
+   * in both — the one platform whose brand colour cannot be hard-coded.
+   */
+  color: string | null;
+  /**
+   * Instagram is a gradient, not a colour, and a single hex is visibly wrong for it.
+   * The footer paints these stops into an SVG linearGradient instead of a flat fill.
+   */
+  gradient?: readonly { offset: string; color: string }[];
 }
+
+/** Official brand colours, from each platform's own brand guidelines. */
+const SOCIAL_COLORS = {
+  LinkedIn: '#0A66C2',
+  X: null,
+  Instagram: '#DD2A7B',
+  Facebook: '#1877F2',
+} as const;
+
+/** Instagram's corner-to-corner ramp, in the order the brand guidelines give. */
+const INSTAGRAM_GRADIENT = [
+  { offset: '0%', color: '#F9CE34' },
+  { offset: '35%', color: '#EE2A7B' },
+  { offset: '70%', color: '#B33CC4' },
+  { offset: '100%', color: '#6228D7' },
+] as const;
 
 const SOCIAL_ICONS = {
   LinkedIn:
@@ -39,7 +69,13 @@ export const socials: SocialLink[] = (
   ] as const
 )
   .filter(([, url]) => url.trim().length > 0)
-  .map(([label, url]) => ({ label, url: url.trim(), path: SOCIAL_ICONS[label] }));
+  .map(([label, url]) => ({
+    label,
+    url: url.trim(),
+    path: SOCIAL_ICONS[label],
+    color: SOCIAL_COLORS[label],
+    ...(label === 'Instagram' ? { gradient: INSTAGRAM_GRADIENT } : {}),
+  }));
 
 /** Address lines, blanks dropped, so a half-filled address still reads properly. */
 export const addressLines: string[] = [

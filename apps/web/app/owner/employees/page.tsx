@@ -3,6 +3,9 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { useAlert } from '../../../components/ui/AlertDialog';
+import { Avatar } from '../../../components/console/Avatar';
+import { Drawer } from '../../../components/ui/Drawer';
+import { Button, Field } from '../../../components/ui/primitives';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
 
 /**
@@ -11,6 +14,12 @@ import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
  * Approving staff moved to Requests, which holds every decision an owner owes
  * somebody. What is left here is a pointer, so a waiting queue is still impossible to
  * miss from the page an owner opens to look at their people.
+ *
+ * THE ROSTER SHOWS FACES. Not as ornament: since 0011 that photo is what a punch is
+ * matched against, so it is the same object as the person's ability to record
+ * attendance. An owner who cannot see it cannot answer "why can Priya not check in",
+ * and the answer is very often "there is no photo on her record" — which the roster now
+ * says out loud instead of leaving to be discovered at the door.
  */
 
 interface Pending {
@@ -28,7 +37,12 @@ interface Employee {
   employeeCode: string | null;
   name: string;
   email: string;
+  phone: string | null;
   department: string | null;
+  /** A 5-minute signed link into private storage, or null when none is on file. */
+  photoUrl: string | null;
+  /** Whether a face template exists. Without one this person cannot punch. */
+  faceEnrolled: boolean;
   status: string;
   joiningDate: string | null;
   monthlySalary: string | null;
@@ -38,8 +52,13 @@ export default function EmployeesPage() {
   const pending = useApi<{ pending: Pending[] }>('/owner/employees/pending');
   const roster = useApi<{ employees: Employee[] }>('/owner/employees');
   const [salaryFor, setSalaryFor] = useState<Employee | null>(null);
+  const [viewing, setViewing] = useState<Employee | null>(null);
 
   const waiting = pending.data?.pending ?? [];
+  const employees = roster.data?.employees ?? [];
+  // Worth counting on its own line: these people are on the roster, look approved, and
+  // cannot record attendance. Nothing else on this screen would say so.
+  const withoutFace = employees.filter((employee) => !employee.faceEnrolled).length;
 
   return (
     <div className="space-y-8">
@@ -48,7 +67,7 @@ export default function EmployeesPage() {
           Employees
         </h1>
         <p className="mt-1 text-body text-ink2">
-          {roster.data ? `${roster.data.employees.length} on the roster.` : '…'}
+          {roster.data ? `${employees.length} on the roster.` : '…'}
         </p>
       </div>
       {/* A failed roster load reports itself; the salary dialog carries its own error. */}
@@ -82,8 +101,24 @@ export default function EmployeesPage() {
         </Link>
       )}
 
+      {/*
+       * Somebody on the roster with no photo cannot punch, and nothing else on this
+       * screen would tell an owner that — they find out when the person is standing at
+       * the door. Only rendered when it is true of somebody.
+       */}
+      {withoutFace > 0 && (
+        <p className="border-l-4 border-absent bg-absent-soft/18 px-4 py-3 text-body text-ink2">
+          <span className="font-medium text-ink">
+            {withoutFace} {withoutFace === 1 ? 'person has' : 'people have'} no photo on
+            file.
+          </span>{' '}
+          Attendance is matched against that photo, so they cannot check in until they
+          take one on their own profile page.
+        </p>
+      )}
+
       <section className="border border-line bg-surface">
-        <header className="flex items-center justify-between gap-4 border-b border-line px-5 py-3">
+        <header className="flex items-center justify-between gap-4 border-b border-line px-4 py-3 sm:px-5">
           <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
             Roster
           </h2>
@@ -92,26 +127,48 @@ export default function EmployeesPage() {
           </span>
         </header>
 
-        {/* The table scrolls inside its own container so the page body never does. */}
-        <div className="overflow-x-auto">
+        {/*
+         * TWO RENDERINGS OF ONE LIST, the same trade the attendance table makes.
+         *
+         * Six columns on a 360px screen means scrolling right to read the salary and
+         * losing the name off the left edge — the one column you needed to keep. Below
+         * md the rows stack into cards instead; only one of the two is ever in the
+         * layout, and `hidden` is display:none, so the other leaves the accessibility
+         * tree entirely and nothing is announced twice.
+         */}
+        <div className="hidden md:block">
           <table className="w-full text-body">
             <thead className="bg-raised text-left text-label uppercase tracking-wide text-ink3">
               <tr>
+                <th scope="col" className="px-5 py-2.5">
+                  <span className="sr-only">Photo</span>
+                </th>
                 <th scope="col" className="px-5 py-2.5">ID</th>
                 <th scope="col" className="px-5 py-2.5">Name</th>
                 <th scope="col" className="px-5 py-2.5">Department</th>
                 <th scope="col" className="px-5 py-2.5">Salary</th>
+                <th scope="col" className="px-5 py-2.5">
+                  <span className="sr-only">Record</span>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {(roster.data?.employees ?? []).map((employee) => (
+              {employees.map((employee) => (
                 <tr key={employee.id}>
+                  <td className="py-3 pl-5 pr-0">
+                    <Avatar src={employee.photoUrl} name={employee.name} />
+                  </td>
                   <td className="px-5 py-3 font-mono text-label text-ink3">
                     {employee.employeeCode ?? '—'}
                   </td>
                   <td className="px-5 py-3">
                     <span className="font-medium text-ink">{employee.name}</span>
                     <span className="block text-label text-ink3">{employee.email}</span>
+                    {!employee.faceEnrolled && (
+                      <span className="mt-0.5 block text-label font-medium text-absent">
+                        No photo — cannot check in
+                      </span>
+                    )}
                   </td>
                   <td className="px-5 py-3 text-ink3">{employee.department ?? '—'}</td>
                   <td className="px-5 py-3">
@@ -134,16 +191,95 @@ export default function EmployeesPage() {
                       </button>
                     )}
                   </td>
+                  <td className="px-5 py-3 text-right">
+                    <button
+                      type="button"
+                      onClick={() => setViewing(employee)}
+                      className="btn btn-ghost btn-sm"
+                    >
+                      View
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
 
-        {roster.data?.employees.length === 0 && (
-          <p className="px-5 py-6 text-body text-ink3">Nobody has joined yet.</p>
+        {/* ── Phones: the same rows, stacked ── */}
+        <ul className="divide-y divide-line md:hidden">
+          {employees.map((employee) => (
+            <li key={employee.id} className="p-4">
+              <div className="flex items-start gap-3">
+                <Avatar src={employee.photoUrl} name={employee.name} size="md" />
+
+                {/* min-w-0 is what lets the long email truncate instead of pushing
+                    the row wider than the screen. */}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-body font-medium text-ink">
+                    {employee.name}
+                  </p>
+                  <p className="truncate text-label text-ink3">{employee.email}</p>
+                  <p className="mt-0.5 font-mono text-label text-ink3">
+                    {employee.employeeCode ?? '—'}
+                    {employee.department ? ` · ${employee.department}` : ''}
+                  </p>
+                  {!employee.faceEnrolled && (
+                    <p className="mt-1 text-label font-medium text-absent">
+                      No photo — cannot check in
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* The two actions sit on their own row at full tap size, rather than
+                  being squeezed in beside a name that is already truncating. */}
+              <div className="mt-3 flex items-center justify-between gap-2">
+                {employee.monthlySalary === null ? (
+                  <button
+                    type="button"
+                    onClick={() => setSalaryFor(employee)}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    Set salary
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setSalaryFor(employee)}
+                    className="tnum text-body text-ink underline underline-offset-2"
+                  >
+                    {formatMoney(employee.monthlySalary)}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setViewing(employee)}
+                  className="btn btn-ghost btn-sm"
+                >
+                  View
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+
+        {roster.data && employees.length === 0 && (
+          <p className="px-4 py-6 text-body text-ink3 sm:px-5">Nobody has joined yet.</p>
         )}
       </section>
+
+      <EmployeeRecord
+        employee={viewing}
+        onClose={() => setViewing(null)}
+        onEditSalary={(employee) => {
+          // One dialog at a time: the record closes as the compensation sheet opens,
+          // so Escape and the backdrop always dismiss the thing on top.
+          setViewing(null);
+          setSalaryFor(employee);
+        }}
+      />
 
       {salaryFor && (
         <SalaryDialog
@@ -156,6 +292,87 @@ export default function EmployeesPage() {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * One employee's record, photo first.
+ *
+ * A DRAWER, NOT A PAGE. Everything here is already on the roster row or one field away
+ * from it, and an owner opening three people in a row should not be navigating away and
+ * back — the list they are scanning stays behind it.
+ *
+ * The photo is shown large and labelled with what it is FOR. An owner who thinks of it
+ * as an avatar will not understand why a missing one stops somebody clocking in, and
+ * that is the single most common support question this screen exists to prevent.
+ */
+function EmployeeRecord({
+  employee,
+  onClose,
+  onEditSalary,
+}: {
+  employee: Employee | null;
+  onClose: () => void;
+  onEditSalary: (employee: Employee) => void;
+}) {
+  return (
+    <Drawer
+      open={employee !== null}
+      onClose={onClose}
+      title={employee ? employee.name : ''}
+      footer={
+        employee && (
+          <div className="flex gap-2">
+            <Button variant="secondary" className="flex-1" onClick={onClose}>
+              Close
+            </Button>
+            <Button className="flex-1" onClick={() => onEditSalary(employee)}>
+              Edit pay
+            </Button>
+          </div>
+        )
+      }
+    >
+      {employee && (
+        <div className="space-y-5">
+          <div className="flex items-start gap-4">
+            <Avatar src={employee.photoUrl} name={employee.name} size="lg" />
+            <div className="min-w-0">
+              <p className="font-mono text-label uppercase tracking-[0.08em] text-brand-ink">
+                {employee.employeeCode ?? 'No code'}
+              </p>
+              <p className="mt-1 text-body text-ink2">
+                {employee.faceEnrolled
+                  ? 'Attendance is matched against this photo.'
+                  : 'No photo on file.'}
+              </p>
+              {!employee.faceEnrolled && (
+                <p className="mt-1 text-label text-absent">
+                  They cannot check in until they take one from their own profile. Only
+                  they can — a photo chosen by somebody else would defeat the check.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <dl className="space-y-2">
+            <Field label="Email" value={employee.email} />
+            <Field label="Phone" value={employee.phone ?? '—'} />
+            <Field label="Department" value={employee.department ?? 'Unassigned'} />
+            <Field label="Joined" value={employee.joiningDate ?? '—'} />
+            <Field label="Status" value={employee.status} />
+            <Field label="Monthly salary" value={formatMoney(employee.monthlySalary)} />
+          </dl>
+
+          {employee.monthlySalary === null && (
+            <p className="text-label text-ink3">
+              No salary is configured. That is not the same as zero — payslips stay blank
+              until one is set, rather than reporting nothing earned.
+            </p>
+          )}
+        </div>
+      )}
+    </Drawer>
   );
 }
 
@@ -221,12 +438,26 @@ function SalaryDialog({
     setSaving(false);
   };
 
+  /*
+   * THE BACKDROP SCROLLS, and on a phone that is not a nicety.
+   *
+   * Five fields, a paragraph and two buttons is comfortably taller than a short handset
+   * in landscape. Centred in a non-scrolling overlay, the form simply overflowed past
+   * both edges and the Save button could not be reached or scrolled to — the dialog
+   * looked complete and could not be completed.
+   *
+   * `items-start sm:items-center` keeps it pinned to the top on a phone: a tall form
+   * that is vertically centred starts with its heading already above the viewport.
+   */
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-ink/40 p-4" onClick={onClose}>
+    <div
+      className="fixed inset-0 z-30 flex items-start justify-center overflow-y-auto bg-ink/40 p-4 sm:items-center"
+      onClick={onClose}
+    >
       <form
         onSubmit={save}
         onClick={(event) => event.stopPropagation()}
-        className="w-full max-w-sm space-y-4 border border-line bg-surface p-6"
+        className="my-auto w-full max-w-sm space-y-4 border border-line bg-surface p-5 sm:p-6"
         aria-label={`Compensation for ${employee.name}`}
       >
         <h3 className="font-display text-body font-semibold uppercase tracking-wide text-ink">

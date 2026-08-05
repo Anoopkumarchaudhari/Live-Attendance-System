@@ -27,6 +27,26 @@ const STYLES = {
 } as const;
 
 /**
+ * The same pill, on the phone header's dark brand band.
+ *
+ * WHY IT CANNOT REUSE THE ABOVE. `text-present` and friends are chosen against the page
+ * SURFACE — a near-white card on the light theme. Measured on the band, light-mode
+ * `--present` (#35765B) against the old #3D6FA5 came out at **1.03:1**: the word
+ * "Synced" was, in the most literal sense, invisible. It went unnoticed because the
+ * band is a phone-only element and the light theme is the one nobody develops in.
+ *
+ * So the label goes white — 14.3:1 on #042D45 — and the STATE moves to the dot, which
+ * keeps its `-soft` value. That is not colour-as-only-cue: the label already spells the
+ * state out in words ("Synced", "3 pending", "Sync error"), and role="status" announces
+ * it. The dot is reinforcement, which is what colour should be.
+ */
+const ON_FILL_DOT = {
+  synced: 'bg-present-soft',
+  pending: 'bg-absent-soft',
+  error: 'bg-leave-soft',
+} as const;
+
+/**
  * ONE POLL, however many pills are on screen.
  *
  * The shell renders a pill in the phone header and another in the desktop one. They
@@ -74,7 +94,16 @@ function subscribe(listener: (status: SyncStatus) => void): () => void {
   };
 }
 
-export function SyncPill() {
+export function SyncPill({
+  /**
+   * True when this pill sits on the phone header's brand band rather than on a page
+   * surface. Both are rendered — `lg:hidden` is CSS, so both mount — and the two
+   * backgrounds have no colour treatment in common.
+   */
+  onFill = false,
+}: {
+  onFill?: boolean;
+} = {}) {
   const [status, setStatus] = useState<SyncStatus | null>(latest);
   const [retrying, setRetrying] = useState(false);
 
@@ -92,11 +121,33 @@ export function SyncPill() {
   return (
     <div className="flex items-center gap-2">
       <span
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-label font-medium ${STYLES[status.state]}`}
+        className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-label font-medium ${
+          onFill ? 'bg-white/10 text-white' : STYLES[status.state]
+        }`}
         // Announced when it changes, so a backlog appearing is not sighted-only.
         role="status"
       >
-        <span aria-hidden="true">●</span>
+        {/*
+         * A drawn circle, not a "●" glyph.
+         *
+         * The state colour belongs on a FILL, which is what the -soft tokens are for and
+         * what the lint rule enforces — as text they fail AA, and a bullet character is
+         * text however decorative it looks. As a 6px filled dot it is a non-text
+         * graphic, needing 3:1 (WCAG 1.4.11), which it clears comfortably on the band.
+         * It also renders at a consistent size instead of at the font's mercy.
+         */}
+        <span
+          aria-hidden="true"
+          // The hairline ring is on the band only. Measured on #042D45 the amber and
+          // green dots clear 1.4.11's 3:1 comfortably, but the red lands at 2.91 — so
+          // close that it is not worth arguing about. A white/40 ring gives every dot a
+          // defined edge against the field regardless of its own hue.
+          className={`h-1.5 w-1.5 shrink-0 rounded-pill ${
+            onFill
+              ? `${ON_FILL_DOT[status.state]} ring-1 ring-white/40`
+              : 'bg-current'
+          }`}
+        />
         {label}
       </span>
 
@@ -113,7 +164,12 @@ export function SyncPill() {
               .then(() => pollOnce())
               .finally(() => setRetrying(false));
           }}
-          className="btn btn-ghost btn-on-fill btn-sm"
+          /*
+           * `btn-on-fill` ONLY on the band. It forces a white label, which is correct
+           * over the brand field and invisible over the desktop header's pale surface —
+           * where this pill also renders. It was unconditional.
+           */
+          className={`btn btn-ghost btn-sm ${onFill ? 'btn-on-fill' : ''}`}
         >
           {retrying ? 'Retrying…' : 'Retry now'}
         </button>

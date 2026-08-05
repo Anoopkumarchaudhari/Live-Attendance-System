@@ -12,6 +12,7 @@ import {
   PayrollCompositionChart,
 } from "../../../components/console/Charts";
 import { MonthCalendar } from "../../../components/console/MonthCalendar";
+import { formatDate, weekdayName } from "../../../lib/dates";
 import {
   PeriodFilter,
   type Period,
@@ -184,9 +185,12 @@ export default function DashboardPage() {
             Dashboard
           </h1>
           <p className="mt-1 text-body text-ink2">
-            Today is <span className="tnum">{data.today}</span>. Showing{' '}
-            <span className="tnum">{data.period.from}</span> to{' '}
-            <span className="tnum">{data.period.to}</span>.
+            Today is{' '}
+            <span className="tnum">
+              {formatDate(data.today)}, {weekdayName(data.today)}
+            </span>
+            . Showing <span className="tnum">{formatDate(data.period.from)}</span> to{' '}
+            <span className="tnum">{formatDate(data.period.to)}</span>.
           </p>
         </div>
 
@@ -303,7 +307,9 @@ function TileDrawer({
   return (
     <Drawer open={tile !== null} onClose={onClose} title={label}>
       <p className="tnum text-label text-ink3">
-        {from === to ? from : `${from} → ${to}`}
+        {from === to
+          ? `${formatDate(from)} · ${weekdayName(from)}`
+          : `${formatDate(from)} → ${formatDate(to)}`}
       </p>
 
       {error && (
@@ -350,7 +356,10 @@ function TileDrawer({
                 {/* Only when the range spans days — on a single day it is the heading
                     already, and repeating it on every row is noise. */}
                 {from !== to && member.workDate && (
-                  <p className="tnum text-label text-ink3">{member.workDate}</p>
+                  <p className="tnum text-label text-ink3">
+                    {formatDate(member.workDate)} ·{' '}
+                    {weekdayName(member.workDate).slice(0, 3)}
+                  </p>
                 )}
                 <p className="tnum text-label text-ink2">
                   {formatTime(member.firstIn, timezone)}

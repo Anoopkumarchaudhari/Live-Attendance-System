@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, useApi } from '../../../lib/useApi';
+import { formatDate } from '../../../lib/dates';
 import { Card } from '../../../components/ui/primitives';
 
 /**
@@ -50,14 +51,6 @@ function dayCount(from: string, to: string): number {
   return Math.max(1, Math.round(ms / 86_400_000) + 1);
 }
 
-function formatDate(iso: string): string {
-  return new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-IN', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  });
-}
 
 interface PhotoRequest {
   id: string;

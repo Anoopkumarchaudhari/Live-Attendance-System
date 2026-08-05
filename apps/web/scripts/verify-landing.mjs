@@ -328,7 +328,37 @@ check(
   !/<script[^>]+src="https?:\/\//.test(landing),
   'the landing page loads an external script',
 );
-check(!/<img\s/.test(landing), 'the landing page uses <img>; inline SVG avoids the request');
+/**
+ * IMAGES: same-origin, and sized.
+ *
+ * This banned <img> outright, on the reasoning that inline SVG costs no request. That
+ * held while the logo WAS an inline SVG — a placeholder clock, because the configured
+ * NEXT_PUBLIC_APP_LOGO_URL pointed at a file that had never existed. With a real raster
+ * brand mark there is nothing to inline: base64 in the HTML would be larger than the
+ * file and would defeat caching on every page load rather than paying for it once.
+ *
+ * So the rule is narrowed to the two things it was actually protecting, both of which
+ * still bite:
+ *
+ *   - NO EXTERNAL IMAGES. A third-party host is a render-blocking round trip to someone
+ *     else's infrastructure and leaks every visitor's IP to them. Same as the font and
+ *     script rules either side of this.
+ *   - EVERY IMAGE IS SIZED. Width and height reserve the box before the bytes arrive.
+ *     Without them the sticky header reflows on load, which is the layout-shift half of
+ *     the Lighthouse score this file exists to defend.
+ */
+const images = [...landing.matchAll(/<img\s[^>]*>/g)].map((m) => m[0]);
+check(
+  !images.some((tag) => /src="https?:\/\//.test(tag)),
+  'the landing page loads an image from an external host',
+);
+for (const tag of images) {
+  check(
+    /\swidth="\d+"/.test(tag) && /\sheight="\d+"/.test(tag),
+    `an image has no intrinsic width/height, so it will shift the layout on load: ${tag.slice(0, 80)}`,
+  );
+}
+notes.push(`images: ${images.length} same-origin, all sized`);
 
 // ---------------------------------------------------------------------------
 

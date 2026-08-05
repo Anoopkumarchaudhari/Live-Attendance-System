@@ -62,17 +62,54 @@ export async function apiFetch<T>(
   }
 
   const text = await response.text();
-  const payload = text ? (JSON.parse(text) as unknown) : {};
+
+  /**
+   * PARSED DEFENSIVELY, because not every response comes from our API.
+   *
+   * This used to be a bare `JSON.parse`, before the `response.ok` check. Anything that
+   * answers on this URL without being the API — the Next dev proxy when the API process
+   * is down, a load balancer, a captive portal — replies with plain text, and the parse
+   * threw a raw SyntaxError. The user was shown `Unexpected token 'I', "Internal S"...
+   * is not valid JSON`, which names the wrong problem entirely: the API was not running,
+   * and nothing about that sentence would lead anybody there.
+   */
+  let payload: unknown = {};
+  let parsed = true;
+  if (text) {
+    try {
+      payload = JSON.parse(text) as unknown;
+    } catch {
+      parsed = false;
+    }
+  }
 
   if (!response.ok) {
-    const error = (payload as { error?: ApiErrorShape }).error;
+    const error = parsed ? (payload as { error?: ApiErrorShape }).error : undefined;
     throw new ApiError(
       response.status,
-      error?.code ?? 'UNKNOWN',
+      error?.code ?? (parsed ? 'UNKNOWN' : 'BAD_GATEWAY'),
       // Every API message is written to say what to do next, so it is shown as-is
       // rather than replaced with a generic one.
-      error?.message ?? 'Something went wrong. Try again.',
+      error?.message ??
+        (parsed
+          ? 'Something went wrong. Try again.'
+          : // No envelope means this did not come from the API at all. Say the thing
+            // that is actually true and actionable, rather than quoting the body.
+            'The server is not responding correctly. It may be restarting — wait a moment and try again.'),
       error?.details,
+    );
+  }
+
+  /*
+   * A 2xx that is not JSON is a broken response, not data. Returning the empty object
+   * would hand the caller a payload with every field undefined, and the failure would
+   * surface later as a blank screen with no error at all.
+   */
+  if (!parsed) {
+    throw new ApiError(
+      response.status,
+      'BAD_RESPONSE',
+      'The server sent something we could not read. Wait a moment and try again.',
     );
   }
 

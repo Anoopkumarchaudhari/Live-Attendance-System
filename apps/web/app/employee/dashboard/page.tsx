@@ -1,6 +1,8 @@
 'use client';
 
 import { formatMoney, formatTime, useApi } from '../../../lib/useApi';
+import { formatDate } from '../../../lib/dates';
+import { PersonalCalendar, type PersonalDay } from '../../../components/console/PersonalCalendar';
 
 /**
  * §9 Dashboard.
@@ -33,26 +35,17 @@ interface Dashboard {
     pfAmount: string | null;
     allowance: string | null;
   };
-  calendar: { date: string; dayStatus: string; firstIn: string | null }[];
+  calendar: (PersonalDay & { firstIn: string | null })[];
 }
 
-const STATUS_LETTER: Record<string, string> = {
-  present: 'P',
-  half_day: 'H',
-  absent: 'A',
-  leave: 'L',
-  weekend: 'W',
-  holiday: 'F',
-};
-
-const STATUS_STRIP: Record<string, string> = {
-  present: 'bg-present-soft',
-  half_day: 'bg-half-soft',
-  absent: 'bg-absent-soft',
-  leave: 'bg-leave-soft',
-  weekend: 'bg-weekoff',
-  holiday: 'bg-holiday',
-};
+/** '2026-08' → 'August 2026'. A month is not a date, so it is not dd-mm-yyyy. */
+function monthName(period: string): string {
+  return new Date(`${period}-01T00:00:00Z`).toLocaleDateString('en-GB', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
 
 export default function EmployeeDashboardPage() {
   const { data, error, loading } = useApi<Dashboard>('/me/dashboard');
@@ -97,7 +90,8 @@ export default function EmployeeDashboardPage() {
                     <span aria-hidden="true">●</span> Awaiting approval
                   </span>
                   <span className="ml-2 text-ink2">
-                    {leave.fromDate} to {leave.toDate} ({leave.leaveType})
+                    {formatDate(leave.fromDate)} to {formatDate(leave.toDate)} (
+                    {leave.leaveType})
                   </span>
                 </li>
               ))}
@@ -109,7 +103,7 @@ export default function EmployeeDashboardPage() {
       {/* Row 2 */}
       <section className="border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
-          Totals for {data.period}
+          Totals for {monthName(data.period)}
         </h2>
         <dl className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
           {[
@@ -139,29 +133,11 @@ export default function EmployeeDashboardPage() {
       {/* Row 3 */}
       <section className="border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Your calendar</h2>
-        <ul className="mt-4 grid grid-cols-7 gap-1">
-          {data.calendar.map((day) => (
-            <li
-              key={day.date}
-              className="border border-line p-1.5 text-center"
-              title={`${day.date}: ${day.dayStatus.replace('_', ' ')}`}
-            >
-              <span className="block text-label font-medium text-ink">
-                {day.date.slice(-2)}
-              </span>
-              <span
-                className={`mt-1 block h-1 rounded-pill ${STATUS_STRIP[day.dayStatus] ?? 'bg-line'}`}
-                aria-hidden="true"
-              />
-              {/* The letter is the signal; the strip reinforces it. */}
-              <span className="mt-1 block text-[10px] text-ink3">
-                {STATUS_LETTER[day.dayStatus] ?? '·'}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <PersonalCalendar days={data.calendar} />
         <p className="mt-3 text-[11px] text-ink3">
-          P present · H half day · A absent · L leave · W week off · F holiday
+          P present · H half day · A absent · L leave · W week off · F holiday. Every day
+          of the month has a cell, under the weekday it actually fell on — Sundays and
+          days still to come included.
         </p>
       </section>
     </div>

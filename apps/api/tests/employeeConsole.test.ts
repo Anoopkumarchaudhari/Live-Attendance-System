@@ -337,9 +337,92 @@ describe('THE DoD: an employee sees only their own rows', () => {
       url: '/api/me/dashboard?period=2026-07',
       headers: as(ownerToken),
     });
-    const calendar = dash.json().calendar as { date: string }[];
-    expect(calendar.length, 'the calendar must not include staff days').toBe(1);
-    expect(calendar[0]?.date).toBe('2026-07-02');
+    const calendar = dash.json().calendar as { date: string; dayStatus: string | null }[];
+
+    /*
+     * EVERY DAY OF THE MONTH HAS A CELL, whether or not anything happened on it — that
+     * is what lets the console lay the month out as a calendar, with Sundays and days
+     * still to come in their real weekday columns rather than missing.
+     *
+     * So "only my own rows" is now counted in the days that carry a STATUS. A staff
+     * member's attendance leaking through this query would show up as a second
+     * classified day, which is exactly what this asserts against.
+     */
+    expect(calendar.length, 'every day of July must have a cell').toBe(31);
+
+    const recorded = calendar.filter((day) => day.dayStatus !== null);
+    expect(
+      recorded.map((day) => day.date),
+      'the calendar must not include staff days',
+    ).toEqual(['2026-07-02']);
+  });
+
+  /**
+   * The calendar is a CALENDAR, not a list of the days something happened on.
+   *
+   * It was grouped straight off the attendance table, and the markAbsent job writes no
+   * row for a week-off — so an employee's own Sundays were missing from their own month,
+   * as was every day still to come in it. A July with attendance on the 1st, 3rd and 6th
+   * came back as three cells, which the console then laid out in the first three columns
+   * of a seven-wide grid: it looked like a calendar and was three days out of true.
+   */
+  it('gives the calendar every day of the month, week-offs and all', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/dashboard?period=2026-07',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const calendar = res.json().calendar as {
+      date: string;
+      dayStatus: string | null;
+      isWeekOff: boolean;
+    }[];
+
+    // Contiguous, ordered, and the whole month — not "the days with rows".
+    expect(calendar.map((day) => day.date)).toEqual(
+      Array.from({ length: 31 }, (_, i) => `2026-07-${String(i + 1).padStart(2, '0')}`),
+    );
+
+    /*
+     * The week-off comes from the owner's RULE, not from an attendance row, which is the
+     * only way a FUTURE Sunday can be known to be a Sunday off. The default working week
+     * is Monday to Friday (DEFAULT_WEEK_OFF_DAYS='0,6').
+     */
+    for (const sunday of ['2026-07-05', '2026-07-12', '2026-07-19', '2026-07-26']) {
+      expect(calendar.find((day) => day.date === sunday)?.isWeekOff, sunday).toBe(true);
+    }
+    // 2026-07-01 is a Wednesday, and a Wednesday is worked.
+    expect(calendar.find((day) => day.date === '2026-07-01')?.isWeekOff).toBe(false);
+  });
+
+  /**
+   * The logo is the OWNER'S to set, and the refusal lands where the request is made.
+   *
+   * Claiming a logo is already behind requireOwner, so an employee could never make one
+   * appear — but the presigned URL is what would let them write objects into the
+   * company's logos/ prefix, which is deliberately exempt from the daily purge.
+   */
+  it('refuses an employee a logo upload URL', async () => {
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/attendance/upload-url',
+      headers: as(staff.priya.token),
+      payload: { purpose: 'logo', contentLength: 40_000 },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('OWNER_ONLY');
+
+    // A punch photo on the same route is still theirs to take.
+    const punch = await h.inject({
+      method: 'POST',
+      url: '/api/attendance/upload-url',
+      headers: as(staff.priya.token),
+      payload: { purpose: 'punch', contentLength: 40_000 },
+    });
+    expect(punch.statusCode, punch.body).toBe(200);
   });
 
   it('never lets an employee edit their own salary', async () => {

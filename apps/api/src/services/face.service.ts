@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { PoolClient } from 'pg';
 
 /**
@@ -59,9 +60,65 @@ export const IDENTIFY_MARGIN = 0.05;
  */
 export const VERIFY_THRESHOLD = 0.7;
 
+/**
+ * The lowest liveness and anti-spoof scores a punch may CLAIM.
+ *
+ * Both numbers are measured in the browser, because they need the video and the server
+ * never sees it — so this cannot detect a lie. What it does is close the gap between
+ * the two sides: the scanner already refuses to submit a frame below these thresholds,
+ * and until now the server accepted whatever arrived. A punch claiming `liveness: 0.1`
+ * therefore came from something that is not this app, and there is no reason to record
+ * it as if the check had passed.
+ *
+ * MUST MATCH FACE_LIVENESS_THRESHOLD / FACE_ANTISPOOF_THRESHOLD in apps/web/lib/face.ts.
+ * A server floor above the client's would refuse frames the scanner was happy with,
+ * which reads as the app being broken rather than as a refusal.
+ */
+export const LIVENESS_FLOOR = 0.6;
+
 export interface EnrolledFace {
   name: string;
   descriptor: number[];
+}
+
+/**
+ * A fingerprint of one submitted embedding — see migration 0014.
+ *
+ * Rounded to six decimals before hashing. A float64 round-trip through JSON can change
+ * the last bit or two of the same value, so hashing the raw text would make two copies
+ * of one recording hash differently and defeat the check. Six decimals is far finer
+ * than any two genuine captures ever agree to, so rounding cannot make DIFFERENT faces
+ * collide — it only makes identical bytes stay identical.
+ */
+export function descriptorHash(descriptor: readonly number[]): string {
+  const canonical = descriptor.map((value) => value.toFixed(6)).join(',');
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+/**
+ * Has this exact embedding been submitted before?
+ *
+ * A camera cannot produce the same 1024 floats twice — lighting, pose and sensor noise
+ * all move them, and two consecutive frames of a motionless face already differ. So a
+ * repeat is not a coincidence to be weighed; it is a stored capture being re-sent, and
+ * the only thing that can produce one is a client that has been tampered with.
+ *
+ * Scoped to the user, and RLS scopes it to the company. Deliberately NOT scoped to a
+ * time window: an embedding captured once is worth replaying forever, so "recently" is
+ * the wrong bound. The partial index in 0014 keeps it cheap.
+ */
+export async function seenDescriptorBefore(
+  client: PoolClient,
+  userId: string,
+  hash: string,
+): Promise<boolean> {
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM punches
+      WHERE user_id = $1 AND face_descriptor_hash = $2
+      LIMIT 1`,
+    [userId, hash],
+  );
+  return (rowCount ?? 0) > 0;
 }
 
 /**

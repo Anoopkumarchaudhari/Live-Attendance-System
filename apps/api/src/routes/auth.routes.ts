@@ -17,6 +17,7 @@ import { burnPasswordVerification, verifyPassword } from '../services/crypto.ser
 import { issueOtp, verifyOtp } from '../services/otp.service.js';
 import { otpMessage, type Mailer } from '../services/mail.service.js';
 import { normaliseCompanyCode } from '../services/idgen.service.js';
+import type { Storage } from '../services/storage.service.js';
 import {
   loadCompany,
   loadCompanyByCode,
@@ -26,6 +27,8 @@ import {
 import {
   REFRESH_COOKIE_NAME,
   refreshCookieOptions,
+  SESSION_HINT_COOKIE_NAME,
+  sessionHintCookieOptions,
   signAccessToken,
   signRefreshToken,
   verifyRefreshToken,
@@ -37,6 +40,14 @@ interface Options {
   env: Env;
   mailer: Mailer;
   companyCache: CompanyCache;
+  /**
+   * Only to sign the company logo link that /auth/me carries.
+   *
+   * Auth has no other business with storage, and the dependency is worth it: the header
+   * of both consoles is drawn from this one response, so the alternative is every shell
+   * making a second request on every load to fetch one URL.
+   */
+  storage: Storage;
 }
 
 interface LoginRow {
@@ -70,7 +81,7 @@ function invalidCredentials(): AppError {
 }
 
 export async function authRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { pool, env, mailer, companyCache } = opts;
+  const { pool, env, mailer, companyCache, storage } = opts;
   const isProduction = env.NODE_ENV === 'production';
 
   /** Reads the credential row for an email inside a proper tenant transaction. */
@@ -160,10 +171,49 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     );
 
     reply.setCookie(REFRESH_COOKIE_NAME, refresh.token, refreshCookieOptions(isProduction));
+    setSessionHint(reply, user.role);
     return accessToken;
   }
 
-  async function sessionUser(companyId: string, user: LoginRow) {
+  /**
+   * Writes the readable "which console does this browser belong to" cookie.
+   *
+   * Kept next to the refresh cookie rather than anywhere clever, because the two must
+   * always move together: a hint without a session sends somebody to a console that
+   * turns them away, and a session without a hint puts a signed-in person back on the
+   * marketing page. Every place that sets or clears one does the same to the other.
+   */
+  function setSessionHint(reply: FastifyReply, role: 'owner' | 'employee'): void {
+    reply.setCookie(SESSION_HINT_COOKIE_NAME, role, sessionHintCookieOptions(isProduction));
+  }
+
+  function clearSessionHint(reply: FastifyReply): void {
+    reply.clearCookie(SESSION_HINT_COOKIE_NAME, sessionHintCookieOptions(isProduction));
+  }
+
+  /**
+   * A short-lived link to the company's logo, or null.
+   *
+   * NEVER THROWS, and that is the whole reason it is a function rather than an inline
+   * await. This runs inside /auth/me, which is what every console calls before it can
+   * render anything at all — a storage outage taking down the session restore would put
+   * both consoles on "please sign in" over a missing decoration. Null means the shells
+   * show the platform mark, exactly as they do for a company with no logo set.
+   */
+  async function signCompanyLogo(
+    req: FastifyRequest,
+    logoKey: string | null | undefined,
+  ): Promise<string | null> {
+    if (!logoKey) return null;
+    try {
+      return await storage.createDownloadUrl(logoKey);
+    } catch (err) {
+      req.log.warn({ err }, 'could not sign the company logo URL');
+      return null;
+    }
+  }
+
+  async function sessionUser(req: FastifyRequest, companyId: string, user: LoginRow) {
     const company = await loadCompany(pool, companyCache, companyId);
     return {
       id: user.id,
@@ -176,6 +226,9 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       companyId,
       companyName: company?.name ?? '',
       companyCode: company?.companyCode ?? '',
+      // The console header shows this in place of the platform mark, so it travels with
+      // the session rather than costing every shell a second request on load.
+      companyLogoUrl: await signCompanyLogo(req, company?.logoKey),
       timezone: company?.timezone ?? env.DEFAULT_TIMEZONE,
     };
   }
@@ -393,7 +446,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     return {
       accessToken,
       expiresIn: ACCESS_TOKEN_TTL_SECONDS,
-      user: await sessionUser(companyId, user),
+      user: await sessionUser(req, companyId, user),
     };
   });
 
@@ -480,7 +533,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     return {
       accessToken,
       expiresIn: ACCESS_TOKEN_TTL_SECONDS,
-      user: await sessionUser(company.id, user),
+      user: await sessionUser(req, company.id, user),
     };
   });
 
@@ -489,13 +542,19 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
   // -------------------------------------------------------------------------
   fastify.post('/auth/refresh', async (req, reply) => {
     const cookie = req.cookies[REFRESH_COOKIE_NAME];
-    if (!cookie) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+    if (!cookie) {
+      // No session, so no hint may survive: it is what routes the browser away from the
+      // landing page, and one left behind here is what makes a redirect loop.
+      clearSessionHint(reply);
+      throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+    }
 
     let claims;
     try {
       claims = verifyRefreshToken(env.JWT_SECRET, cookie);
     } catch (e) {
       if (e instanceof TokenError) {
+        clearSessionHint(reply);
         throw new AppError(401, 'NOT_AUTHENTICATED', 'Your session expired. Sign in again.');
       }
       throw e;
@@ -522,11 +581,13 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
 
     if (!session || session.revoked_at || session.expires_at <= new Date()) {
       reply.clearCookie(REFRESH_COOKIE_NAME, refreshCookieOptions(isProduction));
+      clearSessionHint(reply);
       throw new AppError(401, 'SESSION_REVOKED', 'Your session has ended. Sign in again.');
     }
 
     const company = await loadCompany(pool, companyCache, claims.companyId, { skipCache: true });
     if (!company || company.status !== 'active') {
+      clearSessionHint(reply);
       throw new AppError(403, 'COMPANY_INACTIVE', 'This company account is not active.');
     }
 
@@ -540,8 +601,19 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     });
 
     if (!user || user.status === 'inactive' || user.status === 'rejected') {
+      clearSessionHint(reply);
       throw new AppError(403, 'ACCOUNT_NOT_ACTIVE', 'This account is no longer active.');
     }
+
+    /*
+     * RENEWED on every restore, so the hint expires with the session rather than
+     * outliving it — the console is opened far more often than it is signed into, and a
+     * hint that lapsed first would put a signed-in person back on the landing page.
+     *
+     * The role is re-read from the row above, so an account changed from employee to
+     * owner starts being routed to the owner console at the next refresh.
+     */
+    setSessionHint(reply, user.role);
 
     return {
       accessToken: signAccessToken(env.JWT_SECRET, {
@@ -574,6 +646,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       }
     }
     reply.clearCookie(REFRESH_COOKIE_NAME, refreshCookieOptions(isProduction));
+    clearSessionHint(reply);
     return { ok: true };
   });
 
@@ -581,7 +654,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
   fastify.post(
     '/auth/logout/all',
     { preHandler: fastify.requireAuth },
-    async (req) => {
+    async (req, reply) => {
       const tenant = req.tenant;
       if (!tenant) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
 
@@ -593,6 +666,14 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
         );
         return rowCount ?? 0;
       });
+
+      /*
+       * "All" includes the browser asking, so its own cookies go too. Leaving the hint
+       * would send this person to a console that immediately turns them away — the one
+       * session they can see is the one that looks broken.
+       */
+      reply.clearCookie(REFRESH_COOKIE_NAME, refreshCookieOptions(isProduction));
+      clearSessionHint(reply);
 
       return { revoked };
     },
@@ -616,7 +697,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     if (!user) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
 
     return {
-      user: await sessionUser(tenant.companyId, user),
+      user: await sessionUser(req, tenant.companyId, user),
       today: localDateFor(req.company?.timezone ?? env.DEFAULT_TIMEZONE),
     };
   });

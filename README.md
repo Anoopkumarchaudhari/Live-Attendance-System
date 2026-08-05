@@ -9,7 +9,7 @@ Security, auth/OTP/onboarding, the offline sync engine, the payroll engine,
 attendance core, and the landing page + legal pages. The signed-in consoles are
 Phases 8–9.
 
-188 API tests pass; the ones that need a database run against a real PostgreSQL 16
+295 API tests pass; the ones that need a database run against a real PostgreSQL 16
 via Testcontainers. The web app is verified separately with
 `pnpm --filter @liveattendance/web verify:landing <url>` against a running server.
 
@@ -151,6 +151,45 @@ Each change is documented inline at the point of change:
    payroll counts. It also made the employee calendar in §9 impossible. Now split per
    command so only writes are restricted; reads fall back to `tenant_isolation`, and
    holidays carry no personal data anyway.
+
+10. **`0014_punch_face_replay.sql` — a matching face did not prove a live one.**
+    0013 made the server compare each punch against the signed-in user's own template,
+    which ended "punch in a colleague by asserting their name". It could not end a
+    *replay*: capture one genuine embedding — from a real scan, a patched client, the
+    network — and post those same floats every morning. They match perfectly, because
+    they are the account holder's face. No resemblance to them is needed at all.
+
+    A camera never produces the same embedding twice; two consecutive frames of a
+    motionless face already differ. So a byte-identical descriptor is proof the bytes
+    were stored and re-sent. Each punch now carries a SHA-256 of its embedding — a hash,
+    not the vector, because the comparison only ever asks "exactly equal?" and a table
+    of embeddings beside every punch would be a far worse thing to hold under the DPDP
+    Act than the one template per person that already exists.
+
+    The check reads **both** PostgreSQL and the SQLite outbox. A punch is durable in the
+    outbox before the response returns and reaches PostgreSQL only when the drain runs,
+    so consulting PostgreSQL alone leaves a window in which a replay cannot see the
+    punch it is copying — and during an outage that window is the entire outage, which
+    is exactly when replaying a captured scan is most attractive.
+
+    Two smaller holes closed alongside it. A check-in with an enrolled face must now
+    carry its photograph: the face comparison happens against data nobody can look at,
+    and the photo is the part a human can check. And the liveness and anti-spoof scores
+    must clear the same bar the scanner itself enforces — that cannot detect a lie, since
+    both are measured in the browser, but a punch claiming `liveness: 0.1` did not come
+    from this app, and recording it as though the check had passed is the one outcome
+    that is definitely wrong. Both apply only when the template was readable, so the
+    offline path is untouched and invariant 3 holds.
+
+11. **Punch photos now live for `PHOTO_RETENTION_DAYS`, not until midnight.** They
+    expired at the end of the company's local day, which held the smallest amount of
+    somebody's face the system could — the right instinct and the wrong number. The
+    attendance table an owner actually opens defaults to the last five days, so every
+    photo it could have shown had already been purged; a record whose evidence is always
+    missing is not a privacy win, it is a broken feature that also stores nothing. 90
+    days is not a new promise: `/privacy` has always told employees punch photographs
+    are deleted after 90 days, and the code was quietly stricter than the published
+    policy. The purge itself is unchanged.
 
 Two RLS restrictions were deliberately **not** added, with reasons at the foot of
 `0003_rls.sql`: self-scoping `users` breaks employee login (the email + company-code

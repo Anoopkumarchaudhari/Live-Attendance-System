@@ -31,7 +31,12 @@ export type FrameOutcome = "continue" | "stop";
  * reads as a mistake and invites somebody to "fix" it by reordering.
  */
 export interface Frame {
-  /** Null when no single usable face was found in this frame. */
+  /**
+   * Null when no single usable face was found in this frame.
+   *
+   * Its `descriptor` is empty when the frame was read with `needsDescriptor` false —
+   * the liveness scores are still real, only the embedding was not computed.
+   */
   reading: FaceReading | null;
   human: Human;
   /** A still of this frame, JPEG, 400px on the long edge. */
@@ -55,8 +60,20 @@ export function useFaceCamera(options: {
    * camera.
    */
   onFrame: (frame: Frame) => FrameOutcome | Promise<FrameOutcome>;
+  /**
+   * Whether the NEXT frame needs a face embedding. Defaults to always.
+   *
+   * Asked once per frame rather than fixed for the session, because the answer changes
+   * during a scan: nothing can be compared until the liveness gate has passed, so the
+   * embedding computed for those early frames is thrown away unread. Skipping it is the
+   * single largest saving available per frame — see `readFace`.
+   *
+   * Read through a ref so a consumer whose answer depends on state does not restart the
+   * camera every time that state changes.
+   */
+  needsDescriptor?: () => boolean;
 }): FaceCamera {
-  const { onFrame } = options;
+  const { onFrame, needsDescriptor } = options;
 
   const video = useRef<HTMLVideoElement | null>(null);
   const human = useRef<Human | null>(null);
@@ -74,6 +91,10 @@ export function useFaceCamera(options: {
    */
   const frameHandler = useRef(onFrame);
   frameHandler.current = onFrame;
+
+  /** Same reason as the frame handler: the loop must see the current answer. */
+  const wantsDescriptor = useRef(needsDescriptor);
+  wantsDescriptor.current = needsDescriptor;
 
   const [phase, setPhase] = useState<CameraPhase>("loading");
   const [error, setError] = useState<string | null>(null);
@@ -111,7 +132,9 @@ export function useFaceCamera(options: {
     async function loop() {
       while (running.current && human.current && video.current) {
         const engine = human.current;
-        const reading = await readFace(engine, video.current);
+        const reading = await readFace(engine, video.current, {
+          descriptor: wantsDescriptor.current?.() ?? true,
+        });
         const outcome = await frameHandler.current({
           reading,
           human: engine,

@@ -22,15 +22,18 @@ export const UploadUrlRequest = z.object({
   /**
    * WHAT THE PHOTO IS FOR, which decides the key prefix and with it the retention
    * rule. A punch photo lives for the day; a profile photo lives until it is
-   * replaced. Storing both under one prefix means no bucket lifecycle rule can ever
-   * be written that does not delete the wrong one.
+   * replaced; a company logo lives as long as the company. Storing them under one
+   * prefix means no bucket lifecycle rule can ever be written that does not delete
+   * the wrong one.
+   *
+   * `logo` is also the only kind that is not a JPEG — see buildCompanyLogoKey.
    *
    * This replaced a REQUIRED `punchType` that nothing ever read. Being required, it
    * 400'd every upload the web app attempted; being unread, no test noticed, because
    * the tests sent the field the schema asked for rather than the field the client
    * actually sends. Punch photos were silently never stored — see the Live pages.
    */
-  purpose: z.enum(['punch', 'profile']).default('punch'),
+  purpose: z.enum(['punch', 'profile', 'logo']).default('punch'),
   contentLength: z.number().int().positive().max(2 * 1024 * 1024),
 });
 

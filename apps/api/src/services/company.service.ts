@@ -19,6 +19,15 @@ export interface CompanyContext {
   id: string;
   name: string;
   companyCode: string;
+  /**
+   * The company's own logo in storage, or null.
+   *
+   * The KEY, never a URL. The bucket is private, so what a screen needs is a signed
+   * link — and one signed here would be cached for the LRU's five minutes while the
+   * link itself expires in five, handing out dead URLs for as long as the row is warm.
+   * Signing is the caller's job, at the moment of use.
+   */
+  logoKey: string | null;
   /** IANA zone. The single source for every local-date derivation in the system. */
   timezone: string;
   status: 'active' | 'inactive' | 'deleted';
@@ -36,12 +45,13 @@ export function createCompanyCache(): CompanyCache {
   });
 }
 
-const SELECT = `SELECT id, name, company_code, timezone, status FROM companies`;
+const SELECT = `SELECT id, name, company_code, logo_key, timezone, status FROM companies`;
 
 function toContext(row: {
   id: string;
   name: string;
   company_code: string;
+  logo_key: string | null;
   timezone: string;
   status: CompanyContext['status'];
 }): CompanyContext {
@@ -49,6 +59,7 @@ function toContext(row: {
     id: row.id,
     name: row.name,
     companyCode: row.company_code,
+    logoKey: row.logo_key,
     timezone: row.timezone,
     status: row.status,
   };

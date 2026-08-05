@@ -119,12 +119,12 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
 
   await app.register(
     async (instance) => {
-      await authRoutes(instance, { pool, env, mailer, companyCache });
+      await authRoutes(instance, { pool, env, mailer, companyCache, storage });
       await onboardingRoutes(instance, { pool, env, mailer, companyCache });
       await attendanceRoutes(instance, { writeRouter, rulesCache, storage, env });
       await syncRoutes(instance, { db: outbox, pool });
-      await ownerRoutes(instance, { rulesCache, companyCache, storage });
-      await employeeRoutes(instance, { rulesCache, storage });
+      await ownerRoutes(instance, { rulesCache, companyCache, storage, env });
+      await employeeRoutes(instance, { rulesCache, storage, env });
     },
     { prefix: '/api' },
   );

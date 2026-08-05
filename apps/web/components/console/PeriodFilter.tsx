@@ -1,25 +1,36 @@
 "use client";
 
 import { Segmented } from "../ui/Segmented";
+import { formatDate, weekdayName } from "../../lib/dates";
 
 /**
  * §8.3 — the period control that governs the whole dashboard.
  *
- * Month / Year / Custom, and it resolves to a plain from/to pair because that is what
- * every query underneath already takes. Keeping one period for the entire page rather
- * than one per panel is deliberate: three independent filters produce a screen whose
- * tiles, charts and calendar describe different spans, and nobody can tell which.
+ * Today / Month / Year / Custom, and it resolves to a plain from/to pair because that is
+ * what every query underneath already takes. Keeping one period for the entire page
+ * rather than one per panel is deliberate: three independent filters produce a screen
+ * whose tiles, charts and calendar describe different spans, and nobody can tell which.
+ *
+ * TODAY IS A MODE, not a shortcut that sets the custom dates. It is the span an owner
+ * wants most mornings — who is in — and expressing it as "custom, from today to today"
+ * would show two date inputs to answer a question that has no parameters, then leave the
+ * control claiming a custom range the moment the day rolls over.
  *
  * The month and year inputs are `type="month"` and a year <select>, not free text —
  * a period is a fixed set of choices, and typing "2026-13" should not be expressible.
  */
 
-export type PeriodMode = "month" | "year" | "custom";
+export type PeriodMode = "today" | "month" | "year" | "custom";
 
 export interface Period {
   mode: PeriodMode;
   from: string;
   to: string;
+}
+
+/** One day, both ends. `today` is the COMPANY's local date, never the browser's. */
+export function todayPeriod(today: string): Period {
+  return { mode: "today", from: today, to: today };
 }
 
 /** Last calendar day of a 'YYYY-MM', in UTC — a calendar fact, not an instant. */
@@ -38,6 +49,7 @@ export function yearPeriod(year: string): Period {
 }
 
 const MODES = [
+  { value: "today" as const, label: "Today" },
   { value: "month" as const, label: "Month" },
   { value: "year" as const, label: "Year" },
   { value: "custom" as const, label: "Custom" },
@@ -79,7 +91,9 @@ export function PeriodFilter({
         options={MODES}
         value={period.mode}
         onChange={(mode) => {
-          if (mode === "month") {
+          if (mode === "today") {
+            onChange(todayPeriod(today));
+          } else if (mode === "month") {
             onChange(monthPeriod(period.from.slice(0, 7)));
           } else if (mode === "year") {
             onChange(yearPeriod(period.from.slice(0, 4)));
@@ -90,6 +104,28 @@ export function PeriodFilter({
           }
         }}
       />
+
+      {/*
+       * Today has no input to offer, so it states the date instead of leaving a gap
+       * where the other modes put a field. The date is the company's, which is the
+       * whole reason it is worth printing — a device in another zone would otherwise
+       * leave somebody wondering which "today" the table means.
+       */}
+      {period.mode === "today" && (
+        <p className="min-w-[9rem]">
+          <span className={labelText}>Date</span>
+          {/* The two date INPUTS below stay on the browser's own ISO value — that is the
+              format <input type="date"> requires, and it is never what the user sees:
+              the control renders it in their locale. Only this printed one is ours to
+              format. */}
+          <span className="tnum mt-1 block h-11 border border-line bg-raised px-3 py-2.5 text-body text-ink2">
+            {formatDate(today)}
+            <span className="ml-2 text-label text-ink3">
+              {weekdayName(today).slice(0, 3)}
+            </span>
+          </span>
+        </p>
+      )}
 
       {period.mode === "month" && (
         <label className="min-w-[10rem]">

@@ -789,6 +789,185 @@ describe('sessions', () => {
   });
 });
 
+/**
+ * §7 — a browser that has signed in before must not be shown the landing page again.
+ *
+ * The web app decides that in middleware, before it renders anything, and the refresh
+ * cookie is invisible to it by design: httpOnly, and scoped to /api/auth so the browser
+ * does not send it on a page navigation at all. `la_session` is the one word it can read.
+ *
+ * It is not a credential and must never become one — these tests pin BOTH halves of that:
+ * that it says which console to open, and that it is issued and withdrawn in exact step
+ * with the real session, so it can never point at one that has ended.
+ */
+describe('the session hint cookie', () => {
+  interface Cookie {
+    name: string;
+    value: string;
+    httpOnly?: boolean;
+    path?: string;
+  }
+
+  const hint = (res: { cookies: Cookie[] }): Cookie | undefined =>
+    res.cookies.find((c) => c.name === 'la_session');
+
+  async function loginPriya() {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    return h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: rows[0].company_code,
+      },
+    });
+  }
+
+  it('names the console an employee belongs to, and stays readable from JavaScript', async () => {
+    const res = await loginPriya();
+
+    expect(res.statusCode, res.body).toBe(200);
+    expect(hint(res)?.value).toBe('employee');
+
+    /*
+     * NOT httpOnly, unlike every other cookie here. The web app has to be able to delete
+     * this one itself when a session restore fails — a hint that outlives its session
+     * sends someone from the landing page to a console that refuses them and back again.
+     *
+     * Path '/' is just as load-bearing: at /api/auth, which is where the refresh cookie
+     * lives, the browser would never send it on a page navigation and the whole feature
+     * would be dead config.
+     */
+    expect(hint(res)?.httpOnly ?? false).toBe(false);
+    expect(hint(res)?.path).toBe('/');
+  });
+
+  /**
+   * Priya is PENDING, and still gets one. She has a real session — the pending page is
+   * behind it — so the hint has to match, or her first visit lands on the marketing page.
+   */
+  it('is issued to a pending employee, whose session is real', async () => {
+    const res = await loginPriya();
+    expect(res.json().user.status).toBe('pending');
+    expect(hint(res)?.value).toBe('employee');
+  });
+
+  it('marks an owner as an owner, and only once the second factor is done', async () => {
+    /*
+     * A FRESH owner, not Alpha's. The sign-in OTP has a 60-second resend cooldown per
+     * email and purpose, and the login tests above already spent Alpha's inside this
+     * run — reusing it silently sends no new mail, so the code read back here would be
+     * the one already consumed.
+     */
+    const email = 'owner@delta.test';
+    await signUpOwner(email, 'Delta Works');
+
+    const first = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner',
+      payload: { email, password: OWNER_PASSWORD },
+    });
+    // Nothing is issued by the password alone — including this.
+    expect(first.statusCode, first.body).toBe(200);
+    expect(hint(first)).toBeUndefined();
+
+    const second = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner/verify',
+      payload: { email, code: latestOtpFor(h, email) },
+    });
+    expect(second.statusCode, second.body).toBe(200);
+    expect(hint(second)?.value).toBe('owner');
+  });
+
+  /**
+   * RENEWED ON REFRESH, so it expires with the session instead of before it. The console
+   * is opened far more often than it is signed into; a hint that lapsed first would put a
+   * signed-in person back on the landing page while their session was still good.
+   */
+  it('is renewed by a refresh', async () => {
+    const login = await loginPriya();
+    const cookie = login.cookies.find((c) => c.name === 'la_refresh');
+    if (!cookie) throw new Error('Login did not set a refresh cookie');
+
+    const refreshed = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: cookie.value },
+    });
+
+    expect(refreshed.statusCode, refreshed.body).toBe(200);
+    expect(hint(refreshed)?.value).toBe('employee');
+  });
+
+  it('is withdrawn by signing out', async () => {
+    const login = await loginPriya();
+    const cookie = login.cookies.find((c) => c.name === 'la_refresh');
+    if (!cookie) throw new Error('Login did not set a refresh cookie');
+
+    const out = await h.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      cookies: { la_refresh: cookie.value },
+    });
+
+    expect(out.statusCode, out.body).toBe(200);
+    // Cleared, not merely absent: the browser is holding one and has to be told to drop
+    // it, or the next visit to the landing page bounces into a dead console.
+    expect(hint(out)).toBeDefined();
+    expect(hint(out)?.value).toBe('');
+  });
+
+  /**
+   * A refresh that is REFUSED withdraws it too.
+   *
+   * This is the case that turns into a loop if it is missed: the session is gone, the
+   * hint is not, so the landing page redirects to the console, the console cannot restore
+   * anything, and its "sign in" link goes back to a page that redirects to the console.
+   */
+  it('is withdrawn when a refresh is refused', async () => {
+    const login = await loginPriya();
+    const cookie = login.cookies.find((c) => c.name === 'la_refresh');
+    if (!cookie) throw new Error('Login did not set a refresh cookie');
+
+    await h.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      cookies: { la_refresh: cookie.value },
+    });
+
+    const refused = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: cookie.value },
+    });
+
+    expect(refused.statusCode).toBe(401);
+    expect(hint(refused)?.value).toBe('');
+  });
+
+  it('is not issued to a login that was refused', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: 'not-the-right-password',
+        companyCode: rows[0].company_code,
+      },
+    });
+
+    expect(res.statusCode).toBe(401);
+    expect(hint(res)).toBeUndefined();
+  });
+});
+
 describe('a deactivated company stops working within one request', () => {
   it('rejects an existing token as soon as status flips', async () => {
     const gamma = await signUpOwner('owner@gamma.test', 'Gamma Works');

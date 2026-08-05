@@ -38,6 +38,12 @@ export const FACE_LIVENESS_THRESHOLD = 0.6;
 export const FACE_ANTISPOOF_THRESHOLD = 0.6;
 
 export interface FaceReading {
+  /**
+   * Empty when the frame was read without the description model — see `readFace`.
+   *
+   * Callers that compare faces must check for that rather than assuming a reading
+   * carries an embedding; `verify` scores an empty descriptor as 0, which fails closed.
+   */
   descriptor: number[];
   liveness: number;
   antispoof: number;
@@ -75,9 +81,25 @@ let loading: Promise<Human> | null = null;
 
 const CONFIG: Partial<Config> = {
   modelBasePath: "/models/",
-  // The camera is driven by the component; Human only ever sees frames it is handed.
+  /**
+   * NO FRAME CACHING, and this one is not negotiable for speed.
+   *
+   * Human's cache reuses the previous frame's RESULT when the new frame looks similar
+   * enough. On a face scanner that is the wrong trade at any price: the thing being
+   * measured — is a live person moving in front of this lens — is precisely what "the
+   * frame barely changed" would let it skip, and a held-up photograph is the most
+   * cache-friendly input there is.
+   */
   cacheSensitivity: 0,
-  filter: { enabled: true, equalization: false },
+  /**
+   * The filter pipeline is OFF.
+   *
+   * It was enabled with every filter set to its no-op value, so each frame paid for a
+   * full canvas draw and pixel read-back to produce an image identical to the one that
+   * went in. Turning it off removes that copy from every frame of every scan; nothing
+   * downstream changes, because nothing was being filtered.
+   */
+  filter: { enabled: false },
   face: {
     enabled: true,
     detector: { rotation: false, maxDetected: 1, minConfidence: 0.4 },
@@ -99,6 +121,26 @@ const CONFIG: Partial<Config> = {
   gesture: { enabled: false },
   segmentation: { enabled: false },
 };
+
+/**
+ * Start loading now, so the camera does not have to wait later.
+ *
+ * THE SLOWEST PART OF A SCAN IS NOT THE SCAN. Roughly ten megabytes of weights are
+ * fetched, decoded and warmed up the first time the engine is touched, and until this
+ * existed all of it happened between the person tapping Check In and the camera
+ * appearing — several seconds of a dialog saying "Loading the face models…" at the one
+ * moment they are in a hurry. Called from the pages that own a punch button, it moves
+ * that work into the time somebody spends reading the screen.
+ *
+ * Fire-and-forget by design: the result is memoised in `engine`, so whoever opens the
+ * scanner either finds it ready or awaits the same in-flight promise. A failure here is
+ * swallowed because there is nothing to tell anybody yet — the scanner will hit the
+ * same failure and report it in the place where it matters.
+ */
+export function prefetchFaceEngine(): void {
+  if (engine || loading) return;
+  void loadFaceEngine().catch(() => {});
+}
 
 export async function loadFaceEngine(): Promise<Human> {
   if (engine) return engine;
@@ -135,26 +177,58 @@ export async function loadFaceEngine(): Promise<Human> {
 /**
  * Read one frame.
  *
- * Returns null when there is no usable face — no face at all, more than one, or a
- * detection too weak to build a descriptor from. The caller keeps sampling; a person
- * moving in front of a camera produces plenty of frames.
+ * Returns null when there is no usable face — no face at all, or more than one. Two
+ * people in frame is ambiguous about who is punching, and guessing is how somebody
+ * else's face marks your attendance. The caller keeps sampling; a person moving in
+ * front of a camera produces plenty of frames.
+ *
+ * `descriptor: false` SKIPS THE EMBEDDING MODEL for this frame, which is most of what
+ * makes a scan feel slow. Every frame used to run it, including the many at the start
+ * where the person is still turning towards the camera and the answer is thrown away
+ * unread — the liveness gate has not passed yet, so nothing is compared. The models are
+ * already loaded either way; this only decides which of them run on THIS frame, and the
+ * caller turns it back on the moment an embedding could actually be used.
  */
 export async function readFace(
   human: Human,
   source: HTMLVideoElement,
+  options: { descriptor?: boolean } = {},
 ): Promise<FaceReading | null> {
-  const result = await human.detect(source);
+  const wantDescriptor = options.descriptor ?? true;
+
+  /**
+   * THE FLAG IS ALWAYS SENT EXPLICITLY, both true and false. This is not defensive
+   * style — it is the only correct way to call this library.
+   *
+   * `detect(input, userConfig)` does `this.config = mergeDeep(this.config, userConfig)`.
+   * The override is NOT scoped to the call: it is written into the shared engine and
+   * persists. So sending `{ description: { enabled: false } }` once and then `{}` on
+   * later frames leaves the model disabled forever — `{}` merges nothing, and there is
+   * nothing left to turn it back on.
+   *
+   * That mistake cost a working scanner: after the first frame no embedding was ever
+   * produced, so no frame could match, the loop ran until the person gave up, and the
+   * same dead engine broke profile enrolment in that tab too. Passing the flag both
+   * ways means every call re-states the truth and the mutation is always corrected.
+   *
+   * Mesh stays on regardless: the overlay is drawn from it, the blink check reads its
+   * eyelid landmarks, and the embedding is computed from the alignment it provides.
+   */
+  const result = await human.detect(source, {
+    face: { description: { enabled: wantDescriptor } },
+  });
   const face = result.face?.[0];
 
-  // Exactly one face. Two people in frame is ambiguous about who is punching, and
-  // guessing is how somebody else's face marks your attendance.
   if (!face || result.face.length !== 1) return null;
-  if (!face.embedding || face.embedding.length === 0) return null;
+  // Only when one was asked for. A frame read without the description model has no
+  // embedding by construction, and treating that as "no usable face" would discard
+  // every frame of the alignment phase — including the liveness scores it exists for.
+  if (wantDescriptor && (!face.embedding || face.embedding.length === 0)) return null;
 
   const box: [number, number, number, number] = face.box ?? [0, 0, 0, 0];
 
   return {
-    descriptor: Array.from(face.embedding),
+    descriptor: face.embedding ? Array.from(face.embedding) : [],
     // Human reports these as 0..1 confidences; absent means the model did not run on
     // this frame, which is treated as "not proven live" rather than as a pass.
     liveness: typeof face.live === "number" ? face.live : 0,

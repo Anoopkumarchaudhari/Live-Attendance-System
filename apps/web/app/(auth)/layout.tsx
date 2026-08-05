@@ -24,25 +24,15 @@ export default function AuthLayout({
         <header className="glass-header">
           <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-6 py-3">
             <Link href="/" className="flex items-center gap-2 text-white">
-              <svg
-                viewBox="0 0 24 24"
-                className="h-6 w-6 text-brand-sub"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  className="fill-current opacity-25"
-                />
-                <path
-                  d="M12 6v6l4 2"
-                  className="stroke-current"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  fill="none"
-                />
-              </svg>
+              {/* The same logo the landing header and the console shell use, so signing
+                  in does not pass through a screen wearing a different mark. */}
+              <img
+                src={env.NEXT_PUBLIC_APP_LOGO_URL}
+                alt=""
+                width={34}
+                height={24}
+                className="h-6 w-auto shrink-0"
+              />
               <span className="font-display text-body font-semibold uppercase tracking-wide">
                 {env.NEXT_PUBLIC_APP_NAME}
               </span>

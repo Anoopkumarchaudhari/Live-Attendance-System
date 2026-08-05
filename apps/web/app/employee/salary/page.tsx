@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useApi } from '../../../lib/useApi';
+import { formatDate } from '../../../lib/dates';
 import { Card, Skeleton } from '../../../components/ui/primitives';
 import {
   PeriodFilter,
@@ -66,9 +67,9 @@ export default function EmployeeSalaryPage() {
             Salary
           </h1>
           <p className="mt-1 text-body text-ink3">
-            <span className="tnum">{data.from}</span> to{' '}
-            <span className="tnum">{data.to}</span>. Worked out from your recorded
-            attendance.
+            <span className="tnum">{formatDate(data.from)}</span> to{' '}
+            <span className="tnum">{formatDate(data.to)}</span>. Worked out from your
+            recorded attendance.
           </p>
         </div>
 

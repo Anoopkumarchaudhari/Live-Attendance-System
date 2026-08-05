@@ -51,22 +51,47 @@ function faceOf(person: 'anoop' | 'priya'): number[] {
   );
 }
 
-/** The same face again, as a camera would see it a second time: close, not identical. */
-function faceOfAgain(person: 'anoop' | 'priya'): number[] {
-  return faceOf(person).map((v, i) => v + (i % 7) * 0.01);
+/**
+ * The same face again, as a camera would see it on a LATER frame: close, not identical.
+ *
+ * `nth` picks which frame. Two captures of one motionless person never produce the same
+ * bytes — lighting, pose and sensor noise all move the embedding — and that is exactly
+ * what the replay check relies on, so the fixtures have to model it rather than handing
+ * back one canned vector. Every variant still scores far above VERIFY_THRESHOLD against
+ * the enrolled template, because it is the same person.
+ */
+function faceOfAgain(person: 'anoop' | 'priya', nth = 1): number[] {
+  return faceOf(person).map((v, i) => v + (i % 7) * 0.01 * nth);
 }
+
+/**
+ * A well-formed punch photo key for this company.
+ *
+ * The route checks the SHAPE and the tenant prefix, not that an object exists — the
+ * presigned URL is what limits what a client can write, this is what limits what it can
+ * claim. So a synthesised key exercises the real path without a bucket.
+ */
+const photoKeyFor = (companyIdValue: string) =>
+  `punches/${companyIdValue}/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}.jpg`;
 
 const punch = (
   token: string,
   direction: 'in' | 'out',
-  face?: { descriptor: number[]; similarity?: number },
+  face?: { descriptor: number[]; similarity?: number; liveness?: number; antispoof?: number },
+  options: { photoKey?: string | null } = {},
 ) =>
   h.inject({
     method: 'POST',
     url: `/api/attendance/check-${direction}`,
     headers: { authorization: `Bearer ${token}` },
     payload: {
-      photoKey: null,
+      /*
+       * A photo BY DEFAULT, because that is what the app does — the scanner captures
+       * one on every punch it commits. The tests that care about its absence pass
+       * `photoKey: null` explicitly, so a check-in with no evidence is now something a
+       * test has to ask for rather than the shape every other case quietly inherits.
+       */
+      photoKey: options.photoKey === undefined ? photoKeyFor(companyId) : options.photoKey,
       coords: { lat: 15.4909, lng: 73.8278, accuracy: 8 },
       clientEventId: crypto.randomUUID(),
       punchedAt: new Date().toISOString(),
@@ -77,8 +102,8 @@ const punch = (
               // The client's OWN claim, deliberately set to a perfect score even when
               // the face is wrong — see the test that relies on it.
               similarity: face.similarity ?? 1,
-              liveness: 1,
-              antispoof: 1,
+              liveness: face.liveness ?? 1,
+              antispoof: face.antispoof ?? 1,
             },
           }
         : {}),
@@ -294,6 +319,87 @@ describe('the honest path still works', () => {
     const res = await punch(priya.token, 'in', { descriptor: faceOfAgain('priya') });
     expect(res.statusCode, res.body).toBe(201);
     expect(res.json().identified?.name).toBe('Priya Menon');
+  });
+});
+
+/**
+ * WHAT A MATCHING FACE STILL DOES NOT PROVE.
+ *
+ * Matching the template proves the embedding came from Anoop's face. It does not prove
+ * it came from Anoop's face JUST NOW — the same bytes, captured once and re-sent every
+ * morning, match exactly as well. That is the cheapest remaining way to punch as
+ * somebody else, and unlike the attack above it needs no resemblance to the victim at
+ * all, only one recording of a scan that worked.
+ *
+ * These run after the honest path on purpose: the scan it committed is the one being
+ * replayed here, which is the real shape of the attack rather than a fixture of it.
+ */
+describe('a matching face is not enough on its own', () => {
+  it('REFUSES a scan that has already been used for a punch', async () => {
+    // Byte-for-byte the descriptor the honest path just committed. A camera cannot
+    // produce the same embedding twice, so this can only be a recording of that one.
+    const res = await punch(anoop.token, 'out', { descriptor: faceOfAgain('anoop') });
+
+    expect(res.statusCode, res.body).toBe(422);
+    expect(res.json().error.code).toBe('FACE_REPLAY');
+  });
+
+  it('catches the replay BEFORE the punch has drained to PostgreSQL', async () => {
+    /*
+     * The window this closes. A punch is durable in the SQLite outbox before the
+     * response returns and reaches PostgreSQL only when the drain runs, so a check that
+     * consulted PostgreSQL alone would wave through a replay fired seconds later — and
+     * would see nothing at all during an outage, which is when replaying is most
+     * attractive. Nothing is drained between these two calls.
+     */
+    const captured = faceOfAgain('anoop', 5);
+
+    const accepted = await punch(anoop.token, 'out', { descriptor: captured });
+    expect(accepted.statusCode, accepted.body).toBe(201);
+    // Still queued — this is the state the old check could not see through.
+    expect(accepted.json().queued).toBe(true);
+
+    const replay = await punch(anoop.token, 'out', { descriptor: captured });
+    expect(replay.statusCode, replay.body).toBe(422);
+    expect(replay.json().error.code).toBe('FACE_REPLAY');
+
+    await drainOnce({ db: h.outbox, pool: h.pool });
+  });
+
+  it('REFUSES a check-in that carries no photograph', async () => {
+    /*
+     * The face comparison happens against data nobody can look at — an owner reading
+     * `face_verified = true` is trusting the arithmetic. The photo is the part a human
+     * can check, so omitting it is the cheapest way to leave a punch with nothing
+     * anybody could ever review.
+     */
+    const res = await punch(
+      anoop.token,
+      'in',
+      { descriptor: faceOfAgain('anoop', 6) },
+      { photoKey: null },
+    );
+
+    expect(res.statusCode, res.body).toBe(428);
+    expect(res.json().error.code).toBe('PUNCH_PHOTO_REQUIRED');
+  });
+
+  it('REFUSES a scan the device itself scored as not live', async () => {
+    /*
+     * Liveness is measured in the browser, so this cannot detect a lie — the server
+     * never sees the video. What it closes is the gap between the two sides: the
+     * scanner refuses to submit a frame below its own threshold, so a punch claiming
+     * 0.1 did not come from this app at all, and recording it as though the check had
+     * passed is the one outcome that is definitely wrong.
+     */
+    const res = await punch(anoop.token, 'in', {
+      descriptor: faceOfAgain('anoop', 7),
+      liveness: 0.1,
+      antispoof: 0.1,
+    });
+
+    expect(res.statusCode, res.body).toBe(422);
+    expect(res.json().error.code).toBe('FACE_NOT_LIVE');
   });
 });
 

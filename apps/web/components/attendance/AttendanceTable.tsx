@@ -2,6 +2,7 @@
 
 import type { DayStatus } from "@liveattendance/shared";
 import { StatusChip } from "../ui/primitives";
+import { formatDate, weekdayName } from "../../lib/dates";
 
 /**
  * DESIGN_PROMPT.md §4.4 — the attendance table.
@@ -27,6 +28,16 @@ export interface AttendanceRow {
   dayStatus: string;
   liveStatus?: string;
   editable?: boolean;
+  /** Whether any punch that day left a photograph. Decides the eye's wording only. */
+  hasPhoto?: boolean;
+  /**
+   * A punch outside the fence, or one the server could not check against a template.
+   *
+   * Surfaced as a mark on the row so an owner scanning a month can see which days are
+   * worth opening. It is NOT an accusation and is never rendered as one — an offline
+   * punch during a database outage sets it, and that is the system working.
+   */
+  needsReview?: boolean;
   edited?: { by: string; at: string; reason: string } | null;
 }
 
@@ -114,7 +125,13 @@ export function AttendanceTable({
                 }`}
               >
                 <td className="tnum whitespace-nowrap px-4 py-3 text-ink2">
-                  {row.workDate}
+                  {formatDate(row.workDate)}
+                  {/* The weekday under the date. An owner reading a month of rows is
+                      usually looking for a pattern — the late Mondays, who works
+                      Saturdays — and that is unreadable from the number alone. */}
+                  <span className="block font-sans text-label text-ink3">
+                    {weekdayName(row.workDate)}
+                  </span>
                 </td>
                 <td className="px-4 py-3 font-mono text-mono text-ink3">
                   {row.employeeCode ?? "—"}
@@ -174,7 +191,7 @@ export function AttendanceTable({
                   {row.name}
                 </p>
                 <p className="tnum text-label text-ink3">
-                  {row.workDate}
+                  {formatDate(row.workDate)} · {weekdayName(row.workDate).slice(0, 3)}
                   {row.employeeCode ? ` · ${row.employeeCode}` : ""}
                 </p>
               </div>
@@ -236,10 +253,26 @@ function RowActions({
           type="button"
           onClick={() => onInspect(row)}
           // 44px tap target even in a 44px table row — §9 does not exempt tables.
-          className="btn btn-ghost btn-icon"
-          aria-label={`View the punch evidence for ${row.name} on ${row.workDate}`}
+          className="btn btn-ghost btn-icon relative"
+          aria-label={`View the punch photo and location for ${row.name} on ${formatDate(row.workDate)}`}
+          title={
+            row.hasPhoto
+              ? "See the check-in photo and where it was taken"
+              : "See where this punch was taken"
+          }
         >
           <span aria-hidden="true">◉</span>
+          {/*
+           * A dot, not a badge with a count. It means "there is something here worth
+           * a look", which is all the row can honestly claim — what it actually is
+           * takes the drawer to say, and a red number would read as a verdict.
+           */}
+          {row.needsReview && (
+            <span
+              aria-hidden="true"
+              className="absolute right-1 top-1 h-1.5 w-1.5 rounded-pill bg-absent"
+            />
+          )}
         </button>
       )}
       {/*

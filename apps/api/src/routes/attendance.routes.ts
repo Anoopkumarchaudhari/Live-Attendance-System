@@ -16,7 +16,13 @@ import {
 import type { WriteRouter } from '../offline/writeRouter.js';
 import type { PunchRecordPayload } from '../offline/intents.js';
 import type { Env } from '../env.js';
-import { fetchEnrolledFace, verifyAgainstOwnFace } from '../services/face.service.js';
+import {
+  LIVENESS_FLOOR,
+  descriptorHash,
+  fetchEnrolledFace,
+  seenDescriptorBefore,
+  verifyAgainstOwnFace,
+} from '../services/face.service.js';
 
 interface Options {
   writeRouter: WriteRouter;
@@ -59,6 +65,23 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
     async (req) => {
       const { tenant, company } = requireContext(req);
       const body = UploadUrlRequest.parse(req.body);
+
+      /*
+       * A LOGO URL IS OWNER-ONLY, checked here rather than only where it is claimed.
+       *
+       * Pointing the company at a logo is already behind requireOwner, so an employee
+       * minting one of these could never make it appear anywhere. But they could write
+       * objects into the company's `logos/` prefix all day — storage nobody is looking
+       * at, under a prefix deliberately exempt from the daily purge. The action has no
+       * legitimate non-owner use, so it is refused at the point it is requested.
+       */
+      if (body.purpose === 'logo' && tenant.role !== 'owner') {
+        throw new AppError(
+          403,
+          'OWNER_ONLY',
+          'Only the owner can change the company logo.',
+        );
+      }
 
       try {
         // The SERVER generates the key. A client-chosen path could write into another
@@ -219,6 +242,7 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
     let faceVerified: boolean | null = null;
     let faceSimilarity: number | null = null;
     let subjectName: string | null = null;
+    let faceDescriptorHash: string | null = null;
 
     /*
      * INVARIANT 3 LIVES HERE. The template is in PostgreSQL, and a punch has to be
@@ -228,12 +252,33 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
      * outage stops everybody being able to clock in, which is the failure this whole
      * system is built to avoid.
      */
+    /*
+     * ONE TRANSACTION FOR BOTH DATABASE QUESTIONS THE FACE CHECK ASKS.
+     *
+     * The template and the replay history are read together, in a single withTenant.
+     * They were two, and two means two pool checkouts, two BEGIN/COMMIT pairs and two
+     * round trips on the one endpoint whose entire workload arrives inside a
+     * fifteen-minute window at 09:00. Nothing needs them apart: both are reads, both
+     * are scoped to the same user, and both fail the same way — unreadable means
+     * "record it unverified" rather than "refuse".
+     *
+     * The hash is computed BEFORE the transaction because it is pure arithmetic over
+     * the request body, and doing it inside would hold a connection open for it.
+     */
+    if (body.face?.descriptor) faceDescriptorHash = descriptorHash(body.face.descriptor);
+
     let enrolled: Awaited<ReturnType<typeof fetchEnrolledFace>> = null;
+    let replayedInPostgres = false;
     let templateReadable = true;
     try {
-      enrolled = await fastify.withTenant(tenant, (client) =>
-        fetchEnrolledFace(client, tenant.userId),
-      );
+      const found = await fastify.withTenant(tenant, async (client) => ({
+        face: await fetchEnrolledFace(client, tenant.userId),
+        replayed: faceDescriptorHash
+          ? await seenDescriptorBefore(client, tenant.userId, faceDescriptorHash)
+          : false,
+      }));
+      enrolled = found.face;
+      replayedInPostgres = found.replayed;
     } catch (err) {
       templateReadable = false;
       req.log.warn({ err }, 'could not read the enrolled face; recording unverified');
@@ -253,6 +298,29 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
         );
       }
 
+      /*
+       * THE SCORES THE DEVICE CLAIMS MUST AT LEAST CLEAR ITS OWN BAR.
+       *
+       * Liveness and anti-spoof are measured in the browser — the server never sees the
+       * video and cannot recompute them — so this does not detect a lie. It closes a
+       * narrower gap: the scanner refuses to submit a frame below these thresholds, and
+       * the server used to accept whatever arrived. A punch claiming a liveness of 0.1
+       * did not come from this app, and recording it as though the check had passed is
+       * the one outcome that is definitely wrong.
+       */
+      if (body.face.liveness < LIVENESS_FLOOR || body.face.antispoof < LIVENESS_FLOOR) {
+        throw new AppError(
+          422,
+          'FACE_NOT_LIVE',
+          'That scan did not look like a live face. Hold the camera up to your own face ' +
+            'in reasonable light — a photo, a screen or a video will not be accepted.',
+          {
+            liveness: body.face.liveness,
+            antispoof: body.face.antispoof,
+          },
+        );
+      }
+
       const check = verifyAgainstOwnFace(body.face.descriptor, enrolled.descriptor);
       faceSimilarity = Number(check.similarity.toFixed(3));
 
@@ -264,6 +332,73 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
             'this profile, so attendance was not recorded. If this is your account and ' +
             'your appearance has changed, ask your employer to approve a photo update.',
           { similarity: faceSimilarity },
+        );
+      }
+
+      /**
+       * IS THIS A LIVE CAPTURE, OR A RECORDING OF ONE?
+       *
+       * Matching the template proves the embedding came from the account holder's face.
+       * It cannot prove it came from the account holder's face JUST NOW — the same
+       * bytes, captured once and re-sent every morning, match just as well. That is the
+       * cheapest remaining way to punch as somebody else, and it needs no resemblance
+       * to them at all, only one captured scan.
+       *
+       * A camera cannot produce the same embedding twice: lighting, pose, sensor noise
+       * and JPEG quantisation all move it, and two consecutive frames of a motionless
+       * face already differ in the fourth decimal. So an exact repeat is not a close
+       * call to be weighed — it is proof the bytes were stored and replayed.
+       *
+       * TWO PLACES ARE ASKED, and both are needed. PostgreSQL holds every punch that
+       * has drained — that answer came back with the template above. The outbox holds
+       * the ones that have not: a punch is durable there before its response returns
+       * and reaches PostgreSQL only when the drain runs, so consulting PostgreSQL alone
+       * leaves a window in which a replay cannot see the punch it is copying — and
+       * during an outage that window is the whole outage, which is exactly when
+       * replaying a captured scan is most attractive.
+       *
+       * The outbox lookup is local, synchronous and cannot fail on a healthy disk, so
+       * it stands even when PostgreSQL did not answer. A failed PostgreSQL read does
+       * not refuse the punch — invariant 3 — and the hash is stored either way, so a
+       * replay that slips through an outage is still visible afterwards.
+       */
+      // Non-null by construction: the hash is computed from body.face.descriptor above,
+      // and reaching here means that descriptor exists. Read into a local so the check
+      // below states that once rather than asserting it inline.
+      const hash = faceDescriptorHash ?? descriptorHash(body.face.descriptor);
+
+      if (replayedInPostgres || writeRouter.seenDescriptor(tenant.userId, hash)) {
+        throw new AppError(
+          422,
+          'FACE_REPLAY',
+          'That is a repeat of a scan already used for a punch, so attendance was not ' +
+            'recorded. Open the app and let the camera see you now.',
+        );
+      }
+
+      /**
+       * A CHECK-IN LEAVES A PHOTOGRAPH BEHIND.
+       *
+       * The face comparison happens against data nobody can look at — an owner reading
+       * `face_verified = true` is trusting the arithmetic. The photo is the part a human
+       * can check, and it is what turns a disputed punch from one person's word against
+       * another's into something with an answer.
+       *
+       * ONLY ON THIS PATH, and that is what keeps invariant 3 intact. Reaching here
+       * means the template was READ from PostgreSQL a moment ago, so the device has a
+       * working connection and the direct upload to storage should have worked too. The
+       * offline path — where the template could not be read at all — requires nothing,
+       * so a punch in a basement still records exactly as before.
+       *
+       * Check-in only. An accidental check-out with no photo would otherwise leave
+       * somebody unable to end their day, and the arrival is the punch anybody disputes.
+       */
+      if (punchType === 'in' && !body.photoKey) {
+        throw new AppError(
+          428,
+          'PUNCH_PHOTO_REQUIRED',
+          'Check-in needs the photo taken during the scan, and it did not reach us. ' +
+            'Check your connection and check in again.',
         );
       }
 
@@ -281,22 +416,38 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
           'checked against, and it takes a few seconds on your profile.',
       );
     } else if (!templateReadable && body.face) {
-      // Accepted on trust during an outage, and marked as such.
+      /*
+       * Accepted on trust during an outage, and marked as such.
+       *
+       * `faceDescriptorHash` is already set — it is computed from the request body
+       * before any database work, precisely so an outage cannot cost us it. The check
+       * that could not run now is exactly the one an owner will want to run over these
+       * punches once the database is back, and it needs the hash to have been stored.
+       */
       faceVerified = false;
       faceSimilarity = body.face.similarity;
     }
 
     /**
-     * The punch photo is kept for TODAY ONLY.
+     * The punch photo is kept for PHOTO_RETENTION_DAYS — 90 by default.
      *
-     * It exists so an owner can look at a disputed punch on the day it happens, and
-     * that is a question answered within hours, not months. Expiring at the end of the
-     * company's local day means the nightly purge removes it, so the system holds the
-     * smallest amount of somebody's face it can while still being useful. The 90-day
-     * retention setting still governs anything else that stores a photo.
+     * It used to expire at the end of the company's local day, which held the smallest
+     * amount of somebody's face the system could. That was the right instinct and the
+     * wrong number: the attendance table an owner actually opens defaults to the last
+     * five days, so every photo it could have shown had already been purged. A record
+     * whose evidence is always missing is not a privacy win, it is a broken feature
+     * that also happens to store nothing.
+     *
+     * 90 days is not a new promise. /privacy has always told employees "Punch
+     * photographs are deleted after 90 days by an automatic job" — the code was quietly
+     * stricter than the published policy, and the two now agree. The nightly purge is
+     * unchanged; it deletes on whatever expiry the row carries.
      */
-    const endOfLocalDay = new Date(`${workDate}T23:59:59Z`);
-    const photoExpiresAt = body.photoKey ? endOfLocalDay.toISOString() : null;
+    const photoExpiresAt = body.photoKey
+      ? new Date(
+          punchedAt.getTime() + env.PHOTO_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+        ).toISOString()
+      : null;
 
     const payload: PunchRecordPayload = {
       // ALWAYS the authenticated user. The face decides whether this punch happens at
@@ -317,6 +468,9 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
       // only stored when the template could not be read.
       faceSimilarity,
       faceVerified,
+      // Stored whether or not the replay lookup could run — an outage must not also
+      // lose the record that would make a later replay detectable.
+      faceDescriptorHash,
       // Still the device's own scores: liveness and anti-spoof run in the browser
       // because they need the video, and the server has no way to recompute them.
       faceLiveness: body.face?.liveness ?? null,

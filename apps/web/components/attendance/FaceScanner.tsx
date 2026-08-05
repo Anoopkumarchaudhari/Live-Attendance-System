@@ -84,8 +84,31 @@ export interface FaceScannerProps {
   onDone?: () => void;
 }
 
-/** Consecutive good frames before accepting. One lucky frame is not a person. */
-const REQUIRED_STREAK = 5;
+/**
+ * Consecutive good frames before accepting. One lucky frame is not a person.
+ *
+ * THREE, DOWN FROM FIVE. The streak defends against a single frame that happens to
+ * match — a blurred profile caught mid-turn, a reflection — and three consecutive
+ * frames rule that out just as well as five, because the failure it guards against is
+ * uncorrelated between frames. What five bought instead was roughly a third of a second
+ * of standing still after the app already knew the answer, at the front of a queue of
+ * people all waiting to do the same thing at 09:00.
+ *
+ * The check that decides whether attendance is recorded is on the SERVER and is
+ * untouched by this. The streak only governs which frame gets submitted to it.
+ */
+const REQUIRED_STREAK = 3;
+
+/**
+ * A match this far above the threshold commits on the second frame instead of the third.
+ *
+ * The streak exists to rule out a coincidental match, and a coincidence does not score
+ * 0.85 against a stored template twice running — at that distance from FACE_MATCH_THRESHOLD
+ * the second frame is already confirmation. Borderline scores, which are the ones a
+ * near-miss actually produces, still serve the full streak.
+ */
+const CONFIDENT_MATCH = 0.85;
+const CONFIDENT_STREAK = 2;
 
 /**
  * How long the outcome stays on screen after attendance is marked.
@@ -122,6 +145,17 @@ export function FaceScanner(props: FaceScannerProps) {
   const blinked = useRef(false);
   const finished = useRef(false);
 
+  /**
+   * Whether the next frame should pay for an embedding.
+   *
+   * False until a frame has cleared the anti-spoof gate, because nothing is compared
+   * before then — the descriptor computed while somebody is still turning towards the
+   * camera is read by nobody. Latched on rather than tracking the live state: once this
+   * is a real face, every subsequent frame is a candidate to commit, and flapping the
+   * model on and off between frames would cost more than it saved.
+   */
+  const wantDescriptor = useRef(false);
+
   const [stage, setStage] = useState<ScanStage>("STANDBY");
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState("Loading the face models…");
@@ -148,6 +182,14 @@ export function FaceScanner(props: FaceScannerProps) {
         setMessage("No face in view — centre yourself in the frame.");
         return "continue";
       }
+
+      /*
+       * A face is present, so from here on the embedding is worth computing. Set before
+       * the liveness gate rather than after it: a frame that passes liveness and has no
+       * descriptor cannot commit, so waiting for the gate would spend a frame arriving
+       * at "matched" with nothing to match.
+       */
+      wantDescriptor.current = true;
 
       setLiveScore(Math.min(reading.liveness, reading.antispoof));
 
@@ -187,6 +229,18 @@ export function FaceScanner(props: FaceScannerProps) {
       }
 
       setIsLive(true);
+
+      /*
+       * A live face, but this frame was read without an embedding — the first one after
+       * the descriptor was switched on. There is nothing to compare or store yet, so it
+       * advances no streak; the next frame carries one.
+       */
+      if (reading.descriptor.length === 0) {
+        setStage(mode === "enrol" ? "SCANNING" : "MATCHING");
+        setGreeting(name ? `Hi ${name} — hold still` : "Hold still");
+        setMessage("Hold still.");
+        return "continue";
+      }
 
       // ---- enrol -------------------------------------------------------------
       if (mode === "enrol") {
@@ -232,17 +286,30 @@ export function FaceScanner(props: FaceScannerProps) {
         return "continue";
       }
 
+      /*
+       * A clear match commits a frame sooner — see CONFIDENT_MATCH. The streak is there
+       * to rule out one coincidental frame, and a coincidence does not score 0.85 twice
+       * running; a borderline score, which is what a near-miss actually produces, still
+       * serves the full three.
+       */
+      const needed =
+        matched.similarity >= CONFIDENT_MATCH ? CONFIDENT_STREAK : REQUIRED_STREAK;
+
       streak.current += 1;
-      setProgress(streak.current / REQUIRED_STREAK);
+      setProgress(Math.min(1, streak.current / needed));
       setStage("VERIFYING");
       setGreeting(name ? `Hi ${name} — hold still` : "Hold still");
       setMessage("Matched — hold still.");
 
-      if (streak.current >= REQUIRED_STREAK) {
+      if (streak.current >= needed) {
         finished.current = true;
         setStage("VERIFIED");
         setProgress(1);
-        const shot = await camera.snapshot();
+        // The snapshot handed to THIS frame, not one read back off the hook. Same
+        // reason the enrol branch above uses it: `camera` is declared after this
+        // callback, so closing over it reads a variable that does not exist yet on the
+        // first render — and the frame being committed is the one to photograph.
+        const shot = await snapshot();
         onVerified?.(matched, shot);
         return "stop";
       }
@@ -251,7 +318,10 @@ export function FaceScanner(props: FaceScannerProps) {
     [enrolled, mode, name, onEnrolled, onVerified],
   );
 
-  const camera = useFaceCamera({ onFrame });
+  const camera = useFaceCamera({
+    onFrame,
+    needsDescriptor: () => wantDescriptor.current,
+  });
 
   useEffect(() => {
     if (camera.phase === "permission") setMessage("Allow camera access to continue.");
@@ -284,12 +354,12 @@ export function FaceScanner(props: FaceScannerProps) {
   const busy = camera.phase === "loading" || camera.phase === "permission";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/70 p-4">
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink/70 p-4 sm:items-center">
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="w-full max-w-md overflow-hidden rounded-card border border-line bg-surface shadow-xl"
+        className="my-auto w-full max-w-md overflow-hidden rounded-card border border-line bg-surface shadow-xl"
       >
         {/* ---- header ------------------------------------------------------ */}
         <div

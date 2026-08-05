@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
+import { formatDate } from '../../../lib/dates';
 import { ProfilePhoto } from '../../../components/console/ProfilePhoto';
 
 /**
@@ -115,7 +116,7 @@ export default function EmployeeProfilePage() {
             <Row label="Monthly salary" value={formatMoney(data.compensation.monthlySalary)} />
             <Row label="PF" value={`${data.compensation.pfPercent}%`} />
             <Row label="Allowance" value={formatMoney(data.compensation.allowance)} />
-            <Row label="In effect since" value={data.compensation.effectiveFrom} />
+            <Row label="In effect since" value={formatDate(data.compensation.effectiveFrom)} />
           </dl>
         ) : (
           <p className="mt-3 text-body text-ink3">No pay record yet.</p>

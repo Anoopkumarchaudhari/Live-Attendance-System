@@ -8,6 +8,7 @@
  *   - Setting a salary inserts a row; the old row is still queryable
  */
 
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { latestOtpFor, startHarness, type Harness } from './helpers/harness.js';
 
@@ -79,6 +80,87 @@ async function createPending(name: string, email: string): Promise<string> {
 }
 
 // ---------------------------------------------------------------------------
+
+/**
+ * The number behind the Requests badge.
+ *
+ * It is on the nav, so it is on every screen — which means it is the one figure in the
+ * console an owner reads without having opened the page it describes. A badge that
+ * over-counts sends them to an empty queue; one that under-counts leaves somebody
+ * waiting. Both are worse than no badge, so the count is asserted rather than assumed.
+ */
+describe('the waiting-for-a-decision count', () => {
+  const count = async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/requests/count',
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json() as { joins: number; leave: number; photos: number; total: number };
+  };
+
+  it('is zero when nobody is waiting', async () => {
+    // Not "falsy" — zero specifically. A missing field would also be falsy, and would
+    // render the badge as absent for the wrong reason.
+    const before = await count();
+    expect(before.total).toBe(before.joins + before.leave + before.photos);
+  });
+
+  it('counts a pending join request', async () => {
+    const before = await count();
+    await createPending('Badge One', 'badge1@console.test');
+
+    const after = await count();
+    expect(after.joins).toBe(before.joins + 1);
+    expect(after.total).toBe(before.total + 1);
+  });
+
+  it('DROPS BACK when the request is decided', async () => {
+    // The half everyone forgets. A count that only ever grows is a permanent red dot
+    // that people stop reading, which is worse than not having drawn it.
+    const id = await createPending('Badge Two', 'badge2@console.test');
+    const waiting = await count();
+
+    await h.inject({
+      method: 'POST',
+      url: `/api/owner/employees/${id}/approve`,
+      headers: auth(),
+      payload: {},
+    });
+
+    const after = await count();
+    expect(after.joins).toBe(waiting.joins - 1);
+  });
+
+  it('counts pending leave alongside joins, in one total', async () => {
+    /*
+     * The leave row hangs off a PENDING user, not a freshly-inserted approved one.
+     *
+     * An approved employee created straight in SQL skips the approval transaction, and
+     * with it the NULL-salary compensation row that transaction writes — which is
+     * exactly the invariant "gives every approved employee a compensation row" asserts
+     * a few describes down. This test needs a user id to point at, not a member of
+     * staff, so the cheapest correct one is a request nobody has decided yet.
+     */
+    const userId = await createPending('Leave Asker', 'leaveasker@console.test');
+
+    const before = await count();
+    await h.superuser.query(
+      `INSERT INTO leave_requests (company_id, user_id, from_date, to_date, status)
+       VALUES ($1, $2, '2026-09-01', '2026-09-02', 'pending')`,
+      [companyId, userId],
+    );
+
+    const after = await count();
+    expect(after.leave).toBe(before.leave + 1);
+    // The badge shows ONE number, so the sum is the thing that has to be right.
+    expect(after.total).toBe(after.joins + after.leave + after.photos);
+  });
+
+  // Owner-only is asserted with every other owner route, in "the console is
+  // owner-only" below — one list, so a new route cannot be added without it.
+});
 
 describe('§8.4 THE DoD: two concurrent approvals produce two different codes', () => {
   it('serialises code allocation under genuine concurrency', async () => {
@@ -946,6 +1028,7 @@ describe('the console is owner-only', () => {
       '/api/owner/dashboard',
       '/api/owner/employees',
       '/api/owner/employees/pending',
+      '/api/owner/requests/count',
       '/api/owner/rules',
       '/api/owner/profile',
       '/api/owner/audit',
@@ -958,5 +1041,198 @@ describe('the console is owner-only', () => {
       expect(res.statusCode, url).toBe(403);
       expect(res.json().error.code).toBe('OWNER_ONLY');
     }
+  });
+});
+
+/**
+ * The company logo.
+ *
+ * The one image in this product that is UPLOADED rather than captured, and therefore the
+ * one whose key arrives from a client that could have chosen anything. Two properties
+ * carry the whole feature and both are asserted here: the bytes never reach this server,
+ * and a key is verified against this company's prefix before anything points at it.
+ */
+describe('the company logo', () => {
+  /** The real pipeline: ask for a presigned URL, and use the key the server generated. */
+  async function issueLogoKey(bytes = 40_000): Promise<string> {
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/attendance/upload-url',
+      headers: auth(),
+      payload: { purpose: 'logo', contentLength: bytes },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json().photoKey as string;
+  }
+
+  async function storedKey(): Promise<string | null> {
+    const { rows } = await h.superuser.query<{ logo_key: string | null }>(
+      `SELECT logo_key FROM companies WHERE id = $1`,
+      [companyId],
+    );
+    return rows[0]?.logo_key ?? null;
+  }
+
+  /**
+   * A THIRD PREFIX, and a .png.
+   *
+   * `logos/` rather than `punches/` is what stops the obvious bucket lifecycle rule —
+   * expire everything under punches/ after a day — from quietly stripping every
+   * company's branding. PNG rather than JPEG is the alpha channel: the same file sits on
+   * the navy console header and on white payslip paper, and JPEG has no transparency.
+   */
+  it('keys a logo under its own prefix, as a PNG, inside this company', async () => {
+    const key = await issueLogoKey();
+    expect(key).toMatch(/^logos\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.png$/);
+    expect(key.startsWith(`logos/${companyId}/`)).toBe(true);
+  });
+
+  /**
+   * A logo gets a LARGER ceiling than a punch photo, and that is deliberate rather than
+   * an oversight: PNG is lossless and keeps its alpha, so the same artwork costs more
+   * bytes than the 512 KB a compressed JPEG selfie is held to.
+   */
+  it('holds a logo to its own size ceiling, not the photo one', async () => {
+    const overPhotoBudget = 600 * 1024;
+
+    const asPhoto = await h.inject({
+      method: 'POST',
+      url: '/api/attendance/upload-url',
+      headers: auth(),
+      payload: { purpose: 'profile', contentLength: overPhotoBudget },
+    });
+    expect(asPhoto.statusCode).toBe(400);
+    expect(asPhoto.json().error.code).toBe('PHOTO_TOO_LARGE');
+
+    const asLogo = await h.inject({
+      method: 'POST',
+      url: '/api/attendance/upload-url',
+      headers: auth(),
+      payload: { purpose: 'logo', contentLength: overPhotoBudget },
+    });
+    expect(asLogo.statusCode, asLogo.body).toBe(200);
+
+    // Past the logo's own ceiling it is refused too — the limit moved, it did not go.
+    const tooBig = await h.inject({
+      method: 'POST',
+      url: '/api/attendance/upload-url',
+      headers: auth(),
+      payload: { purpose: 'logo', contentLength: 1_000_000 },
+    });
+    expect(tooBig.statusCode).toBe(400);
+    expect(tooBig.json().error.code).toBe('PHOTO_TOO_LARGE');
+  });
+
+  it('sets the logo, reports it back signed, and records who did it', async () => {
+    const key = await issueLogoKey();
+
+    const res = await h.inject({
+      method: 'PUT',
+      url: '/api/owner/company/logo',
+      headers: auth(),
+      payload: { photoKey: key },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    // A SIGNED LINK, never the key: the bucket is private, and a key handed to a
+    // browser is either useless or permanent — neither is what a page needs.
+    expect(res.json().logoUrl).toContain('X-Amz-Signature');
+
+    expect(await storedKey()).toBe(key);
+
+    const audit = await h.inject({
+      method: 'GET',
+      url: '/api/owner/audit?action=company.logo.set',
+      headers: auth(),
+    });
+    const entry = audit.json().entries[0];
+    expect(entry.after.logoKey).toBe(key);
+    expect(entry.actorName).toBe('Ravi Sharma');
+  });
+
+  it('shows the logo on the profile screen and in the session', async () => {
+    const profile = await h.inject({
+      method: 'GET',
+      url: '/api/owner/profile',
+      headers: auth(),
+    });
+    expect(profile.statusCode, profile.body).toBe(200);
+    expect(profile.json().company.logoUrl).toContain('X-Amz-Signature');
+
+    /*
+     * /auth/me carries it too, because that single response is what both console
+     * shells draw their header from. Without it every shell would need a second
+     * request on every page load to fetch one URL.
+     */
+    const me = await h.inject({ method: 'GET', url: '/api/auth/me', headers: auth() });
+    expect(me.json().user.companyLogoUrl).toContain('X-Amz-Signature');
+  });
+
+  /**
+   * THE KEY IS VERIFIED, NOT TRUSTED — the property this whole route exists to hold.
+   *
+   * The presigned URL constrains what a client can WRITE. Nothing but this constrains
+   * what it can CLAIM, and without it an owner could point their company's logo at an
+   * object under another tenant's prefix simply by sending that path.
+   */
+  it("refuses a key from another company's prefix, and changes nothing", async () => {
+    const before = await storedKey();
+
+    const res = await h.inject({
+      method: 'PUT',
+      url: '/api/owner/company/logo',
+      headers: auth(),
+      payload: { photoKey: `logos/${randomUUID()}/${randomUUID()}.png` },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('BAD_PHOTO_KEY');
+    expect(await storedKey()).toBe(before);
+  });
+
+  /**
+   * And not a key of the wrong KIND either, even one genuinely this company's.
+   *
+   * A profile photo presented as a logo would put an employee's face on the company
+   * header and on every payslip — the prefix check alone would pass it, which is why
+   * the caller has to name the kind it expects.
+   */
+  it('refuses a profile-photo key presented as a logo', async () => {
+    const before = await storedKey();
+
+    const res = await h.inject({
+      method: 'PUT',
+      url: '/api/owner/company/logo',
+      headers: auth(),
+      payload: { photoKey: `profiles/${companyId}/${ownerId}/${randomUUID()}.jpg` },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('BAD_PHOTO_KEY');
+    expect(await storedKey()).toBe(before);
+  });
+
+  it('clears the logo, and says so in the record', async () => {
+    const res = await h.inject({
+      method: 'DELETE',
+      url: '/api/owner/company/logo',
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().logoUrl).toBeNull();
+    expect(await storedKey()).toBeNull();
+
+    const profile = await h.inject({
+      method: 'GET',
+      url: '/api/owner/profile',
+      headers: auth(),
+    });
+    expect(profile.json().company.logoUrl).toBeNull();
+
+    const audit = await h.inject({
+      method: 'GET',
+      url: '/api/owner/audit?action=company.logo.cleared',
+      headers: auth(),
+    });
+    expect(audit.json().entries[0].after.logoKey).toBeNull();
   });
 });

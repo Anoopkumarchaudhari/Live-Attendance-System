@@ -9,11 +9,14 @@ import {
 } from '@liveattendance/shared';
 
 import { AppError } from '../plugins/errorHandler.plugin.js';
+import type { Env } from '../env.js';
 import {
   assertKeyBelongsToCompany,
   PhotoKeyError,
   type Storage,
 } from '../services/storage.service.js';
+import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
+import { localDayOfWeek } from '../services/attendance.service.js';
 import { localDateFor } from '../services/company.service.js';
 import { loadRules, type RulesCache } from '../services/rules.service.js';
 import { daysInMonth } from '../services/payroll.service.js';
@@ -31,6 +34,8 @@ interface Options {
   rulesCache: RulesCache;
   /** Needed to sign a short-lived URL for the profile photo. */
   storage: Storage;
+  /** For PHOTO_RETENTION_DAYS — what "the photo was deleted on schedule" means. */
+  env: Env;
 }
 
 /**
@@ -50,7 +55,7 @@ interface Options {
  * — enforced on the SERVER, not by hiding links.
  */
 export async function employeeRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { rulesCache, storage } = opts;
+  const { rulesCache, storage, env } = opts;
   const approved = { preHandler: fastify.requireApproved };
 
   function context(req: FastifyRequest) {
@@ -58,6 +63,27 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
     const company = req.company;
     if (!tenant || !company) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
     return { tenant, company };
+  }
+
+  /**
+   * A short-lived link to the company's logo, or null.
+   *
+   * NEVER THROWS. The logo is chrome — it belongs on the payslip and in the header — and
+   * a storage hiccup must cost the mark, not the salary figures underneath it. Every
+   * screen already renders the platform logo when this is null, which is also what a
+   * company that has not set one gets.
+   */
+  async function signCompanyLogo(
+    req: FastifyRequest,
+    logoKey: string | null,
+  ): Promise<string | null> {
+    if (!logoKey) return null;
+    try {
+      return await storage.createDownloadUrl(logoKey);
+    } catch (err) {
+      req.log.warn({ err }, 'could not sign the company logo URL');
+      return null;
+    }
   }
 
   /** Who is doing this, for the audit row. The name is read, never taken from a token. */
@@ -181,6 +207,7 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           name: company.name,
           companyCode: company.companyCode,
           timezone: company.timezone,
+          logoUrl: await signCompanyLogo(req, company.logoKey),
         },
         /**
          * READ-ONLY, and not merely in the UI: the update route below accepts no
@@ -226,6 +253,60 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
     });
 
     return { ok: true };
+  });
+
+  /**
+   * The eye, on the employee's own record.
+   *
+   * The same query the owner's console uses, scoped to this user by an explicit
+   * `userId` — `self_or_owner` stops narrowing for an owner, and an owner is an
+   * employee of their own company, so relying on the policy alone would let them open
+   * anybody's day through the self-service route.
+   *
+   * Offered at all because the photograph is of THEM. A record kept about somebody that
+   * they cannot see is the thing the privacy policy promises this is not, and an
+   * employee disputing a punch needs the same evidence their employer is looking at.
+   */
+  fastify.get('/me/attendance/:id/evidence', approved, async (req) => {
+    const { tenant, company } = context(req);
+    const { id } = req.params as { id: string };
+
+    const evidence = await fastify.withTenant(tenant, (client) =>
+      fetchAttendanceEvidence(client, {
+        attendanceId: id,
+        retentionDays: env.PHOTO_RETENTION_DAYS,
+        userId: tenant.userId,
+      }),
+    );
+    if (!evidence) throw new AppError(404, 'NOT_FOUND', 'No such attendance record.');
+
+    const punches = [];
+    for (const { photoKey, ...rest } of evidence.punches) {
+      let photoUrl: string | null = null;
+      if (photoKey) {
+        try {
+          photoUrl = await storage.createDownloadUrl(photoKey);
+        } catch (err) {
+          // A photo that will not sign costs that punch its picture, not the whole
+          // day its times, distances and verification state.
+          req.log.warn({ err }, 'could not sign a punch photo');
+        }
+      }
+      punches.push({ ...rest, photoUrl });
+    }
+
+    return {
+      attendanceId: evidence.attendanceId,
+      employeeName: evidence.employeeName,
+      employeeCode: evidence.employeeCode,
+      workDate: evidence.workDate,
+      dayStatus: evidence.dayStatus,
+      timezone: company.timezone,
+      // Not signed here. On your own record the enrolled photo is already on your
+      // profile page, and the question this screen answers is what was recorded today.
+      profilePhotoUrl: null,
+      punches,
+    };
   });
 
   // -------------------------------------------------------------------------
@@ -563,13 +644,40 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       });
       const totals = salary.totals;
 
+      /**
+       * EVERY DAY OF THE MONTH, driven by generate_series rather than by whichever
+       * attendance rows happen to exist.
+       *
+       * Grouped off the attendance table, this left holes: the markAbsent job skips
+       * week-offs instead of writing rows for them, so an employee's Sundays were simply
+       * missing from their own calendar — and so was every day still to come in the
+       * month. The grid could not be laid out as a month at all, because the cells it
+       * had were 01, 03, 04, 05 with nothing to say where 02 belonged. A festival on a
+       * day nobody worked disappeared for the same reason, which is precisely the case a
+       * holiday describes.
+       *
+       * This is the per-employee twin of fetchCalendar in dashboard.queries.ts. The
+       * shape differs — one person's status per day, not counts across a roster — so it
+       * is a second query rather than a shared one, but the three sources are the same
+       * and deliberately so: attendance for what happened, `holidays` for the festival,
+       * and the owner's weekOffDays RULE for the week-off. RLS scopes both joins to the
+       * company; the user_id predicate is inside the join so a day with no row of this
+       * employee's still produces a cell.
+       */
       const { rows: calendar } = await client.query(
-        `SELECT work_date, day_status, first_in, last_out
-           FROM attendance
-          WHERE user_id = $3 AND work_date BETWEEN $1 AND $2
-          ORDER BY work_date`,
+        `SELECT d.day::text AS work_date,
+                a.day_status, a.first_in, a.last_out,
+                h.name AS holiday_name
+           FROM (
+             SELECT generate_series($1::date, $2::date, interval '1 day')::date AS day
+           ) d
+           LEFT JOIN attendance a ON a.work_date = d.day AND a.user_id = $3
+           LEFT JOIN holidays   h ON h.holiday_date = d.day
+          ORDER BY d.day`,
         [from, to, tenant.userId],
       );
+
+      const weekOffDays = new Set(rules?.weekOffDays ?? []);
 
       const leave = await fetchLeaveRequests(client, tenant.userId);
 
@@ -601,12 +709,28 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           pfAmount: totals.pfAmount,
           allowance: totals.allowance,
         },
-        calendar: calendar.map((row) => ({
-          date: row.work_date as string,
-          dayStatus: row.day_status as string,
-          firstIn: row.first_in ? new Date(row.first_in).toISOString() : null,
-          lastOut: row.last_out ? new Date(row.last_out).toISOString() : null,
-        })),
+        calendar: calendar.map((row) => {
+          const date = row.work_date as string;
+          return {
+            date,
+            /*
+             * NULL where nothing was recorded — a day still to come, or one the job has
+             * not classified yet. Distinct from 'absent', and the screen renders it as a
+             * blank cell rather than inventing a status for it.
+             */
+            dayStatus: (row.day_status as string | null) ?? null,
+            /*
+             * Both carried alongside the status rather than folded into it, because a
+             * week-off and a festival are facts about the DAY that hold whether or not
+             * this person has a row on it — including for days in the future, which have
+             * no attendance at all.
+             */
+            isWeekOff: weekOffDays.has(localDayOfWeek(date)),
+            holidayName: (row.holiday_name as string | null) ?? null,
+            firstIn: row.first_in ? new Date(row.first_in).toISOString() : null,
+            lastOut: row.last_out ? new Date(row.last_out).toISOString() : null,
+          };
+        }),
       };
     });
   });
@@ -631,7 +755,12 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       const { rows } = await client.query(
         `SELECT a.id, a.work_date, a.first_in, a.last_out, a.worked_minutes,
                 a.day_status, a.live_status, a.is_late, a.late_by_minutes,
-                a.edited_at, a.edit_reason, e.name AS edited_by_name
+                a.edited_at, a.edit_reason, e.name AS edited_by_name,
+                -- Whether the eye has anything to show. Only a boolean here: signing
+                -- a URL per row would sign a month of photos to draw one icon.
+                EXISTS (SELECT 1 FROM punches p
+                         WHERE p.attendance_id = a.id AND p.photo_key IS NOT NULL)
+                  AS has_photo
            FROM attendance a
            LEFT JOIN users e ON e.id = a.edited_by
           WHERE a.user_id = $3 AND a.work_date BETWEEN $1 AND $2
@@ -653,6 +782,7 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           liveStatus: row.live_status,
           isLate: row.is_late,
           lateByMinutes: row.late_by_minutes,
+          hasPhoto: row.has_photo as boolean,
           // Corrections are visible to the affected employee, with the reason —
           // that is what makes owner edits accountable rather than silent.
           edited: row.edited_at
@@ -790,6 +920,7 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           name: company.name,
           companyCode: company.companyCode,
           timezone: company.timezone,
+          logoUrl: await signCompanyLogo(req, company.logoKey),
         },
         ...salary,
       };

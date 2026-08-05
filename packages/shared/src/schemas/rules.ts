@@ -121,7 +121,20 @@ export const RulesSnapshot = z.object({
   timezone: z.string(),
 });
 
+/**
+ * Setting the company logo: the storage key, and nothing else.
+ *
+ * NOT A URL, and not the image. The bytes went straight to storage under a presigned
+ * URL the server issued (invariant 9), so all that comes back here is the key it
+ * generated — which the route then checks against this company's prefix before it will
+ * point the company at it.
+ */
+export const CompanyLogoRequest = z.object({
+  photoKey: z.string().min(1).max(300),
+});
+
 export type AttendanceRules = z.infer<typeof AttendanceRules>;
+export type CompanyLogoRequest = z.infer<typeof CompanyLogoRequest>;
 export type RulesUpdateRequest = z.infer<typeof RulesUpdateRequest>;
 export type RulesSnapshot = z.infer<typeof RulesSnapshot>;
 export type GeofenceSchema = z.infer<typeof GeofenceSchema>;

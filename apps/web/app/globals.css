@@ -22,6 +22,18 @@
 
   /* Brand */
   --brand: 61 111 165; /* #3D6FA5  fills, active nav, primary button */
+  /**
+   * #042D45 — the band behind the phone header, and the ONE value for both themes.
+   *
+   * It does not follow --brand, and it is not lightened for the light theme. A brand
+   * band is an identity surface: having it be navy on one theme and mid-blue on the
+   * other would mean the product looked like two different products depending on a
+   * system setting nobody set deliberately.
+   *
+   * Dark enough to carry white at 14.3:1, and it reads as a deliberate dark app bar on
+   * the light canvas (#C9CFD4) at 9.1:1.
+   */
+  --brand-band: 4 45 69;
   --brand-ink: 47 92 138; /* #2F5C8A  brand-coloured TEXT and links */
   --brand-sub: 91 135 184; /* #5B87B8  hover / focus ring */
   --brand-wash: 221 229 238; /* #DDE5EE  selected row, chip background */
@@ -88,6 +100,17 @@
 
     --brand-wash: 30 44 60;
     --brand-ink: 123 165 210; /* the link colour has to lighten, not darken */
+
+    /*
+     * --brand-band is NOT overridden here. It is one value across both themes, declared
+     * once in :root — see the note there.
+     *
+     * What the dark theme did forget is --brand itself: --brand-ink and --brand-wash
+     * both get dark values and the brand FILL does not, so anything painting `bg-brand`
+     * across a large area on this canvas is still using a colour chosen against a white
+     * page. The phone header no longer does. Anything full-bleed added later should
+     * reach for `bg-brand-band` rather than `bg-brand` for exactly that reason.
+     */
 
     /* The pair swap. Same hues, opposite roles. */
     --present: 105 190 152;

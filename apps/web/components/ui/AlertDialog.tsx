@@ -272,7 +272,9 @@ export function AlertProvider({ children }: { children: React.ReactNode }) {
             aria-labelledby={`alert-title-${entry.id}`}
             aria-describedby={`alert-message-${entry.id}`}
             tabIndex={-1}
-            className="relative w-full max-w-md overflow-hidden rounded-t-card border border-line bg-surface shadow-lift outline-none animate-[enter-card_200ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none sm:rounded-card"
+            // max-h + scroll: a VALIDATION_FAILED carries one line per bad field, so
+            // this panel is not always short, and its buttons must stay reachable.
+            className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-card border border-line bg-surface shadow-lift outline-none animate-[enter-card_200ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none sm:rounded-card"
             style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
           >
             {/* A colour bar AND a glyph AND a word — colour is never the only channel. */}

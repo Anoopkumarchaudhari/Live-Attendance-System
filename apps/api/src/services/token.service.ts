@@ -133,3 +133,39 @@ export function refreshCookieOptions(isProduction: boolean) {
     maxAge: REFRESH_TOKEN_TTL_SECONDS,
   };
 }
+
+/**
+ * The SESSION HINT. Not a credential — it holds one word, the role.
+ *
+ * It exists because the refresh cookie above is deliberately unreadable: httpOnly, and
+ * scoped to /api/auth so the browser does not even send it on a page navigation. That is
+ * right for a token, but it leaves the web app unable to answer "is this browser signed
+ * in?" while rendering a page — so a returning owner was shown the marketing landing page
+ * and had to sign in again to find their console.
+ *
+ * This cookie answers exactly that one question, and nothing else. Possessing it grants
+ * nothing: every API route still demands the access token, and every session restore
+ * still goes through the refresh token. The worst a forged one can do is send its own
+ * browser to a console that will tell it to sign in.
+ *
+ * The three options that differ from the refresh cookie are each load-bearing:
+ *
+ *   - path '/'      so it is sent on ordinary page navigations, which is the entire point.
+ *   - sameSite lax  so it survives arriving from somewhere else — a link in an email, a
+ *                   search result. Under 'strict' the first visit of every session would
+ *                   show the landing page anyway, which is the case being fixed.
+ *   - httpOnly off  so the web app can DELETE it the moment a session restore fails.
+ *                   Without that, a revoked-but-not-logged-out session bounces between
+ *                   the landing page and a console that refuses it, forever.
+ */
+export const SESSION_HINT_COOKIE_NAME = 'la_session';
+
+export function sessionHintCookieOptions(isProduction: boolean) {
+  return {
+    httpOnly: false,
+    secure: isProduction,
+    sameSite: 'lax' as const,
+    path: '/',
+    maxAge: REFRESH_TOKEN_TTL_SECONDS,
+  };
+}

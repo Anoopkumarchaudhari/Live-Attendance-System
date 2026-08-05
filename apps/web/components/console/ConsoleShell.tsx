@@ -38,8 +38,17 @@ const PRIMARY = NAV.find((item) => item.href === "/owner/live");
 
 interface Session {
   user: { name: string; role: string; employeeCode: string | null };
-  company: { name: string; companyCode: string; timezone: string };
+  company: {
+    name: string;
+    companyCode: string;
+    timezone: string;
+    /** Signed by /auth/me, so the header needs no request of its own. */
+    logoUrl: string | null;
+  };
 }
+
+/** How often the waiting-decisions count is re-read while the console is open. */
+const REQUESTS_POLL_MS = 60_000;
 
 export function ConsoleShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -47,6 +56,7 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<"loading" | "ready" | "signed-out">(
     "loading",
   );
+  const [waiting, setWaiting] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -67,6 +77,7 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
             employeeCode: string | null;
             companyName: string;
             companyCode: string;
+            companyLogoUrl: string | null;
             timezone: string;
           };
         }>("/auth/me");
@@ -77,6 +88,7 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
             name: me.user.companyName,
             companyCode: me.user.companyCode,
             timezone: me.user.timezone,
+            logoUrl: me.user.companyLogoUrl,
           },
         });
         setState("ready");
@@ -89,16 +101,59 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  /**
+   * The count behind the Requests badge.
+   *
+   * POLLED, AND RE-READ ON EVERY NAVIGATION. The interval is what makes a request that
+   * arrives while the owner is reading another screen show up at all; the pathname
+   * dependency is what makes the badge disappear the moment they approve something and
+   * leave the Requests page, rather than a minute later.
+   *
+   * Failures are swallowed on purpose. This is decoration on the chrome: an owner whose
+   * network blipped should see the previous count, not an error dialog thrown over the
+   * page they are working on. Everything it points at reports its own errors.
+   */
+  useEffect(() => {
+    if (state !== "ready") return;
+    let cancelled = false;
+
+    const read = () =>
+      void authedFetch<{ total: number }>("/owner/requests/count")
+        .then((result) => {
+          if (!cancelled) setWaiting(result.total);
+        })
+        .catch(() => {});
+
+    read();
+    const timer = setInterval(read, REQUESTS_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [state, pathname]);
+
   if (state === "loading") return <ShellLoading />;
   if (state === "signed-out")
     return <ShellSignedOut loginHref="/owner/login" />;
 
+  /*
+   * The badge is attached HERE rather than stored in NAV, because NAV is a module
+   * constant shared by every mount — writing a count into it would leak one session's
+   * backlog into the next one rendered in the same tab.
+   */
+  const navWithBadge = NAV.map((item) =>
+    item.href === "/owner/requests" && waiting > 0
+      ? { ...item, badge: waiting }
+      : item,
+  );
+
   return (
     <AppShell
-      nav={NAV}
+      nav={navWithBadge}
       pathname={pathname}
       tenantName={session?.company.name ?? ""}
       tenantSub={`${session?.user.role === "owner" ? "Owner" : "Employee"} · ${session?.user.name ?? ""}`}
+      tenantLogoUrl={session?.company.logoUrl ?? null}
       {...(PRIMARY ? { primary: PRIMARY } : {})}
     >
       {children}

@@ -183,7 +183,7 @@ export async function rejectEmployee(
 export async function fetchRoster(client: PoolClient, asOf: string) {
   const { rows } = await client.query(
     `SELECT u.id, u.employee_code, u.name, u.email, u.department, u.photo_key,
-            u.status, u.joining_date,
+            u.face_enrolled_at, u.status, u.joining_date, u.phone,
             (SELECT c.monthly_salary FROM compensation c
               WHERE c.user_id = u.id AND c.effective_from <= $1
               ORDER BY c.effective_from DESC LIMIT 1) AS monthly_salary
@@ -198,8 +198,18 @@ export async function fetchRoster(client: PoolClient, asOf: string) {
     employeeCode: row.employee_code as string | null,
     name: row.name as string,
     email: String(row.email),
+    phone: row.phone as string | null,
     department: row.department as string | null,
-    photoUrl: null,
+    /**
+     * The KEY, not a URL.
+     *
+     * Signing belongs to the route, which is where the storage client lives — this
+     * module deliberately holds nothing but SQL. It used to return a hard-coded null
+     * here, so every roster row showed a placeholder no matter what was on file.
+     */
+    photoKey: row.photo_key as string | null,
+    /** Whether a punch can be matched against this person at all. */
+    faceEnrolled: Boolean(row.face_enrolled_at),
     status: row.status as string,
     joiningDate: row.joining_date as string | null,
     monthlySalary: row.monthly_salary as string | null,

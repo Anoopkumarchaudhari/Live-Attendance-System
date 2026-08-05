@@ -5,7 +5,7 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import type { Route } from "next";
 import { authedFetch } from "../../lib/useApi";
-import type { FaceVerdict } from "../../lib/face";
+import { prefetchFaceEngine, type FaceVerdict } from "../../lib/face";
 import type { ScanResult } from "./FaceScanner";
 
 /**
@@ -149,6 +149,20 @@ export function useFaceGate(options: {
             descriptor: response.descriptor,
             person: response.person,
           });
+
+          /*
+           * START DOWNLOADING THE MODELS NOW.
+           *
+           * Roughly ten megabytes of weights have to be fetched, decoded and warmed up
+           * before a scan can begin, and all of it used to happen after the punch
+           * button was pressed — the camera dialog sat on "Loading the face models…"
+           * for seconds, at the one moment somebody is in a hurry. Doing it here spends
+           * that time while they are still reading the page.
+           *
+           * Only for people who are enrolled: anyone else is sent to their profile to
+           * take a photo and would be downloading an engine this screen never opens.
+           */
+          if (response.enrolled) prefetchFaceEngine();
         }
       })
       .catch(() => {

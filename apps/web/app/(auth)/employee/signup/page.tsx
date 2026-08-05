@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { INDIAN_STATES, DISTRICTS_BY_STATE } from '@liveattendance/shared';
 import { apiFetch } from '../../../../lib/api';
+import { formatDate } from '../../../../lib/dates';
 import { BackButton } from '../../../../components/ui/BackButton';
 import { useAlert } from '../../../../components/ui/AlertDialog';
 import {
@@ -114,7 +115,7 @@ export default function EmployeeSignupPage() {
             <div className="flex justify-between gap-4">
               <dt className="text-ink3">Requested</dt>
               <dd className="font-medium text-ink">
-                {new Date(joined.requestedAt).toLocaleDateString()}
+                {formatDate(joined.requestedAt)}
               </dd>
             </div>
           </dl>

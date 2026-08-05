@@ -10,6 +10,7 @@ import {
 } from "../../components/attendance/AttendanceTable";
 import {
   EyeDialog,
+  type DayEvidence,
   type PunchEvidence,
 } from "../../components/attendance/EyeDialog";
 import { GeofenceCard } from "../../components/attendance/GeofenceCard";
@@ -158,45 +159,98 @@ const ROWS: AttendanceRow[] = [
   },
 ];
 
-const EVIDENCE: Record<"clean" | "expired" | "flagged", PunchEvidence> = {
-  clean: {
-    employeeName: "Anil Kumar",
-    workDate: "2026-03-17",
+/**
+ * A 1×1 transparent GIF.
+ *
+ * The CSP on a published preview blocks every external host, so a placeholder service
+ * would leave these panels permanently empty — which is the one thing a gallery of
+ * photo states must not do.
+ */
+const PIXEL =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+/**
+ * The zone these fixtures are rendered in.
+ *
+ * UTC, and not because anybody's office is there. A real payload carries the company's
+ * own zone from `companies.timezone`; the gallery has no company, so picking any real
+ * zone would be inventing one — and the lint rule that bans zone literals outside that
+ * column is right to say so. UTC keeps the printed clock equal to the fixture's own ISO
+ * text, which is what makes these panels readable as examples.
+ */
+const PREVIEW_ZONE = "UTC";
+
+/** Fills in the fields every fixture shares, so each one below states only its point. */
+function punch(over: Partial<PunchEvidence> & { id: string }): PunchEvidence {
+  return {
     direction: "in",
-    at: "09:14",
-    // A 1×1 transparent GIF: the CSP on a published page blocks every external
-    // host, and a placeholder service would leave this panel permanently empty.
-    photoUrl:
-      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+    at: "2026-03-17T09:14:00.000Z",
+    photoUrl: null,
     photoExpired: false,
     distanceMetres: 38,
     accuracyMetres: 12,
-    withinGeofence: true,
-    flags: [],
-  },
-  expired: {
-    employeeName: "Rahul Sethi",
-    workDate: "2025-11-02",
-    direction: "in",
-    at: "08:58",
-    photoUrl: null,
-    photoExpired: true,
-    distanceMetres: 21,
-    accuracyMetres: 9,
-    withinGeofence: true,
-    flags: [],
-  },
-  flagged: {
-    employeeName: "Meera Das",
+    flagged: false,
+    faceVerified: true,
+    faceSimilarity: 0.91,
+    source: "web",
+    ...over,
+  };
+}
+
+const EVIDENCE: Record<"clean" | "expired" | "flagged", DayEvidence> = {
+  // The ordinary day: both punches photographed, both checked, both inside the fence.
+  clean: {
+    attendanceId: "1",
+    employeeName: "Anil Kumar",
+    employeeCode: "GFD1001",
     workDate: "2026-03-17",
-    direction: "out",
-    at: "17:44",
-    photoUrl: null,
-    photoExpired: false,
-    distanceMetres: 412,
-    accuracyMetres: 30,
-    withinGeofence: false,
-    flags: ["Mock location", "Device clock skew"],
+    dayStatus: "present",
+    timezone: PREVIEW_ZONE,
+    profilePhotoUrl: PIXEL,
+    punches: [
+      punch({ id: "p1", photoUrl: PIXEL }),
+      punch({
+        id: "p2",
+        direction: "out",
+        at: "2026-03-17T17:44:00.000Z",
+        photoUrl: PIXEL,
+      }),
+    ],
+  },
+  // Past the retention window. The photo is gone BECAUSE THE SYSTEM WORKS, and this
+  // state exists in the gallery to check that it reads that way rather than as loss.
+  expired: {
+    attendanceId: "2",
+    employeeName: "Rahul Sethi",
+    employeeCode: "GFD1002",
+    workDate: "2025-11-02",
+    dayStatus: "present",
+    timezone: PREVIEW_ZONE,
+    profilePhotoUrl: PIXEL,
+    punches: [punch({ id: "p3", photoExpired: true, faceSimilarity: 0.88 })],
+  },
+  // Everything that can be wrong at once: outside the fence, a poor fix, and a punch
+  // taken while the database was unreachable so no comparison happened.
+  flagged: {
+    attendanceId: "3",
+    employeeName: "Meera Das",
+    employeeCode: null,
+    workDate: "2026-03-17",
+    dayStatus: "present",
+    timezone: PREVIEW_ZONE,
+    profilePhotoUrl: null,
+    punches: [
+      punch({
+        id: "p4",
+        direction: "out",
+        at: "2026-03-17T17:44:00.000Z",
+        distanceMetres: 412,
+        accuracyMetres: 30,
+        flagged: true,
+        faceVerified: false,
+        faceSimilarity: null,
+      }),
+    ],
   },
 };
 
@@ -248,7 +302,7 @@ export function PreviewClient() {
 function Gallery() {
   const [drawer, setDrawer] = useState(false);
   const [range, setRange] = useState<"today" | "week" | "month">("week");
-  const [evidence, setEvidence] = useState<PunchEvidence | null>(null);
+  const [evidence, setEvidence] = useState<DayEvidence | null>(null);
   const toast = useToast();
 
   return (

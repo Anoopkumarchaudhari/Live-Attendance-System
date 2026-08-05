@@ -48,6 +48,8 @@ interface Me {
     status: string;
     employeeCode: string | null;
     companyName: string;
+    /** Signed by /auth/me. Null for a company that has not uploaded one. */
+    companyLogoUrl: string | null;
   };
 }
 
@@ -114,6 +116,10 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
       pathname={pathname}
       tenantName={me?.name ?? ""}
       tenantSub={me?.companyName ?? ""}
+      // The employee console leads with the PERSON, so their employer's mark sits
+      // beside their name rather than the company name — same slot, same meaning:
+      // whose workplace this record belongs to.
+      tenantLogoUrl={me?.companyLogoUrl ?? null}
       showSync={!pending}
       // A pending employee has no nav, so no bar and nothing to raise into it.
       {...(PRIMARY && !pending ? { primary: PRIMARY } : {})}

@@ -173,12 +173,12 @@ export function FaceCaptureDialog({
   const loading = camera.phase === "loading" || camera.phase === "permission";
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/70 p-4">
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-ink/70 p-4 sm:items-center">
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="w-full max-w-md overflow-hidden rounded-card border border-line bg-surface shadow-xl"
+        className="my-auto w-full max-w-md overflow-hidden rounded-card border border-line bg-surface shadow-xl"
       >
         <div className="flex items-center gap-3 bg-gradient-to-r from-brand to-brand-ink px-4 py-3.5">
           <span aria-hidden="true" className="text-lg text-white/90">

@@ -1,6 +1,7 @@
 "use client";
 
 import { formatMoney } from "../../lib/useApi";
+import { formatDate } from "../../lib/dates";
 import type { SalaryPayload } from "./SalaryBreakdown";
 
 /**
@@ -20,15 +21,12 @@ import type { SalaryPayload } from "./SalaryBreakdown";
  */
 
 function today(): string {
-  return new Date().toLocaleDateString("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return formatDate(new Date().toISOString());
 }
 
+/** A MONTH, not a date, so it is named rather than written dd-mm-yyyy. */
 function monthName(period: string): string {
-  return new Date(`${period}-01T00:00:00Z`).toLocaleDateString("en-IN", {
+  return new Date(`${period}-01T00:00:00Z`).toLocaleDateString("en-GB", {
     month: "long",
     year: "numeric",
     timeZone: "UTC",
@@ -37,7 +35,10 @@ function monthName(period: string): string {
 
 export function PayslipDocument({ data }: { data: SalaryPayload }) {
   const single = data.months.length === 1;
-  const heading = single && data.months[0] ? monthName(data.months[0].period) : `${data.from} to ${data.to}`;
+  const heading =
+    single && data.months[0]
+      ? monthName(data.months[0].period)
+      : `${formatDate(data.from)} to ${formatDate(data.to)}`;
 
   return (
     <div id="payslip" className="payslip relative overflow-hidden bg-white p-10 text-[#101920]">
@@ -60,13 +61,31 @@ export function PayslipDocument({ data }: { data: SalaryPayload }) {
 
       <div className="relative">
         <header className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#101920] pb-4">
-          <div>
-            <h1 className="text-2xl font-bold uppercase tracking-wide">
-              {data.company.name}
-            </h1>
-            <p className="mt-1 text-sm text-[#4a5a66]">
-              Company code {data.company.companyCode}
-            </p>
+          <div className="flex items-start gap-3">
+            {/*
+             * The company's own logo on its own document, when it has one.
+             *
+             * `print-color-adjust: exact` is inherited from `.payslip` — without it a
+             * browser drops backgrounds on print, and a logo with light artwork would
+             * come out of the printer as a blank square. Fixed height, auto width and
+             * object-contain: a wordmark and a round badge both have to sit on this line
+             * without either being stretched.
+             */}
+            {data.company.logoUrl && (
+              <img
+                src={data.company.logoUrl}
+                alt=""
+                className="h-12 w-auto max-w-[140px] shrink-0 object-contain"
+              />
+            )}
+            <div>
+              <h1 className="text-2xl font-bold uppercase tracking-wide">
+                {data.company.name}
+              </h1>
+              <p className="mt-1 text-sm text-[#4a5a66]">
+                Company code {data.company.companyCode}
+              </p>
+            </div>
           </div>
           <div className="text-right">
             <p className="text-lg font-semibold uppercase tracking-wide">Salary slip</p>
@@ -166,7 +185,7 @@ export function PayslipDocument({ data }: { data: SalaryPayload }) {
         <footer className="mt-8 border-t border-[#c9d2d8] pt-3 text-xs text-[#4a5a66]">
           <p>
             Computer generated from recorded attendance — no signature is required.
-            Figures are derived from {data.from} to {data.to}.
+            Figures are derived from {formatDate(data.from)} to {formatDate(data.to)}.
           </p>
         </footer>
       </div>

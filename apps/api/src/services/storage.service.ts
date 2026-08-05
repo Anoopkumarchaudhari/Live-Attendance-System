@@ -28,6 +28,17 @@ export const SIGNED_DOWNLOAD_TTL_SECONDS = 300;
 /** A 400 px JPEG at quality 72 is ~40–80 KB. Anything past this is not that. */
 export const MAX_PHOTO_BYTES = 512 * 1024;
 
+/**
+ * A company logo is a PNG, so it gets its own ceiling.
+ *
+ * PNG is lossless and keeps its alpha channel, which a logo needs: the console header
+ * is a navy band and the payslip is white paper, and the same file has to sit on both
+ * without a white box around it. That costs bytes a JPEG would not — a 512 px logo with
+ * flat colour is 20–60 KB, a photographic one can reach 300 — so the ceiling is a
+ * little higher than a punch photo's rather than the same number reused.
+ */
+export const MAX_LOGO_BYTES = 768 * 1024;
+
 export interface Storage {
   createUploadUrl(input: {
     companyId: string;
@@ -80,13 +91,39 @@ export function buildProfilePhotoKey(companyId: string, userId: string, id: stri
   return `profiles/${companyId}/${userId}/${id}.jpg`;
 }
 
+/**
+ * The company's logo.
+ *
+ * A THIRD PREFIX, for the same retention reason as `profiles/`: a punch photo is purged
+ * at the end of the day it documents, and a logo has to outlive that by years. Under
+ * `punches/` the obvious lifecycle rule would quietly strip every company's branding.
+ *
+ * PNG, not JPEG, and it is the only kind here that is not. A logo is usually flat colour
+ * with a transparent background — JPEG has no alpha, so it would come back with a white
+ * rectangle, which is invisible on the white payslip and glaring on the navy header.
+ *
+ * The random suffix rather than a bare company id: a replaced logo gets a new key, so no
+ * signed URL, browser cache or CDN can serve the old mark after it was changed.
+ */
+export function buildCompanyLogoKey(companyId: string, id: string): string {
+  return `logos/${companyId}/${id}.png`;
+}
+
 const PUNCH_KEY_PATTERN =
   /^punches\/([0-9a-f-]{36})\/(\d{4}-\d{2}-\d{2})\/([0-9a-f-]{36})\.jpg$/;
 
 const PROFILE_KEY_PATTERN =
   /^profiles\/([0-9a-f-]{36})\/([0-9a-f-]{36})\/([0-9a-f-]{36})\.jpg$/;
 
-export type PhotoKind = 'punch' | 'profile';
+const LOGO_KEY_PATTERN = /^logos\/([0-9a-f-]{36})\/([0-9a-f-]{36})\.png$/;
+
+export type PhotoKind = 'punch' | 'profile' | 'logo';
+
+const KEY_PATTERNS: Record<PhotoKind, RegExp> = {
+  punch: PUNCH_KEY_PATTERN,
+  profile: PROFILE_KEY_PATTERN,
+  logo: LOGO_KEY_PATTERN,
+};
 
 /**
  * Rejects any key that is not this company's, and not of the kind expected here.
@@ -106,8 +143,7 @@ export function assertKeyBelongsToCompany(
   companyId: string,
   kind: PhotoKind,
 ): void {
-  const pattern = kind === 'punch' ? PUNCH_KEY_PATTERN : PROFILE_KEY_PATTERN;
-  const match = pattern.exec(photoKey);
+  const match = KEY_PATTERNS[kind].exec(photoKey);
   if (!match) {
     throw new PhotoKeyError('That photo reference is not in a form we issued.');
   }
@@ -137,16 +173,29 @@ export function createStorage(env: Env): Storage {
 
   return {
     async createUploadUrl({ companyId, userId, workDate, contentLength, purpose }) {
-      if (contentLength <= 0 || contentLength > MAX_PHOTO_BYTES) {
+      /*
+       * The ceiling and the content type both follow the PURPOSE, and both are signed
+       * into the URL below. A logo is a PNG with a larger budget; everything else is a
+       * JPEG under the photo budget. Getting the content type wrong is not cosmetic —
+       * S3 signs it, so a mismatched PUT is rejected outright.
+       */
+      const logo = purpose === 'logo';
+      const limit = logo ? MAX_LOGO_BYTES : MAX_PHOTO_BYTES;
+
+      if (contentLength <= 0 || contentLength > limit) {
         throw new PhotoKeyError(
-          `Photos must be under ${Math.floor(MAX_PHOTO_BYTES / 1024)} KB. ` +
-            `Compress the image on the device before uploading.`,
+          logo
+            ? `A logo must be under ${Math.floor(limit / 1024)} KB. ` +
+              `Use a smaller image, or export it at a lower resolution.`
+            : `Photos must be under ${Math.floor(limit / 1024)} KB. ` +
+              `Compress the image on the device before uploading.`,
         );
       }
 
       const punchId = randomUUID();
-      const photoKey =
-        purpose === 'profile'
+      const photoKey = logo
+        ? buildCompanyLogoKey(companyId, punchId)
+        : purpose === 'profile'
           ? buildProfilePhotoKey(companyId, userId, punchId)
           : buildPhotoKey(companyId, workDate, punchId);
 
@@ -155,7 +204,7 @@ export function createStorage(env: Env): Storage {
         new PutObjectCommand({
           Bucket: env.S3_BUCKET,
           Key: photoKey,
-          ContentType: 'image/jpeg',
+          ContentType: logo ? 'image/png' : 'image/jpeg',
           // Signed into the URL, so a client cannot upload more than it declared.
           ContentLength: contentLength,
         }),

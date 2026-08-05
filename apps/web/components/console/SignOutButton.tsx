@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { apiFetch } from "../../lib/api";
-import { setAccessToken } from "../../lib/useApi";
+import { forgetSessionHint, setAccessToken } from "../../lib/useApi";
 
 /**
  * Sign out.
@@ -21,19 +21,29 @@ import { setAccessToken } from "../../lib/useApi";
  * The redirect happens even if the request fails. A person who has decided to leave
  * must always be able to; a network error is not a reason to keep them signed in on a
  * shared device.
+ *
+ * Which is exactly why the session hint is dropped HERE rather than trusted to the
+ * server's Set-Cookie: on the failure path there is no response to carry one, and a hint
+ * left behind would have `middleware.ts` bounce this person off the landing page and back
+ * into a console they just left.
  */
 export function SignOutButton({
   loginHref = "/",
   /**
    * Overrides the colour only.
    *
-   * Red, because signing out on a shared device is the one action here somebody wants
-   * to find fast and never wants to hit by accident.
+   * The default is a ghost pill in red, which reads correctly on the desktop header's
+   * pale surface: findable at a glance on a shared device, which is the case that
+   * matters, without being a filled shape competing with the page.
    *
-   * The default is the ghost pill in red, which works on the desktop header's pale
-   * surface. The phone header is brand blue, where a mid-tone red on mid-tone blue is
-   * close to unreadable — so that caller passes the filled danger pill instead, keeping
-   * the colour while getting the contrast from white text on it.
+   * ON A COLOURED BAND, PASS `btn-ghost btn-on-fill`. The phone header is a brand
+   * field, where `text-leave` on the band has almost no contrast. That variant swaps in
+   * a white label on a white scrim, which has plenty.
+   *
+   * What it should NOT be is `btn-danger`. The phone header used it to solve the same
+   * contrast problem, and the cure was worse: a filled red chip made the least-used
+   * control the loudest element on the screen — brighter than the person's own name
+   * beside it — and implied signing out destroys something. It does not.
    */
   tone = "btn-ghost text-leave",
 }: {
@@ -53,6 +63,7 @@ export function SignOutButton({
           .catch(() => {})
           .finally(() => {
             setAccessToken(null);
+            forgetSessionHint();
             window.location.href = loginHref;
           });
       }}

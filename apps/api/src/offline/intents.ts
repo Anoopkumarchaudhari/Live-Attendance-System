@@ -37,6 +37,14 @@ export const PunchRecordPayload = z.object({
    * outage case to either of the others would erase the distinction an owner needs.
    */
   faceVerified: z.boolean().nullable().optional(),
+  /**
+   * SHA-256 of the submitted embedding — see 0014.
+   *
+   * Carried on the payload rather than computed at drain time because the drain must
+   * store what the ONLINE path already checked. Recomputing would be identical work
+   * for an identical answer; passing it keeps one definition of the hash.
+   */
+  faceDescriptorHash: z.string().nullable().optional(),
   source: z.string(),
   clientEventId: z.string().uuid(),
   /**
@@ -140,9 +148,9 @@ export async function applyPunchRecord(
        (company_id, attendance_id, user_id, punch_type, punched_at, lat, lng,
         accuracy_m, distance_m, flagged, photo_key, photo_expires_at, device_hash,
         source, client_event_id, face_similarity, face_liveness, face_antispoof,
-        face_verified)
+        face_verified, face_descriptor_hash)
      VALUES (current_setting('app.company_id')::uuid, $1, $2, $3, $4, $5, $6, $7, $8,
-             $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+             $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
      ON CONFLICT (client_event_id) DO NOTHING`,
     [
       attendanceId,
@@ -163,6 +171,7 @@ export async function applyPunchRecord(
       payload.faceLiveness ?? null,
       payload.faceAntispoof ?? null,
       payload.faceVerified ?? null,
+      payload.faceDescriptorHash ?? null,
     ],
   );
 

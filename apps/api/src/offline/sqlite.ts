@@ -64,7 +64,19 @@ CREATE TABLE IF NOT EXISTS outbox (
   -- make a row permanently invisible to the very query meant to pick it up.
   next_attempt_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  synced_at INTEGER
+  synced_at INTEGER,
+  -- The submitted embedding's SHA-256, lifted OUT of the JSON payload -- see 0014.
+  --
+  -- Its own column rather than a field read back out of the payload, because the
+  -- replay check runs on the punch path and has to be an indexed lookup, not a scan
+  -- that parses every queued row's JSON.
+  --
+  -- IT HAS TO BE HERE, not only in PostgreSQL. A punch is durable in this table before
+  -- the response returns, and reaches PostgreSQL only when the drain gets to it -- so a
+  -- check consulting PostgreSQL alone cannot see the punch a replay is copying until
+  -- seconds later, and sees nothing at all during an outage. Which is exactly when
+  -- replaying a captured scan is most attractive.
+  face_descriptor_hash TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_outbox_pending ON outbox(status, next_attempt_at);
@@ -98,7 +110,44 @@ export function openOutbox(path: string): Db {
   const db = new Database(path);
   for (const pragma of PRAGMAS) db.pragma(pragma.replace('PRAGMA ', ''));
   db.exec(OUTBOX_SCHEMA);
+  addMissingColumns(db);
   return db;
+}
+
+/**
+ * Brings an outbox file created by an older build up to the current shape.
+ *
+ * `CREATE TABLE IF NOT EXISTS` does nothing to a table that already exists, so a new
+ * column in OUTBOX_SCHEMA reaches fresh installs and no others — and this file is the
+ * one thing in the system that MUST survive a deploy, because it is holding punches
+ * that have not reached PostgreSQL yet. Dropping and recreating it would throw them
+ * away, which is the failure the outbox exists to prevent.
+ *
+ * Additive only, and idempotent: read the columns, add what is missing. There is no
+ * version table because there is nothing here a version could tell us that
+ * `PRAGMA table_info` does not.
+ *
+ * ANY INDEX OVER A COLUMN ADDED HERE BELONGS HERE TOO, not in OUTBOX_SCHEMA. That
+ * script runs first and unconditionally, so a `CREATE INDEX ... IF NOT EXISTS` naming a
+ * new column throws `no such column` against an existing file — before the ALTER that
+ * would have added it. The API then fails to start, holding the outbox hostage, and no
+ * test catches it: tests open ':memory:', where the CREATE TABLE always wins.
+ */
+function addMissingColumns(db: Db): void {
+  const columns = new Set(
+    (db.pragma('table_info(outbox)') as { name: string }[]).map((column) => column.name),
+  );
+
+  if (!columns.has('face_descriptor_hash')) {
+    db.exec(`ALTER TABLE outbox ADD COLUMN face_descriptor_hash TEXT`);
+  }
+
+  // Outside the branch: a file that already had the column from a fresh CREATE TABLE
+  // still needs the index, and IF NOT EXISTS makes running it every open free.
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_outbox_face_replay
+       ON outbox(user_id, face_descriptor_hash)`,
+  );
 }
 
 export type OutboxStatus = 'pending' | 'synced' | 'failed';
@@ -117,6 +166,7 @@ export interface OutboxRow {
   next_attempt_at: number;
   created_at: number;
   synced_at: number | null;
+  face_descriptor_hash: string | null;
 }
 
 export interface SyncStateRow {

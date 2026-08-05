@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
+import { formatDate } from '../../../lib/dates';
 import { Card, Skeleton } from '../../../components/ui/primitives';
 import {
   PeriodFilter,
@@ -91,9 +92,9 @@ export default function OwnerSalaryPage() {
               Salary
             </h1>
             <p className="mt-1 text-body text-ink3">
-              <span className="tnum">{data.period.from}</span> to{' '}
-              <span className="tnum">{data.period.to}</span>. Select anyone to see how
-              their figure is worked out.
+              <span className="tnum">{formatDate(data.period.from)}</span> to{' '}
+              <span className="tnum">{formatDate(data.period.to)}</span>. Select anyone to
+              see how their figure is worked out.
             </p>
           </div>
 

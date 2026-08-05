@@ -4,6 +4,12 @@ import { useEffect, useState } from "react";
 import { Drawer } from "../ui/Drawer";
 import { Skeleton } from "../ui/primitives";
 import { authedFetch, formatMoney, formatTime } from "../../lib/useApi";
+import {
+  formatDate,
+  weekdayName,
+  weekdayOf,
+  WEEKDAY_NAMES,
+} from "../../lib/dates";
 
 /**
  * DESIGN_PROMPT.md §4.5 / §8.3 — the month calendar, as a wall calendar.
@@ -64,24 +70,11 @@ interface DayDetail {
   members: DayMember[];
 }
 
-const WEEKDAYS = [
-  { short: "Sun", full: "Sunday" },
-  { short: "Mon", full: "Monday" },
-  { short: "Tue", full: "Tuesday" },
-  { short: "Wed", full: "Wednesday" },
-  { short: "Thu", full: "Thursday" },
-  { short: "Fri", full: "Friday" },
-  { short: "Sat", full: "Saturday" },
-];
-
-/** Day of week from a calendar date, in UTC so no host zone can shift it. */
-function dayOfWeek(date: string): number {
-  return new Date(`${date}T00:00:00Z`).getUTCDay();
-}
+const WEEKDAYS = WEEKDAY_NAMES.map((full) => ({ short: full.slice(0, 3), full }));
 
 function monthTitle(date: string): string {
   return new Date(`${date}T00:00:00Z`)
-    .toLocaleDateString("en-IN", { month: "long", year: "numeric", timeZone: "UTC" })
+    .toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" })
     .toUpperCase();
 }
 
@@ -234,7 +227,7 @@ function MonthGrid({
   if (!first) return null;
 
   // Blank cells so the first day lands under its real weekday column.
-  const leadingBlanks = dayOfWeek(first.date);
+  const leadingBlanks = weekdayOf(first.date);
 
   return (
     <section>
@@ -273,15 +266,17 @@ function MonthGrid({
 
         {days.map((day) => {
           const t = tone(day);
-          const dow = dayOfWeek(day.date);
+          const dow = weekdayOf(day.date);
           return (
             <button
               key={day.date}
               type="button"
               onClick={() => onSelect(day.date)}
               // aria-label carries the whole cell, because the visible content is a
-              // number and a letter and reads as gibberish out of context.
-              aria-label={`${day.date}: ${t.label}`}
+              // number and a letter and reads as gibberish out of context. The weekday
+              // is named in full here: a screen reader user has no column heading to
+              // follow across, so "05-08-2026" alone never tells them it was a Wednesday.
+              aria-label={`${formatDate(day.date)}, ${weekdayName(day.date)}: ${t.label}`}
               className={`flex min-h-[74px] flex-col items-center justify-start p-1.5 text-center transition-colors duration-micro hover:brightness-[0.97] ${t.fill}`}
             >
               <span className="flex w-full items-start justify-between gap-1">
@@ -305,6 +300,24 @@ function MonthGrid({
                 >
                   {t.letter}
                 </span>
+              </span>
+
+              {/*
+               * The weekday, on the cell.
+               *
+               * The column heading above already answers it for anyone reading the grid
+               * as a grid — but an owner scanning for one date reads a single cell, and
+               * on a phone the seven columns are narrow enough that the heading is a long
+               * way from the bottom rows. Left-aligned under the date, muted, so it never
+               * competes with the number.
+               */}
+              <span
+                aria-hidden="true"
+                className={`mt-0.5 block w-full text-left text-[9px] uppercase leading-none tracking-wide ${
+                  dow === 0 ? "text-leave/70" : "text-ink3"
+                }`}
+              >
+                {weekdayName(day.date).slice(0, 3)}
               </span>
 
               {day.holidayName && (
@@ -377,7 +390,14 @@ function DayDrawer({
   }, [date]);
 
   return (
-    <Drawer open={date !== null} onClose={onClose} title={date ?? ""}>
+    <Drawer
+      open={date !== null}
+      onClose={onClose}
+      // The heading names the weekday as well as the date. Half of what an owner opens a
+      // cell to check — an absence, a late start — only means something once they know
+      // whether it was a Monday or a Saturday.
+      title={date ? `${formatDate(date)} · ${weekdayName(date)}` : ""}
+    >
       {error && (
         <p role="alert" className="text-body text-leave">
           {error}

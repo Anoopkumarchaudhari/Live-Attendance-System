@@ -8,6 +8,7 @@ import { Button, Card } from "../../../components/ui/primitives";
 import { useFaceGate } from "../../../components/attendance/useFaceGate";
 import { useAlert } from "../../../components/ui/AlertDialog";
 import { authedFetch, useApi } from "../../../lib/useApi";
+import { uploadPunchPhoto } from "../../../lib/punchPhoto";
 
 /**
  * §9 Live — DESIGN_PROMPT §3.4.
@@ -174,33 +175,11 @@ export default function EmployeeLivePage() {
     };
 
     await face.guard(direction, async ({ face: verdict, photo }) => {
-      let photoKey: string | null = null;
-      if (photo) {
-        try {
-          const issued = await authedFetch<{ url: string; photoKey: string }>(
-            "/attendance/upload-url",
-            { method: "POST", body: { contentLength: photo.size } },
-          );
-          await fetch(issued.url, {
-            method: "PUT",
-            body: photo,
-            headers: { "Content-Type": "image/jpeg" },
-          });
-          photoKey = issued.photoKey;
-        } catch (err) {
-          /*
-           * A failed upload must not lose the punch — the attendance is the record.
-           *
-           * BUT IT IS LOGGED. This catch was silent, and it hid a validation error
-           * that rejected EVERY upload for the life of the feature — punch photos
-           * were never stored and nothing anywhere said so. Swallowing the failure
-           * for the user is right; swallowing it for the developer is how a feature
-           * stays broken without anyone finding out.
-           */
-          console.warn("punch photo upload failed; recording without it", err);
-          photoKey = null;
-        }
-      }
+      // Never throws, and never hangs — see uploadPunchPhoto. A failure returns null
+      // and the punch is still attempted; the server decides whether a check-in
+      // without a photograph is acceptable, which depends on whether it can tell that
+      // this device was online at the time.
+      const photoKey = photo ? await uploadPunchPhoto(photo) : null;
 
       result = await authedFetch<{
         geofence: { flagged: boolean; distance: number | null };

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import {
   ApproveEmployeeRequest,
   AttendanceEditRequest,
+  CompanyLogoRequest,
   CompensationCreateRequest,
   EmployeeDepartmentRequest,
   IsoDate,
@@ -12,10 +13,15 @@ import {
 } from '@liveattendance/shared';
 
 import { AppError } from '../plugins/errorHandler.plugin.js';
+import type { Env } from '../env.js';
 import { localDateFor, invalidateCompany, type CompanyCache } from '../services/company.service.js';
 import { invalidateRules, loadRules, type RulesCache } from '../services/rules.service.js';
 import { writeAudit, diff } from '../services/audit.service.js';
-import type { Storage } from '../services/storage.service.js';
+import {
+  assertKeyBelongsToCompany,
+  PhotoKeyError,
+  type Storage,
+} from '../services/storage.service.js';
 import {
   fetchAttendanceMix,
   fetchCalendar,
@@ -45,6 +51,7 @@ import {
   decidePhotoChangeRequest,
   fetchPhotoChangeRequests,
 } from '../db/queries/photoRequest.queries.js';
+import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
 // The same engine and the same filter resolver the employee's own salary screen uses,
 // so month/year/custom mean exactly the same thing on both sides.
 import { computeSalary, resolveSalaryRange } from '../services/salary.service.js';
@@ -52,8 +59,10 @@ import { computeSalary, resolveSalaryRange } from '../services/salary.service.js
 interface Options {
   rulesCache: RulesCache;
   companyCache: CompanyCache;
-  /** Signs the short-lived links for photos shown in the photo-change queue. */
+  /** Signs the short-lived links for every photo this console shows. */
   storage: Storage;
+  /** For PHOTO_RETENTION_DAYS — the one place that decides what "expired" means. */
+  env: Env;
 }
 
 /**
@@ -64,7 +73,7 @@ interface Options {
  * authorisation layer on top of it, and both are load-bearing.
  */
 export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { rulesCache, companyCache, storage } = opts;
+  const { rulesCache, companyCache, storage, env } = opts;
   const owner = { preHandler: fastify.requireOwner };
 
   function context(req: FastifyRequest) {
@@ -72,6 +81,23 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     const company = req.company;
     if (!tenant || !company) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
     return { tenant, company };
+  }
+
+  /**
+   * A short-lived link to one stored object, or null.
+   *
+   * Every caller here is rendering a list, and in a list one unsignable object must
+   * cost that row its thumbnail rather than costing the whole page its data. Returning
+   * null instead of throwing is what makes "no photo" and "could not sign the photo"
+   * land on the same, already-handled empty state.
+   */
+  async function signPhoto(req: FastifyRequest, photoKey: string): Promise<string | null> {
+    try {
+      return await storage.createDownloadUrl(photoKey);
+    } catch (err) {
+      req.log.warn({ err }, 'could not sign a photo link');
+      return null;
+    }
   }
 
   /** Actor identity for the audit trail, read once per mutating request. */
@@ -195,6 +221,42 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   // -------------------------------------------------------------------------
   // §8.4 Employees
   // -------------------------------------------------------------------------
+  /**
+   * HOW MANY PEOPLE ARE WAITING ON A DECISION — a number, not the queues.
+   *
+   * The Requests page already fetches three lists and could count them itself, but the
+   * BADGE is on the nav, which is on every page. Reusing those endpoints would mean
+   * every screen in the console pulling three full result sets, with photo-request rows
+   * signing a storage URL each, to render a single digit.
+   *
+   * One statement, three cheap counts, scoped by RLS. It is polled, so it has to stay
+   * cheap — everything here is an indexed equality on a small table.
+   */
+  fastify.get('/owner/requests/count', owner, async (req) => {
+    const { tenant } = context(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{
+        joins: string;
+        leave: string;
+        photos: string;
+      }>(
+        `SELECT
+           (SELECT count(*) FROM users WHERE status = 'pending')                AS joins,
+           (SELECT count(*) FROM leave_requests WHERE status = 'pending')       AS leave,
+           (SELECT count(*) FROM photo_change_requests WHERE status = 'pending') AS photos`,
+      );
+
+      // count() comes back as a string from pg — bigint does not fit a JS number in
+      // general, and the driver refuses to guess. These are small; Number is safe.
+      const joins = Number(rows[0]?.joins ?? 0);
+      const leave = Number(rows[0]?.leave ?? 0);
+      const photos = Number(rows[0]?.photos ?? 0);
+
+      return { joins, leave, photos, total: joins + leave + photos };
+    });
+  });
+
   fastify.get('/owner/employees/pending', owner, async (req) => {
     const { tenant } = context(req);
     return fastify.withTenant(tenant, async (client) => ({
@@ -257,11 +319,31 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     }
   });
 
+  /**
+   * The roster, each row carrying a signed link to that person's profile photo.
+   *
+   * The photo is not decoration here. Since 0011 it is the image every punch is matched
+   * against, so an owner looking at the roster is looking at the thing that decides
+   * whether attendance can be recorded at all — and `faceEnrolled` says plainly who has
+   * no such image and therefore cannot punch.
+   *
+   * Signed in parallel, and a failure to sign one is not allowed to empty the roster:
+   * that row simply renders its initials, exactly as a person with no photo does.
+   */
   fastify.get('/owner/employees', owner, async (req) => {
     const { tenant, company } = context(req);
-    return fastify.withTenant(tenant, async (client) => ({
-      employees: await fetchRoster(client, localDateFor(company.timezone)),
-    }));
+    const roster = await fastify.withTenant(tenant, (client) =>
+      fetchRoster(client, localDateFor(company.timezone)),
+    );
+
+    const employees = await Promise.all(
+      roster.map(async ({ photoKey, ...rest }) => ({
+        ...rest,
+        photoUrl: photoKey ? await signPhoto(req, photoKey) : null,
+      })),
+    );
+
+    return { employees };
   });
 
   /**
@@ -470,6 +552,9 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           name: company.name,
           companyCode: company.companyCode,
           timezone: company.timezone,
+          // The payslip is a document that leaves the product — printed, saved as a PDF,
+          // emailed on. The company's own mark belongs on it.
+          logoUrl: company.logoKey ? await signPhoto(req, company.logoKey) : null,
         },
         ...salary,
       };
@@ -484,11 +569,30 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     const query = req.query as Record<string, string | undefined>;
     const today = localDateFor(company.timezone);
 
-    // History defaults to the five days before today (§8.5).
+    /**
+     * DEFAULTS TO TODAY, which is a change from §8.5's "the five days before today".
+     *
+     * The spec's window predates the period filter. With no control on the screen, six
+     * days was a reasonable guess at what an owner wanted; now that they can ask for any
+     * range, the default should be the question they open the page to ask — who is in
+     * today — rather than a span nothing on the screen named. A six-day default also
+     * had no honest label in the filter: it was not Month, Year or Today, so the control
+     * opened reading "Custom" over a range the owner never chose.
+     *
+     * `today` is the COMPANY'S local date, from companies.timezone. Any other reading of
+     * "today" would show an owner in one zone a day their staff have not worked yet.
+     *
+     * A period sent by the filter overrides it, and `from > to` is refused rather than
+     * quietly returning nothing — an empty table is indistinguishable from "nobody came
+     * in", and only one of those is worth acting on.
+     */
     const to = query.to ?? today;
-    const from = query.from ?? shiftDays(to, -5);
+    const from = query.from ?? to;
     IsoDate.parse(from);
     IsoDate.parse(to);
+    if (from > to) {
+      throw new AppError(400, 'BAD_PERIOD', 'The start date must not be after the end date.');
+    }
 
     return fastify.withTenant(tenant, async (client) => {
       const { rows } = await client.query(
@@ -496,7 +600,20 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 a.work_date, a.first_in, a.last_out, a.worked_minutes,
                 a.day_status, a.live_status, a.is_late, a.late_by_minutes,
                 a.edited_at, a.edit_field, a.edit_old_value, a.edit_new_value,
-                a.edit_reason, e.name AS edited_by_name
+                a.edit_reason, e.name AS edited_by_name,
+                -- What the eye will find, decided HERE rather than by opening every
+                -- row: a table of 200 days must not sign 400 photo URLs to draw an
+                -- icon. The evidence endpoint does the signing, for one row at a time.
+                EXISTS (SELECT 1 FROM punches p
+                         WHERE p.attendance_id = a.id AND p.photo_key IS NOT NULL)
+                  AS has_photo,
+                -- A punch the server could not check against a stored template, or
+                -- one taken outside the fence. Surfaced on the row so an owner can
+                -- see which days are worth opening.
+                EXISTS (SELECT 1 FROM punches p
+                         WHERE p.attendance_id = a.id
+                           AND (p.face_verified IS DISTINCT FROM true OR p.flagged))
+                  AS needs_review
            FROM attendance a
            JOIN users u ON u.id = a.user_id
            LEFT JOIN users e ON e.id = a.edited_by
@@ -528,6 +645,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           // RLS policy rejects anything else, so hiding the control is convenience,
           // not the control.
           editable: row.work_date === today,
+          hasPhoto: row.has_photo as boolean,
+          needsReview: row.needs_review as boolean,
           edited: row.edited_at
             ? {
                 by: row.edited_by_name,
@@ -542,6 +661,70 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       };
     });
   });
+
+  /**
+   * THE EYE — everything recorded about one day's punches, with the photos signed.
+   *
+   * A separate request rather than fields on the table, because signing a URL is work
+   * per object and the table is 200 rows deep: the list says only WHETHER there is a
+   * photo, and this signs the two or three that somebody actually looked at.
+   */
+  fastify.get('/owner/attendance/:id/evidence', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const { id } = req.params as { id: string };
+
+    const evidence = await fastify.withTenant(tenant, (client) =>
+      fetchAttendanceEvidence(client, {
+        attendanceId: id,
+        retentionDays: env.PHOTO_RETENTION_DAYS,
+      }),
+    );
+    // RLS returns no row for another company's attendance, so a miss is a 404 either
+    // way — and saying which of the two it was would confirm the id exists elsewhere.
+    if (!evidence) throw new AppError(404, 'NOT_FOUND', 'No such attendance record.');
+
+    return signEvidence(req, evidence, company.timezone);
+  });
+
+  /**
+   * Signs every photo on an evidence payload and hands back the console's shape.
+   *
+   * Sequential rather than Promise.all: there are at most a handful of punches in a
+   * day, and signing is CPU-bound HMAC work that gains nothing from being interleaved.
+   */
+  async function signEvidence(
+    req: FastifyRequest,
+    evidence: Awaited<ReturnType<typeof fetchAttendanceEvidence>> & object,
+    timezone: string,
+  ) {
+    const punches = [];
+    for (const punch of evidence.punches) {
+      const { photoKey, ...rest } = punch;
+      punches.push({
+        ...rest,
+        photoUrl: photoKey ? await signPhoto(req, photoKey) : null,
+      });
+    }
+
+    return {
+      attendanceId: evidence.attendanceId,
+      employeeName: evidence.employeeName,
+      employeeCode: evidence.employeeCode,
+      workDate: evidence.workDate,
+      dayStatus: evidence.dayStatus,
+      timezone,
+      /*
+       * The enrolled photo travels with the punches on purpose. The question an owner
+       * opens this to answer is "is that the same person", and it cannot be answered by
+       * looking at the punch photo alone — they need the face it was matched against,
+       * side by side, without going to find it on another screen.
+       */
+      profilePhotoUrl: evidence.profilePhotoKey
+        ? await signPhoto(req, evidence.profilePhotoKey)
+        : null,
+      punches,
+    };
+  }
 
   /**
    * §8.5 — editing check-in/check-out times.
@@ -873,20 +1056,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     return fastify.withTenant(tenant, async (client) => {
       const rows = await fetchPhotoChangeRequests(client);
 
+      // One unsigned photo must not empty the queue — signPhoto returns null and the
+      // row still shows a name and a date, which is enough to decide on.
       const requests = await Promise.all(
-        rows.map(async ({ photoKey, ...rest }) => {
-          let photoUrl: string | null = null;
-          if (photoKey) {
-            try {
-              photoUrl = await storage.createDownloadUrl(photoKey);
-            } catch (err) {
-              // One unsigned photo must not empty the queue — the row still shows a
-              // name and a date, which is enough to decide on.
-              req.log.warn({ err }, 'could not sign a photo-request thumbnail');
-            }
-          }
-          return { ...rest, photoUrl };
-        }),
+        rows.map(async ({ photoKey, ...rest }) => ({
+          ...rest,
+          photoUrl: photoKey ? await signPhoto(req, photoKey) : null,
+        })),
       );
 
       return { requests };
@@ -946,7 +1122,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     const { tenant, company } = context(req);
     return fastify.withTenant(tenant, async (client) => {
       const { rows } = await client.query(
-        `SELECT c.name, c.company_code, c.gstin, c.organization_size, c.timezone,
+        `SELECT c.name, c.company_code, c.logo_key, c.gstin, c.organization_size, c.timezone,
                 c.address_line1, c.address_line2, c.address_city, c.address_state,
                 c.address_pincode, c.address_country, c.created_at,
                 u.name AS owner_name, u.email AS owner_email, u.phone AS owner_phone,
@@ -963,6 +1139,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       return {
         company: {
           name: row.name,
+          /*
+           * Signed here rather than sent as a key, because the bucket is private and a
+           * key is not something a browser can render. Read from the ROW rather than the
+           * cached context: this is the screen the logo is changed on, and it must show
+           * what was just saved rather than what the LRU still remembers.
+           */
+          logoUrl: row.logo_key ? await signPhoto(req, String(row.logo_key)) : null,
           // Immutable, and shown large with a copy button and a QR (§8.2).
           companyCode: row.company_code,
           gstin: row.gstin,
@@ -986,6 +1169,134 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         },
       };
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // The company logo.
+  //
+  // Uploaded as a FILE, unlike every other image here. A profile photo is taken live
+  // because it is the face attendance is matched against and a file from a disk says
+  // nothing about who chose it. A logo is the opposite kind of thing: it is a document
+  // the company already owns, drawn by a designer months ago, and demanding it be
+  // photographed with a webcam would be absurd.
+  //
+  // The bytes still never touch this server — the client PUTs to storage with the
+  // presigned URL from /attendance/upload-url and sends only the key here (invariant 9).
+  // -------------------------------------------------------------------------
+  fastify.put('/owner/company/logo', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const body = CompanyLogoRequest.parse(req.body);
+
+    /*
+     * THE KEY IS VERIFIED, NOT TRUSTED. The presigned URL constrains what the client
+     * could WRITE; this constrains what it may CLAIM. Without it an owner could point
+     * their company's logo at another company's stored object — the prefix is the only
+     * thing that makes a leaked or guessed key useless across tenants.
+     */
+    try {
+      assertKeyBelongsToCompany(body.photoKey, company.id, 'logo');
+    } catch (err) {
+      if (err instanceof PhotoKeyError) {
+        throw new AppError(400, 'BAD_PHOTO_KEY', err.message);
+      }
+      throw err;
+    }
+
+    const who = await actor(req);
+
+    const previous = await fastify.withTenant(tenant, async (client) => {
+      /*
+       * `companies` carries no RLS — it is the row every other policy resolves against
+       * — so the company predicate here is written out rather than inherited. It comes
+       * from the verified session, never from the request body.
+       */
+      const { rows } = await client.query<{ logo_key: string | null }>(
+        `SELECT logo_key FROM companies WHERE id = $1`,
+        [company.id],
+      );
+      await client.query(
+        `UPDATE companies SET logo_key = $1, updated_at = now() WHERE id = $2`,
+        [body.photoKey, company.id],
+      );
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'company.logo.set',
+        entity: 'companies',
+        entityId: company.id,
+        before: { logoKey: rows[0]?.logo_key ?? null },
+        after: { logoKey: body.photoKey },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      // The key it REPLACED, read before the write — that is the object to delete, and
+      // the `before` half of the audit entry above.
+      return rows[0]?.logo_key ?? null;
+    });
+
+    /*
+     * The row points at the new object before the old one is removed, and a failure to
+     * remove it is not allowed to fail the request. An orphaned object costs a few
+     * kilobytes; deleting first and then failing to save would leave the console
+     * showing a logo that no longer exists.
+     */
+    if (previous && previous !== body.photoKey) {
+      await storage.deleteObjects([previous]).catch((err: unknown) => {
+        req.log.warn({ err }, 'could not delete the replaced company logo');
+        return [];
+      });
+    }
+
+    // The context cache holds logoKey, so without this every screen keeps showing the
+    // old mark for up to the LRU's five minutes.
+    invalidateCompany(companyCache, company.id);
+
+    return { logoUrl: await signPhoto(req, body.photoKey) };
+  });
+
+  /** Back to the platform mark. The stored object goes with it — nothing points at it. */
+  fastify.delete('/owner/company/logo', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const who = await actor(req);
+
+    const previous = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ logo_key: string | null }>(
+        `SELECT logo_key FROM companies WHERE id = $1`,
+        [company.id],
+      );
+      await client.query(
+        `UPDATE companies SET logo_key = NULL, updated_at = now() WHERE id = $1`,
+        [company.id],
+      );
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'company.logo.cleared',
+        entity: 'companies',
+        entityId: company.id,
+        before: { logoKey: rows[0]?.logo_key ?? null },
+        after: { logoKey: null },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return rows[0]?.logo_key ?? null;
+    });
+
+    if (previous) {
+      await storage.deleteObjects([previous]).catch((err: unknown) => {
+        req.log.warn({ err }, 'could not delete the removed company logo');
+        return [];
+      });
+    }
+
+    invalidateCompany(companyCache, company.id);
+
+    return { logoUrl: null };
   });
 
   /** §8.2 — reverse-chronological change history. Append-only, so this is the record. */
@@ -1020,11 +1331,4 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       };
     });
   });
-}
-
-/** Plain calendar arithmetic in UTC, so no host zone can shift a day key. */
-function shiftDays(date: string, days: number): string {
-  const d = new Date(`${date}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
 }

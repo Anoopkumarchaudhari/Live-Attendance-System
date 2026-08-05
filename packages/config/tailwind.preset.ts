@@ -38,6 +38,17 @@ export const preset = {
         'brand-ink': channel('brand-ink'),
         'brand-sub': channel('brand-sub'),
         'brand-wash': channel('brand-wash'),
+        /**
+         * Large brand FIELDS — the phone header band, and anything else that fills a
+         * whole edge of the screen rather than a control.
+         *
+         * Separate from `brand` because area changes what a colour does. #3D6FA5 is
+         * right for a 44px button on either theme; across a 120px band on the dark
+         * canvas the same value glows, and the header stopped reading as chrome and
+         * started reading as content. Splitting the token means the band can darken on
+         * dark without dragging every primary button down with it.
+         */
+        'brand-band': channel('brand-band'),
 
         /**
          * ── Attendance status: fill + ink PAIRS ──

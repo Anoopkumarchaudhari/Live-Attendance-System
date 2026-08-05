@@ -60,8 +60,8 @@ export class WriteRouter {
       .prepare(
         `INSERT INTO outbox
            (company_id, user_id, role, intent, payload, client_event_id,
-            status, next_attempt_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?)`,
+            status, next_attempt_at, created_at, face_descriptor_hash)
+         VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?)`,
       )
       .run(
         ctx.companyId,
@@ -71,6 +71,9 @@ export class WriteRouter {
         JSON.stringify(payload),
         payload.clientEventId,
         now,
+        // Duplicated out of the payload so `seenDescriptor` can be an indexed lookup
+        // rather than a scan that JSON-parses every queued row.
+        payload.faceDescriptorHash ?? null,
       );
 
     const outboxId = Number(info.lastInsertRowid);
@@ -82,6 +85,31 @@ export class WriteRouter {
     void this.flush(outboxId).catch((err) => this.onError('outbox flush failed', err));
 
     return { outboxId, synced: false, duplicate: false };
+  }
+
+  /**
+   * Has this exact embedding already been queued for this user?
+   *
+   * THE OTHER HALF OF THE REPLAY CHECK. PostgreSQL holds every punch that has drained;
+   * this holds the ones that have not, and between them they cover the whole history.
+   * Consulting only PostgreSQL leaves a window — every punch is durable HERE before the
+   * response returns and lands there when the drain runs — and during an outage that
+   * window is the entire outage, which is precisely when replaying a captured scan is
+   * most attractive.
+   *
+   * Synchronous, like everything else better-sqlite3 does, so it costs an indexed
+   * lookup on the punch path and cannot itself fail on a healthy disk. Rows are kept
+   * after syncing, so this stays true until the outbox is pruned.
+   */
+  seenDescriptor(userId: string, hash: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT 1 FROM outbox
+          WHERE user_id = ? AND face_descriptor_hash = ?
+          LIMIT 1`,
+      )
+      .get(userId, hash);
+    return row !== undefined;
   }
 
   /**

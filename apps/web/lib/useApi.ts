@@ -18,6 +18,22 @@ export function setAccessToken(token: string | null): void {
   accessToken = token;
 }
 
+/**
+ * The cookie `middleware.ts` reads to send a signed-in visitor past the landing page.
+ *
+ * DELETED HERE, and this is not belt-and-braces — it is what stops a loop. The API clears
+ * it on every response that refuses a session, but the failures that matter most never
+ * reach the API: an unreachable server, a dropped connection, a 502 from a proxy. Without
+ * this, a browser holding a hint for a session that no longer works goes landing page →
+ * console → "please sign in" → sign-in page → back to the console, with no way out.
+ *
+ * Writable from JavaScript on purpose; it carries no secret. The refresh token beside it
+ * is httpOnly and untouchable, which is the whole reason this second cookie exists.
+ */
+export function forgetSessionHint(): void {
+  document.cookie = 'la_session=; Max-Age=0; path=/; SameSite=Lax';
+}
+
 /** Exchanges the refresh cookie for an access token. Called once on console load. */
 export async function restoreSession(): Promise<boolean> {
   try {
@@ -25,6 +41,7 @@ export async function restoreSession(): Promise<boolean> {
     accessToken = result.accessToken;
     return true;
   } catch {
+    forgetSessionHint();
     return false;
   }
 }

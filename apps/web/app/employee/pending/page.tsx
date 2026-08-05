@@ -1,6 +1,7 @@
 'use client';
 
 import { useApi } from '../../../lib/useApi';
+import { formatDate } from '../../../lib/dates';
 
 /**
  * §9 Pending — the one screen an unapproved employee can reach.
@@ -50,7 +51,7 @@ export default function PendingPage() {
           <div className="flex justify-between gap-4">
             <dt className="text-ink3">Requested</dt>
             <dd className="font-medium text-ink">
-              {new Date(data.requestedAt).toLocaleDateString()}
+              {formatDate(data.requestedAt)}
             </dd>
           </div>
         </dl>

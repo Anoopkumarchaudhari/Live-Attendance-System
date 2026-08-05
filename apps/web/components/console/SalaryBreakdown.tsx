@@ -62,7 +62,13 @@ export interface SalaryPayload {
     department: string | null;
     joiningDate: string | null;
   };
-  company: { name: string; companyCode: string; timezone: string };
+  company: {
+    name: string;
+    companyCode: string;
+    timezone: string;
+    /** A short-lived signed link, or null when the company has set no logo. */
+    logoUrl: string | null;
+  };
   from: string;
   to: string;
   months: SalaryMonth[];

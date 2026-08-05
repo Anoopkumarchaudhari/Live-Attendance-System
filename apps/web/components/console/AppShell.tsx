@@ -32,15 +32,48 @@ export interface NavItem {
    * glyph string, so a typo is a compile error instead of a blank square in the rail.
    */
   icon: NavIconName;
+  /**
+   * How many things on this screen are waiting on the user. Omitted or 0 draws nothing.
+   *
+   * Passed IN rather than fetched by the nav, because the nav renders three times on a
+   * phone — the rail, the tab bar and the overflow sheet — and all three are mounted at
+   * once (`lg:hidden` is CSS, not a conditional). A component that fetched its own
+   * count would ask the server three times for one number.
+   */
+  badge?: number;
 }
 
 const COLLAPSE_KEY = "la.sidebar.collapsed";
+
+/**
+ * The unread count on a nav item.
+ *
+ * A NUMBER, NOT A DOT. "Someone is waiting" and "eleven people are waiting" are
+ * different situations and only one of them can be left until tomorrow. Capped at 9+
+ * so a runaway queue cannot widen the rail or shove a tab label off-centre.
+ *
+ * The accessible name says what the number MEANS. On its own, "3" beside "Requests"
+ * announces as "Requests 3", which could as easily be a shortcut key as a backlog.
+ */
+function NavBadge({ count, className = "" }: { count: number; className?: string }) {
+  return (
+    <span
+      className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill bg-leave-soft px-1 text-[11px] font-semibold leading-none text-white ${className}`}
+    >
+      <span aria-hidden="true">{count > 9 ? "9+" : count}</span>
+      <span className="sr-only">
+        {count} waiting for a decision
+      </span>
+    </span>
+  );
+}
 
 export function AppShell({
   nav,
   pathname,
   tenantName,
   tenantSub,
+  tenantLogoUrl = null,
   showSync = true,
   primary,
   children,
@@ -49,6 +82,16 @@ export function AppShell({
   pathname: string;
   tenantName: string;
   tenantSub: string;
+  /**
+   * The company's own logo, beside its name. Null for a company that has not set one,
+   * which is most of them — the tenant block then reads exactly as it always has.
+   *
+   * It never replaces the PLATFORM mark on the other side of the bar. Those two answer
+   * different questions — what product is this, and whose data am I looking at — and
+   * collapsing them would leave a white-label console with no way to tell one company's
+   * from another's on a shared device.
+   */
+  tenantLogoUrl?: string | null;
   /** A pending employee has nothing to sync, so the pill would only ever say "0". */
   showSync?: boolean;
   /**
@@ -111,57 +154,85 @@ export function AppShell({
       {/*
        * THE PHONE HEADER (below lg).
        *
-       * A native-app band rather than the desktop's hairline bar: solid brand blue,
+       * A native-app band rather than the desktop's hairline bar: a solid brand field,
        * rounded off at the bottom, the company on it in white. On a 390px screen the
        * desktop header's two grey identity blocks sit side by side and neither fits,
        * and a phone user already knows which product they opened — so the space goes
        * to WHOSE data this is, which is the thing worth confirming.
        *
+       * `bg-brand-band`, not `bg-brand`. Same colour on the light theme; on the dark
+       * one it drops to a deep navy, because the fill that is right for a button is too
+       * loud across a whole band. See --brand-band in globals.css.
+       *
        * Written as its own element instead of responsive classes on the desktop one:
        * the two differ in structure, not in size, and one element trying to be both
        * ends up with a class list nobody can read.
        */}
-      <header className="rounded-b-[20px] bg-brand px-4 pb-4 pt-3 print:hidden lg:hidden">
-        <div className="flex items-start justify-between gap-3">
-          <Link href={nav[0]?.href ?? ("/" as Route)} className="min-w-0">
-            <span className="flex items-center gap-1.5 text-white/70">
-              <svg viewBox="0 0 24 24" className="h-4 w-4" aria-hidden="true">
-                <path
-                  d="M12 6v6l4 2"
-                  className="stroke-current"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  fill="none"
-                />
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  className="stroke-current"
-                  strokeWidth="1.5"
-                  fill="none"
-                />
-              </svg>
-              <span className="font-display text-label font-semibold uppercase tracking-wide">
-                {env.NEXT_PUBLIC_APP_NAME}
-              </span>
-            </span>
-            <span className="mt-1 block truncate font-display text-xl font-bold uppercase leading-tight tracking-wide text-white">
-              {tenantName}
-            </span>
-            <span className="block truncate font-mono text-label uppercase tracking-[0.08em] text-white/70">
-              {tenantSub}
+      <header className="rounded-b-[20px] bg-brand-band px-4 pb-3.5 pt-3 print:hidden lg:hidden">
+        {/*
+         * THREE ROWS, EACH ANSWERING ONE QUESTION: what product, whose data, and the
+         * way out. They used to be two columns — identity on the left, a stacked sync
+         * pill and sign-out chip on the right — which made the band as tall as the
+         * right column's two controls and squeezed the company name into whatever
+         * width they left over.
+         *
+         * Laid out this way the status sits on the product line, where "is my data
+         * safe" belongs, and the name gets the full width it is there to show.
+         */}
+        <div className="flex items-center justify-between gap-3">
+          <Link
+            href={nav[0]?.href ?? ("/" as Route)}
+            className="flex min-w-0 items-center gap-1.5 text-white/70"
+          >
+            <img
+              src={env.NEXT_PUBLIC_APP_LOGO_URL}
+              alt=""
+              width={20}
+              height={14}
+              className="h-3.5 w-auto shrink-0"
+            />
+            <span className="truncate font-display text-label font-semibold uppercase tracking-wide">
+              {env.NEXT_PUBLIC_APP_NAME}
             </span>
           </Link>
+          {/* onFill: this pill is on the brand band, not on a page surface. */}
+          {showSync && <SyncPill onFill />}
+        </div>
 
-          <div className="flex shrink-0 flex-col items-end gap-1">
-            {showSync && <SyncPill />}
-            {/* On a phone the header is the only chrome that is always visible, so
-                sign-out lives here rather than only in the overflow sheet. */}
-            {/* A filled chip, not red text: red on the brand blue band has almost no
-                contrast, and white on red has plenty. */}
-            <SignOutButton tone="btn-danger" />
-          </div>
+        <div className="mt-2 flex items-center gap-2">
+          {tenantLogoUrl && (
+            /*
+             * `object-contain` on a fixed box, never `cover`: a logo is a mark, and a
+             * cropped mark is a defaced one. A plain <img> because the src is a
+             * short-lived signed link to a private bucket — the one thing next/image
+             * cannot fetch and cache.
+             */
+            <img
+              src={tenantLogoUrl}
+              alt=""
+              className="h-7 w-7 shrink-0 object-contain"
+            />
+          )}
+          <p className="truncate font-display text-xl font-bold uppercase leading-tight tracking-wide text-white">
+            {tenantName}
+          </p>
+        </div>
+
+        <div className="mt-0.5 flex items-center justify-between gap-3">
+          <span className="min-w-0 truncate font-mono text-label uppercase tracking-[0.08em] text-white/70">
+            {tenantSub}
+          </span>
+          {/*
+           * On a phone this band is the only chrome always on screen, so sign-out lives
+           * here rather than only in the overflow sheet.
+           *
+           * OUTLINED, NOT FILLED RED. It was `btn-danger`, which made the least-used
+           * control the loudest thing on the page — louder than the person's own name
+           * beside it. Signing out is not destructive and is not urgent; `btn-on-fill`
+           * is the variant built for a control sitting on a coloured band, and keeps
+           * white-on-white-scrim contrast without shouting.
+           */}
+          <SignOutButton tone="btn-ghost btn-on-fill" />
         </div>
       </header>
 
@@ -188,25 +259,15 @@ export function AppShell({
               href={nav[0]?.href ?? ("/" as Route)}
               className="flex items-center gap-2"
             >
-              <svg
-                viewBox="0 0 24 24"
-                className="h-7 w-7 text-brand"
-                aria-hidden="true"
-              >
-                <circle
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  className="fill-current opacity-18"
-                />
-                <path
-                  d="M12 6v6l4 2"
-                  className="stroke-current"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  fill="none"
-                />
-              </svg>
+              {/* width/height are stated so the sticky console header does not reflow
+                  when the image lands — it is on screen for the whole session. */}
+              <img
+                src={env.NEXT_PUBLIC_APP_LOGO_URL}
+                alt=""
+                width={40}
+                height={28}
+                className="h-7 w-auto shrink-0"
+              />
               <span className="font-display text-body font-semibold uppercase tracking-wide text-ink">
                 {env.NEXT_PUBLIC_APP_NAME}
               </span>
@@ -223,7 +284,14 @@ export function AppShell({
 
           <div className="flex items-center gap-3">
             {showSync && <SyncPill />}
-            {/* TENANT identity. */}
+            {/* TENANT identity — the company's own logo, then its name and the person. */}
+            {tenantLogoUrl && (
+              <img
+                src={tenantLogoUrl}
+                alt=""
+                className="h-8 w-8 shrink-0 object-contain"
+              />
+            )}
             <div className="max-w-[45vw] text-right leading-tight sm:max-w-none">
               <span className="block truncate font-display text-body font-semibold uppercase tracking-wide text-ink">
                 {tenantName}
@@ -290,11 +358,23 @@ export function AppShell({
                       {(() => {
                         const Icon = NAV_ICONS[item.icon];
                         return (
-                          <Icon
-                            className={`h-5 w-5 shrink-0 ${
-                              active ? "text-brand-ink" : "text-ink3"
-                            }`}
-                          />
+                          <span className="relative shrink-0">
+                            <Icon
+                              className={`h-5 w-5 ${
+                                active ? "text-brand-ink" : "text-ink3"
+                              }`}
+                            />
+                            {/* When the rail is collapsed the label is sr-only, so the
+                                count has nowhere to sit but on the icon — and that is
+                                exactly when it matters most, since the label that would
+                                have explained the screen is gone. */}
+                            {collapsed && item.badge ? (
+                              <NavBadge
+                                count={item.badge}
+                                className="absolute -right-2 -top-1.5"
+                              />
+                            ) : null}
+                          </span>
                         );
                       })()}
                       {/* Hidden by width, not unmounted, so the label fades with the
@@ -302,6 +382,11 @@ export function AppShell({
                       <span className={collapsed ? "sr-only" : "truncate"}>
                         {item.label}
                       </span>
+                      {!collapsed && item.badge ? (
+                        // Pushed to the far edge so every count in the rail lines up,
+                        // however long the labels beside them are.
+                        <NavBadge count={item.badge} className="ml-auto" />
+                      ) : null}
                     </Link>
                   </li>
                 );
@@ -438,6 +523,12 @@ export function AppShell({
                         }`}
                       />
                       {item.label}
+                      {/* At the row's end. An overflow item is only reachable by
+                          opening this sheet, so without a count here a queue on one of
+                          them is invisible until somebody goes looking. */}
+                      {item.badge ? (
+                        <NavBadge count={item.badge} className="ml-auto" />
+                      ) : null}
                     </Link>
                   </li>
                 );
@@ -462,7 +553,14 @@ function Tab({ item, active }: { item: NavItem; active: boolean }) {
           active ? "text-brand-ink" : "text-ink3"
         }`}
       >
-        <Icon className="h-5 w-5" />
+        {/* Pinned to the icon, not the label: a tab is ~70px wide and the label often
+            truncates, so a count beside it would be the first thing clipped. */}
+        <span className="relative">
+          <Icon className="h-5 w-5" />
+          {item.badge ? (
+            <NavBadge count={item.badge} className="absolute -right-2.5 -top-1.5" />
+          ) : null}
+        </span>
         <span className="truncate text-[11px] leading-none">{item.label}</span>
       </Link>
     </li>

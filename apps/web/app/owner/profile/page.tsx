@@ -2,8 +2,10 @@
 
 import { useState } from 'react';
 import { useApi } from '../../../lib/useApi';
+import { formatDate, formatDateTime } from '../../../lib/dates';
 import { Card } from '../../../components/ui/primitives';
 import { ProfilePhoto } from '../../../components/console/ProfilePhoto';
+import { CompanyLogo } from '../../../components/console/CompanyLogo';
 
 /**
  * §8.2 — company and owner profile, the company code, and the change history.
@@ -13,6 +15,8 @@ interface Profile {
   company: {
     name: string;
     companyCode: string;
+    /** A short-lived signed link, or null when no logo has been uploaded. */
+    logoUrl: string | null;
     gstin: string | null;
     organizationSize: number;
     timezone: string;
@@ -95,15 +99,26 @@ export default function ProfilePage() {
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card title="Company" meta="Sheet 01">
+          {/* Above the details, because it is the one thing on this card that can be
+              CHANGED — the rest is a record of what was registered. */}
+          <div className="mb-4 border-b border-line pb-4">
+            <CompanyLogo
+              logoUrl={company.logoUrl}
+              companyName={company.name}
+              onChanged={profile.reload}
+            />
+          </div>
+
           <dl className="space-y-2 text-body">
             <Row label="Name" value={company.name} />
             <Row label="GSTIN" value={company.gstin ?? '—'} />
             <Row label="Organisation size" value={String(company.organizationSize)} />
             <Row label="Time zone" value={company.timezone} />
-            <Row
-              label="Registered"
-              value={new Date(company.registeredAt).toLocaleDateString()}
-            />
+            {/* Was toLocaleDateString() with no locale, so this rendered in whatever
+                the visitor's browser was set to — 08/05/2026 on a US-English machine
+                for the fifth of August, which reads as a perfectly plausible wrong
+                date. */}
+            <Row label="Registered" value={formatDate(company.registeredAt)} />
           </dl>
           {addressLines.length > 0 && (
             <address className="mt-4 text-body not-italic text-ink3">
@@ -148,7 +163,7 @@ export default function ProfilePage() {
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <span className="font-medium text-ink">{entry.action}</span>
                 <span className="text-label text-ink3">
-                  {new Date(entry.at).toLocaleString()} · {entry.actorName ?? 'system'}
+                  {formatDateTime(entry.at)} · {entry.actorName ?? 'system'}
                 </span>
               </div>
               {entry.after && Object.keys(entry.after).length > 0 && (
