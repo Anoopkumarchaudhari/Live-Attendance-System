@@ -1,7 +1,7 @@
-'use client';
+"use client";
 
-import { useEffect, useState } from 'react';
-import { authedFetch } from '../../lib/useApi';
+import { useEffect, useState } from "react";
+import { authedFetch } from "../../lib/useApi";
 
 /**
  * §4.5 — the header sync pill.
@@ -14,16 +14,16 @@ import { authedFetch } from '../../lib/useApi';
  */
 
 interface SyncStatus {
-  state: 'synced' | 'pending' | 'error';
+  state: "synced" | "pending" | "error";
   outboxDepth: number;
   failed: number;
   lastSuccessAt: string | null;
 }
 
 const STYLES = {
-  synced: 'bg-present-soft/10 text-present',
-  pending: 'bg-absent-soft/10 text-absent',
-  error: 'bg-leave-soft/10 text-leave',
+  synced: "bg-present-soft/10 text-present",
+  pending: "bg-absent-soft/10 text-absent",
+  error: "bg-leave-soft/10 text-leave",
 } as const;
 
 /**
@@ -41,9 +41,9 @@ const STYLES = {
  * it. The dot is reinforcement, which is what colour should be.
  */
 const ON_FILL_DOT = {
-  synced: 'bg-present-soft',
-  pending: 'bg-absent-soft',
-  error: 'bg-leave-soft',
+  synced: "bg-present-soft",
+  pending: "bg-absent-soft",
+  error: "bg-leave-soft",
 } as const;
 
 /**
@@ -65,7 +65,7 @@ let latest: SyncStatus | null = null;
 
 async function pollOnce(): Promise<void> {
   try {
-    latest = await authedFetch<SyncStatus>('/sync/status');
+    latest = await authedFetch<SyncStatus>("/sync/status");
     for (const listener of listeners) listener(latest);
   } catch {
     // A failed poll is not itself a sync error — the pill keeps its last known state
@@ -101,8 +101,11 @@ export function SyncPill({
    * backgrounds have no colour treatment in common.
    */
   onFill = false,
+  /** True in the collapsed sidebar rail, where 68px leaves no room for the word. */
+  compact = false,
 }: {
   onFill?: boolean;
+  compact?: boolean;
 } = {}) {
   const [status, setStatus] = useState<SyncStatus | null>(latest);
   const [retrying, setRetrying] = useState(false);
@@ -112,17 +115,42 @@ export function SyncPill({
   if (!status) return null;
 
   const label =
-    status.state === 'synced'
-      ? 'Synced'
-      : status.state === 'error'
-        ? 'Sync error'
+    status.state === "synced"
+      ? "Synced"
+      : status.state === "error"
+        ? "Sync error"
         : `${status.outboxDepth} pending`;
+
+  /*
+   * THE COLLAPSED RAIL.
+   *
+   * 68px has no room for the word, so on screen the dot carries the state alone. That
+   * would be colour-as-only-cue if the word were simply dropped — it is not: `title`
+   * surfaces it on hover and the sr-only span keeps role="status" announcing "Synced",
+   * "3 pending" or "Sync error" exactly as the full pill does.
+   *
+   * Retry is dropped rather than shrunk. There is no button legible at this width, and
+   * the state that needs it is one click on the rail toggle away from being readable.
+   */
+  if (compact) {
+    return (
+      <span
+        role="status"
+        title={label}
+        className={`mx-auto flex h-7 w-7 items-center justify-center ${STYLES[status.state]}`}
+      >
+        {/* Larger than the 6px dot on the full pill: here it is the entire visual. */}
+        <span aria-hidden="true" className="h-2 w-2 rounded-pill bg-current" />
+        <span className="sr-only">{label}</span>
+      </span>
+    );
+  }
 
   return (
     <div className="flex items-center gap-2">
       <span
         className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-label font-medium ${
-          onFill ? 'bg-white/10 text-white' : STYLES[status.state]
+          onFill ? "bg-white/10 text-white" : STYLES[status.state]
         }`}
         // Announced when it changes, so a backlog appearing is not sighted-only.
         role="status"
@@ -145,19 +173,19 @@ export function SyncPill({
           className={`h-1.5 w-1.5 shrink-0 rounded-pill ${
             onFill
               ? `${ON_FILL_DOT[status.state]} ring-1 ring-white/40`
-              : 'bg-current'
+              : "bg-current"
           }`}
         />
         {label}
       </span>
 
-      {status.state !== 'synced' && (
+      {status.state !== "synced" && (
         <button
           type="button"
           disabled={retrying}
           onClick={() => {
             setRetrying(true);
-            void authedFetch('/sync/retry', { method: 'POST' })
+            void authedFetch("/sync/retry", { method: "POST" })
               .catch(() => {})
               // Re-read straight away rather than leaving the old count on screen for
               // up to thirty seconds after the person asked for it to be cleared.
@@ -169,9 +197,9 @@ export function SyncPill({
            * over the brand field and invisible over the desktop header's pale surface —
            * where this pill also renders. It was unconditional.
            */
-          className={`btn btn-ghost btn-sm ${onFill ? 'btn-on-fill' : ''}`}
+          className={`btn btn-ghost btn-sm ${onFill ? "btn-on-fill" : ""}`}
         >
-          {retrying ? 'Retrying…' : 'Retry now'}
+          {retrying ? "Retrying…" : "Retry now"}
         </button>
       )}
     </div>
