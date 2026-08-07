@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 
 /**
  * DESIGN_PROMPT.md §4 — Drawer.
@@ -12,6 +13,21 @@ import { useEffect, useRef } from "react";
  * showModal() in 15.4 and a good share of the field devices this app targets are older
  * Androids running an older WebView, where a native <dialog> renders inline and the
  * page stays interactive behind it.
+ *
+ * IT IS PORTALED TO <body>, AND THAT IS NOT TIDINESS — it is the only thing that makes
+ * `position: fixed` mean "the viewport" here.
+ *
+ * A fixed element is positioned against its nearest ancestor that establishes a containing
+ * block, and FOUR ordinary CSS properties do that: `transform`, `perspective`, `filter` and
+ * `backdrop-filter`. This app uses three of them on elements that wrap real content —
+ * `.glass-header` is a backdrop-filter, and every `<Reveal>` on the landing page sets both
+ * a perspective and an animated transform.
+ *
+ * Rendered in place inside either of those, the sheet stops being a modal: it is clipped
+ * into the header strip or into a row of buttons, and the scrim — `absolute inset-0` within
+ * it — covers only that box, so the page behind stays clickable and a second sheet can be
+ * opened on top of the first. It looks like a rendering glitch rather than a positioning
+ * rule, which is exactly why it is worth a paragraph.
  */
 export function Drawer({
   open,
@@ -77,7 +93,14 @@ export function Drawer({
 
   if (!open) return null;
 
-  return (
+  /*
+   * No document to portal into: the server render, and the client's first pass before
+   * hydration. Both are unreachable in practice — every caller opens this from a click —
+   * but createPortal throws rather than degrading, and a crashed render is a blank page.
+   */
+  if (typeof document === "undefined") return null;
+
+  return createPortal(
     <div className="fixed inset-0 z-50">
       <button
         type="button"
@@ -120,6 +143,7 @@ export function Drawer({
           </footer>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

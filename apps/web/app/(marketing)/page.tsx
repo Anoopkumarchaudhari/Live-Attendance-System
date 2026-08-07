@@ -2,6 +2,7 @@ import Link from 'next/link';
 import type { Metadata } from 'next';
 import { env } from '../../lib/env';
 import { AnimatedTagline } from '../../components/marketing/AnimatedTagline';
+import { InstallButton } from '../../components/pwa/InstallButton';
 import { Reveal, RevealGroup, RevealItem } from '../../components/motion/Reveal';
 
 export const metadata: Metadata = {
@@ -129,6 +130,19 @@ export default function LandingPage() {
             >
               Sign in
             </Link>
+            {/*
+             * Third, and SECONDARY — not primary.
+             *
+             * Installing is not the first thing a new visitor should do: the app is
+             * useless without an account, and an icon on a home screen that opens a
+             * sign-up form is a worse first run than the sign-up form itself. It sits
+             * beside the two account actions rather than above them, and the band lower
+             * down the page makes the full case once somebody has read what this is.
+             *
+             * `flex-wrap` on the row is what makes a third button safe here: on a narrow
+             * phone it drops to its own line instead of squeezing the other two.
+             */}
+            <InstallButton label="Install app" className="btn btn-secondary btn-lg" />
           </div>
         </Reveal>
 
@@ -210,6 +224,52 @@ export default function LandingPage() {
             </RevealItem>
           </RevealGroup>
         </div>
+      </section>
+
+      {/* ---------------------------------------------------------------- §7e */}
+      {/*
+       * "Put it on your phone", last on the page and on the plain surface rather than the
+       * raised band above it — so it reads as the closing action, not a fifth feature.
+       *
+       * IT SAYS WHAT IT IS INSTEAD OF SHOWING STORE BADGES. There is no App Store or Play
+       * listing to link to, and an Apple-shaped badge that leads to a web page would be a
+       * lie told in the most recognisable visual language available. The sentence does the
+       * work the badge would have done, honestly: no store, no download, works on all of
+       * them.
+       */}
+      <section className="mx-auto max-w-6xl px-6 py-16">
+        <Reveal soft>
+          <div className="flex flex-col items-start gap-6 rounded-card border border-line bg-surface p-6 sm:p-8 md:flex-row md:items-center md:justify-between">
+            <div className="max-w-xl">
+              <h2 className="text-2xl font-semibold tracking-tight text-ink">
+                Put it on your phone
+              </h2>
+              <p className="mt-2 text-body leading-relaxed text-ink3">
+                {env.NEXT_PUBLIC_APP_NAME} installs from this page onto an iPhone, iPad,
+                Android phone, Windows PC or Mac — its own icon, full screen, opening even
+                when there is no signal. No app store and nothing to download.
+              </p>
+            </div>
+            {/*
+             * THE BUTTON FIRST, the page second.
+             *
+             * On Android, Windows and a Mac running Chrome or Edge this installs in one
+             * tap and /install is never needed. Everywhere else the button opens the steps
+             * for that exact device, which is the same thing /install would have shown —
+             * so the link below it is not a fallback. It is the SHAREABLE form: the URL an
+             * owner sends to thirty people, none of whose devices they are holding.
+             */}
+            <div className="flex shrink-0 flex-col items-start gap-2">
+              <InstallButton className="btn btn-primary btn-lg" />
+              <Link
+                href="/install"
+                className="text-body text-ink3 underline underline-offset-2 hover:text-brand-ink"
+              >
+                Steps for every device
+              </Link>
+            </div>
+          </div>
+        </Reveal>
       </section>
     </>
   );

@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import { env } from '../../lib/env';
+import { InstallButton } from '../pwa/InstallButton';
 
 /**
  * Platform identity, top-left (§8.1). The tenant identity that sits top-right in the
@@ -53,6 +54,29 @@ export function SiteHeader() {
         </Link>
 
         <nav className="flex items-center gap-2" aria-label="Account">
+          {/*
+           * THE INSTALL BUTTON, and it is `sm:` and up ONLY.
+           *
+           * Not a preference — an arithmetic constraint. This bar already runs about 45px
+           * short at 360px with two buttons on it, which is why the wordmark beside the
+           * logo disappears below 360 and why "Create an account" shortens to "Sign up".
+           * A third control here would push the row into wrapping on every common Android
+           * width, and `.btn` grows a two-line label rather than overflowing — so the
+           * header would silently become two rows tall on the phones that matter most.
+           *
+           * Nothing is lost on those phones. They get the install offer in four other
+           * places, all of which have room for it: the hero button below the fold-line,
+           * the "Put it on your phone" band, the footer link, and the bottom banner that
+           * appears four seconds in. A phone is the one device where this app is
+           * IMPOSSIBLE to miss; the header is where it is merely convenient.
+           *
+           * `btn-on-fill` because this sits on the glass header's brand field, where the
+           * plain ghost's near-white hover and near-black label are both unreadable.
+           */}
+          <InstallButton
+            label="Install"
+            className="btn btn-ghost btn-on-fill btn-sm hidden whitespace-nowrap sm:inline-flex"
+          />
           <Link
             href="/employee/login"
             className="btn btn-ghost btn-on-fill btn-sm whitespace-nowrap"

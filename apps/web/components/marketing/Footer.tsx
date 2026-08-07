@@ -38,6 +38,36 @@ export function Footer() {
           <p className="mt-3 text-body text-ink3">by {env.NEXT_PUBLIC_FOUNDER_NAME}</p>
 
           {/*
+           * THE PERMANENT WAY TO THE INSTALL PAGE.
+           *
+           * The install banner is the loud route and it is not enough on its own: it is
+           * dismissible, it is suppressed for a month afterwards, and it never appears at
+           * all on the browsers that most need the instructions — Safari on a Mac, Firefox
+           * anywhere, and every in-app browser a link gets opened in. A footer link is on
+           * every marketing page, costs nothing, and is somewhere an owner can find again
+           * when they are asked "how do I get this on my phone" for the fourth time.
+           */}
+          <Link
+            href="/install"
+            className="mt-4 inline-flex items-center gap-2 text-body text-ink3 underline underline-offset-2 hover:text-brand-ink"
+          >
+            <svg
+              viewBox="0 0 20 20"
+              className="h-4 w-4 shrink-0"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={1.6}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              {/* A download arrow into a tray — the one glyph that reads as "get this". */}
+              <path d="M10 3v9m0 0 3.5-3.5M10 12 6.5 8.5M3.5 13.5v2A1.5 1.5 0 0 0 5 17h10a1.5 1.5 0 0 0 1.5-1.5v-2" />
+            </svg>
+            Get the app
+          </Link>
+
+          {/*
            * A blank URL removes its icon entirely — §7's Definition of Done tests that,
            * and it is why this renders nothing at all rather than a row of dead links
            * when nobody has configured a profile yet.

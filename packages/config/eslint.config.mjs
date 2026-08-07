@@ -81,6 +81,38 @@ export default tseslint.config(
         // Global since Node 18 and used by the Phase 7 verification script.
         fetch: 'readonly',
         Response: 'readonly',
+        // The icon generator decodes and re-encodes PNGs by hand.
+        Buffer: 'readonly',
+      },
+    },
+  },
+
+  /**
+   * The service worker, which runs in NEITHER of the two environments above.
+   *
+   * public/sw.js is a classic worker script: no bundler, no imports, no DOM, and no
+   * `window` — the global object is `self`, and the Cache and Fetch APIs hang off it. It
+   * is plain JavaScript rather than TypeScript because it is served verbatim from
+   * public/, so `no-undef` is live for it and would flag every one of those globals.
+   *
+   * Declared here rather than with an `/* eslint-env serviceworker *\/` comment in the
+   * file: those comments are ignored under flat config and become errors in ESLint 10.
+   *
+   * The list is deliberately EXACT rather than the whole worker environment. Anything
+   * this worker reaches for that is not on it is a genuine mistake — most likely code
+   * copied from a page, which is how a service worker ends up referencing `document`
+   * and failing to install with no message anywhere.
+   */
+  {
+    files: ['**/public/sw.js'],
+    languageOptions: {
+      globals: {
+        self: 'readonly',
+        caches: 'readonly',
+        fetch: 'readonly',
+        Response: 'readonly',
+        URL: 'readonly',
+        setTimeout: 'readonly',
       },
     },
   },

@@ -8,6 +8,7 @@ import { SyncPill } from "./SyncPill";
 import { NAV_ICONS, type NavIconName } from "./NavIcons";
 import { SignOutButton } from "./SignOutButton";
 import { Drawer } from "../ui/Drawer";
+import { InstallButton } from "../pwa/InstallButton";
 
 /**
  * DESIGN_PROMPT.md §3.1 — the console shell.
@@ -624,6 +625,33 @@ export function AppShell({
               </div>
             }
           >
+            {/*
+             * INSTALL, at the top of the sheet and above the destinations.
+             *
+             * This is the single most valuable place in the product to offer it. Everyone
+             * else who sees an install prompt is a visitor reading a marketing page; the
+             * person here is signed in, standing somewhere with their phone out, and about
+             * to do this again tomorrow morning and every morning after. They are the user
+             * the installed copy is FOR.
+             *
+             * It renders nothing at all once the app is installed — see InstallButton —
+             * so this is not a permanent row in a menu people open every day.
+             *
+             * `fallback="navigate"` is REQUIRED here, not a preference. This sheet is a
+             * Drawer; the button's default fallback opens another Drawer, and two of them
+             * nested means two focus traps fighting and two body-scroll locks — the inner
+             * one's cleanup restores `overflow` to the outer one's `hidden`, leaving the
+             * page unscrollable after both are closed.
+             */}
+            <InstallButton
+              className="btn btn-secondary btn-block"
+              // The rule and the spacing belong to the button, so both disappear with it
+              // once the app is installed rather than leaving a divider over nothing.
+              wrapperClassName="mb-4 border-b border-line pb-4"
+              fallback="navigate"
+              label="Install app"
+            />
+
             {/*
              * Guarded, because the More tab no longer implies there is anything left
              * over: a console whose pages all fit in the bar still opens this sheet, for

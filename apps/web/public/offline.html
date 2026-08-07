@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#042D45" />
+    <title>Offline</title>
+
+    <!--
+      EVERY BYTE OF THIS PAGE IS IN THIS FILE, and that is the entire point.
+
+      It is served by the service worker at the moment the network is gone, so it cannot
+      reference globals.css, cannot pull a font, and cannot load a logo — any of those
+      would resolve to a failed request and render this as unstyled text on white. That
+      also rules out making it a Next route: a page under app/ arrives with a stylesheet
+      link and a chunk graph, both of which need the network this page exists to survive.
+
+      The colours are hand-copied from globals.css §1.2 rather than read from it. They are
+      the only duplicate of those values in the project, and the trade is deliberate — a
+      shared token is worth less than a fallback page that is guaranteed to render.
+    -->
+    <style>
+      :root {
+        color-scheme: light;
+        --canvas: #c9cfd4;
+        --surface: #e8ebee;
+        --line: #b7c0c7;
+        --ink: #16191c;
+        --ink2: #40484d;
+        --ink3: #626b70;
+        --brand: #3d6fa5;
+        --brand-sub: #5b87b8;
+        --absent-soft: #c0a050;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color-scheme: dark;
+          --canvas: #12171b;
+          --surface: #1b2228;
+          --line: #2e383f;
+          --ink: #e6ebef;
+          --ink2: #bac4cb;
+          --ink3: #93a0a8;
+        }
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        /* The system stack, matching the app: a webfont is a network request. */
+        font-family:
+          -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+          sans-serif;
+        background: var(--canvas);
+        color: var(--ink);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      main {
+        width: 100%;
+        max-width: 26rem;
+        padding: 32px 24px;
+        text-align: center;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+      }
+
+      /* The precached icon. If even this is missing the alt text carries the meaning. */
+      img {
+        width: 64px;
+        height: 64px;
+        margin-bottom: 20px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+      }
+
+      p {
+        margin: 12px 0 0;
+        font-size: 14px;
+        line-height: 1.55;
+        color: var(--ink2);
+      }
+
+      /*
+        THE ONE THING SOMEONE STANDING AT A GATE NEEDS TO KNOW.
+
+        Amber, bordered, and phrased as reassurance rather than a warning: the person
+        reading this is usually mid-punch and their first thought is "did that count?".
+        The API queues and replays writes it accepted; what it cannot do is accept one it
+        never received. Saying so plainly here is better than letting them tap eight times.
+      */
+      .note {
+        margin-top: 20px;
+        padding: 12px 14px;
+        text-align: left;
+        font-size: 13px;
+        line-height: 1.5;
+        color: var(--ink2);
+        background: rgba(192, 160, 80, 0.12);
+        border-left: 3px solid var(--absent-soft);
+        border-radius: 0 10px 10px 0;
+      }
+
+      button {
+        margin-top: 24px;
+        min-height: 44px;
+        padding: 0 24px;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 600;
+        color: #fff;
+        background: var(--brand);
+        border: 2px solid var(--brand-sub);
+        border-radius: 999px;
+        cursor: pointer;
+      }
+
+      button:focus-visible {
+        outline: 2px solid var(--brand-sub);
+        outline-offset: 2px;
+      }
+
+      .status {
+        margin-top: 14px;
+        font-size: 12px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--ink3);
+      }
+    </style>
+  </head>
+
+  <body>
+    <main>
+      <img src="/icons/icon-192.png" alt="" width="64" height="64" />
+      <h1>You are offline</h1>
+      <p>
+        This screen could not be loaded because the device has no connection. Everything
+        already open keeps working.
+      </p>
+
+      <div class="note">
+        <strong>About a punch you just made:</strong> if it reached the server it is
+        recorded and will sync on its own. If it did not, nothing was saved — check in
+        again once you are back online.
+      </div>
+
+      <button type="button" onclick="location.reload()">Try again</button>
+      <p class="status" id="status" role="status">Waiting for a connection…</p>
+    </main>
+
+    <script>
+      /*
+       * Reload the moment the connection returns, rather than making somebody watch the
+       * page and press the button. `online` fires on the interface coming back, which is
+       * not the same as the server being reachable — so the reload may land here again,
+       * and that is fine: it costs one failed request and it is right far more often than
+       * it is wrong.
+       */
+      var status = document.getElementById('status');
+
+      function reflect() {
+        if (navigator.onLine) {
+          status.textContent = 'Connection found — reloading…';
+          location.reload();
+        } else {
+          status.textContent = 'Waiting for a connection…';
+        }
+      }
+
+      window.addEventListener('online', reflect);
+      window.addEventListener('offline', reflect);
+    </script>
+  </body>
+</html>

@@ -53,7 +53,31 @@ pnpm typecheck
 pnpm lint
 pnpm test              # needs Docker: the isolation test boots a real postgres:16
 pnpm guard:timezone    # no IANA zone literals outside companies.timezone
+
+# Against a running server, after `pnpm --filter @liveattendance/web build && start`:
+pnpm --filter @liveattendance/web verify:pwa http://127.0.0.1:3000
 ```
+
+## Installing it as an app
+
+The web app installs onto a phone, tablet or desktop from the site itself — no
+app store, no download. There is an **Install** button in the site header, in the
+landing hero, on **`/install`** and in the console's More menu. Clicking it opens
+the browser's install dialog where one exists, and the exact steps for that device
+where one does not — so it does something on every browser rather than being
+absent on the ones that need it most.
+
+Android, Windows and macOS install in one tap from Chrome or Edge. **iPhone and
+iPad cannot be prompted at all** — there is no install API on iOS, only Safari
+can add to the Home Screen, and Chrome or an in-app browser such as WhatsApp
+cannot. `/install` says so rather than showing steps that will not work.
+
+Offline, the installed app opens and explains itself. It does **not** queue
+punches — that queue is the API's (`apps/api/src/offline/`), deliberately, so
+attendance has one source of truth.
+
+Full detail, including the caching rules and how updates reach installed devices:
+[apps/web/PWA.md](apps/web/PWA.md).
 
 ## The three database roles
 

@@ -54,6 +54,50 @@ const config: NextConfig = {
     ];
   },
 
+  /**
+   * THE SERVICE WORKER MUST NOT BE CACHED, and this is the one header that can strand a
+   * fleet of installed phones on an old build.
+   *
+   * sw.js is a static file under public/, so by default it is served the way every other
+   * static file is — cacheable. A browser holding a cached copy never re-fetches it, never
+   * notices the bytes changed, and therefore never installs the new worker. The update
+   * mechanism in useServiceWorker.ts is built entirely on the browser byte-comparing this
+   * file, and a cached response defeats all of it. Nobody sees a symptom: the app keeps
+   * working, on last month's code, indefinitely.
+   *
+   * Browsers do cap service-worker script caching at 24 hours regardless, so the worst case
+   * without this is a day's delay rather than forever — but a day is still a day, and the
+   * cap is a safety net rather than a guarantee.
+   *
+   * The same applies to the offline page and the manifest for weaker reasons: both are
+   * small, both are read at moments when being stale is confusing, and neither is on a hot
+   * path where a revalidation round trip costs anything.
+   */
+  async headers() {
+    const noStore = {
+      key: 'Cache-Control',
+      value: 'public, max-age=0, must-revalidate',
+    };
+
+    return [
+      {
+        source: '/sw.js',
+        headers: [
+          noStore,
+          /**
+           * Lets a worker served from /sw.js control the whole origin. It already can —
+           * scope defaults to the script's own directory, which for a root-level file is
+           * '/' — but stating it means moving the file later fails loudly at registration
+           * rather than silently narrowing what the worker sees.
+           */
+          { key: 'Service-Worker-Allowed', value: '/' },
+        ],
+      },
+      { source: '/offline.html', headers: [noStore] },
+      { source: '/manifest.webmanifest', headers: [noStore] },
+    ];
+  },
+
   webpack(webpackConfig, { isServer }) {
     webpackConfig.resolve.extensionAlias = {
       ...webpackConfig.resolve.extensionAlias,
