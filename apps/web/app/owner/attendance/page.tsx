@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AttendanceTable,
   type AttendanceRow,
@@ -11,14 +11,48 @@ import {
 } from "../../../components/attendance/EyeDialog";
 import {
   PeriodFilter,
-  todayPeriod,
+  periodOf,
   type Period,
 } from "../../../components/console/PeriodFilter";
+import {
+  StatusFilter,
+  matchesStatus,
+  tallyByStatus,
+} from "../../../components/console/StatusFilter";
+import {
+  ALL_EMPLOYEES,
+  EmployeeFilter,
+  type FilterableEmployee,
+} from "../../../components/console/EmployeeFilter";
 import { Drawer } from "../../../components/ui/Drawer";
-import { Button } from "../../../components/ui/primitives";
+import type { DayStatus } from "@liveattendance/shared";
+import { Button, DAY_STATUS_LABEL } from "../../../components/ui/primitives";
 import { useAlert } from "../../../components/ui/AlertDialog";
 import { authedFetch, formatTime, useApi } from "../../../lib/useApi";
-import { formatDate, weekdayName } from "../../../lib/dates";
+import { downloadCsv } from "../../../lib/csv";
+import {
+  attendanceCsv,
+  attendanceFilename,
+} from "../../../lib/attendanceCsv";
+import { whenLogoReady } from "../../../lib/print";
+import { DownloadMenu } from "../../../components/console/DownloadMenu";
+import {
+  AttendanceDocument,
+  type AttendanceDocumentData,
+} from "../../../components/console/AttendanceDocument";
+import { PrintSheet } from "../../../components/console/PrintSheet";
+import { GroupByFilter } from "../../../components/console/GroupByFilter";
+import {
+  flattenGroups,
+  groupAttendance,
+  type GroupBy,
+} from "../../../lib/attendanceGroups";
+import {
+  formatDate,
+  instantFromLocalTime,
+  timeInZone,
+  weekdayName,
+} from "../../../lib/dates";
 
 /**
  * §8.5 — the attendance table.
@@ -56,7 +90,48 @@ export default function AttendancePage() {
     `/owner/attendance${query}`,
   );
 
+  /**
+   * The two narrowing filters, applied over rows the period has ALREADY fetched.
+   *
+   * Client-side on purpose. The period is the expensive axis — it decides how much data
+   * crosses the wire — and these two only decide how much of it is drawn. Sending them
+   * to the server would cost a round trip per checkbox and make the counts on the chips
+   * impossible, since a server returning only matches cannot say how many it left out.
+   */
+  const [statuses, setStatuses] = useState<Set<string>>(() => new Set());
+  const [employeeId, setEmployeeId] = useState<string>(ALL_EMPLOYEES);
+  /**
+   * How the surviving rows are ARRANGED — a different question from which rows there
+   * are, which is why it is a separate control rather than another filter.
+   *
+   * Ungrouped by default: the API already returns newest-date-first, which is the right
+   * shape for the morning question ("who is in"), and a screen that opened pre-grouped
+   * would be answering a question nobody asked yet.
+   */
+  const [groupBy, setGroupBy] = useState<GroupBy>("none");
+
+  /**
+   * The roster, for the employee dropdown — see EmployeeFilter for why it is not built
+   * from the rows on screen. Silent: this is a filter's option list, and a screen whose
+   * table loaded fine should not raise a dialog because the dropdown did not.
+   */
+  const roster = useApi<{ employees: FilterableEmployee[] }>(
+    "/owner/employees",
+    { silent: true },
+  );
+
+  /**
+   * The letterhead for the printed sheet. Silent and unblocking: a download whose logo
+   * or company name did not arrive is a download missing its letterhead, which is a far
+   * smaller problem than a dialog on a screen nobody asked to print from.
+   */
+  const profile = useApi<{
+    company: { name: string; companyCode: string; logoUrl: string | null };
+  }>("/owner/profile", { silent: true });
+
   const [editing, setEditing] = useState<AttendanceRow | null>(null);
+  /** Which day's reason is being written. Separate from `editing` — see ReasonDrawer. */
+  const [explaining, setExplaining] = useState<AttendanceRow | null>(null);
 
   /**
    * The eye. Two pieces of state, and they are not the same thing: `inspecting` is
@@ -75,6 +150,121 @@ export default function AttendancePage() {
    * showing a month would sign several hundred links to draw an icon nobody pressed.
    * The row already carries `hasPhoto`, which is all the icon itself needs to know.
    */
+  /**
+   * FACETED, in the order the two filters actually compose.
+   *
+   * The employee filter narrows first, and the status counts are taken from THAT — so
+   * ticking nobody shows the whole company's tally, and picking one person re-counts
+   * for them. Counting before the employee filter would tell an owner looking at one
+   * employee that there are nine absences, meaning nine somewhere in the company.
+   *
+   * The status filter is deliberately NOT reflected in its own counts: a chip that
+   * reads "Absent 3" while unticked has to still read 3 once ticked, or the number
+   * changes under the click that was supposed to select it.
+   */
+  const byEmployee = useMemo(
+    () =>
+      (data?.rows ?? []).filter(
+        (row) => employeeId === ALL_EMPLOYEES || row.userId === employeeId,
+      ),
+    [data, employeeId],
+  );
+
+  const counts = useMemo(() => tallyByStatus(byEmployee), [byEmployee]);
+
+  const rows = useMemo(
+    () => byEmployee.filter((row) => matchesStatus(statuses, row.dayStatus)),
+    [byEmployee, statuses],
+  );
+
+  const groups = useMemo(() => groupAttendance(rows, groupBy), [rows, groupBy]);
+
+  /*
+   * THE EXPORTS FOLLOW THE GROUPING. A file whose rows are in a different order from
+   * the table it was downloaded from is the kind of difference nobody notices until
+   * they are comparing the two side by side and cannot make them agree.
+   */
+  const orderedRows = useMemo(() => flattenGroups(groups, rows), [groups, rows]);
+
+  /**
+   * The download, built from `rows` — the FILTERED ones.
+   *
+   * No request and no spinner: the data is already here, so the file is whatever the
+   * table is showing at the moment the button is pressed. That is the guarantee worth
+   * having — an export that quietly ignored the status chips would be wrong in a way
+   * nobody checks until they have already sent it to somebody.
+   */
+  const chosenEmployee = roster.data?.employees.find((e) => e.id === employeeId) ?? null;
+
+  const downloadCsvFile = useCallback(() => {
+    if (!data) return;
+
+    downloadCsv(
+      attendanceFilename({
+        from: data.period.from,
+        to: data.period.to,
+        employeeName: chosenEmployee?.name ?? null,
+        statuses,
+      }),
+      attendanceCsv(orderedRows, {
+        withEmployee: true,
+        formatTime: (iso) => formatTime(iso, data.timezone),
+      }),
+    );
+  }, [data, chosenEmployee, statuses, orderedRows]);
+
+  /**
+   * The PDF, via the browser's own "Save as PDF" — the same path the payslip and the
+   * payroll register take, so there is no PDF library in the bundle.
+   *
+   * The document is mounted only while it is being printed. Leaving it in the DOM would
+   * mean the NEXT print on this page — a payslip opened from anywhere, a Ctrl+P — came
+   * out with a month of somebody's attendance stapled behind it.
+   */
+  const [sheet, setSheet] = useState<AttendanceDocumentData | null>(null);
+
+  const downloadPdf = useCallback(() => {
+    if (!data) return;
+    setSheet({
+      company: {
+        name: profile.data?.company.name ?? "",
+        companyCode: profile.data?.company.companyCode ?? "",
+        logoUrl: profile.data?.company.logoUrl ?? null,
+      },
+      period: data.period,
+      // Flattened rows for the totals and the empty check; `groups` for the layout.
+      rows: orderedRows,
+      groups,
+      employeeName: chosenEmployee?.name ?? null,
+      statuses: [...statuses],
+      timezone: data.timezone,
+      formatTime: (iso) => formatTime(iso, data.timezone),
+      withEmployee: true,
+    });
+  }, [data, profile.data, orderedRows, groups, chosenEmployee, statuses]);
+
+  /*
+   * `afterprint` rather than the return of print(): the call blocks until the dialog
+   * closes in some engines and returns immediately in others, and unmounting the
+   * document while a preview is still open prints blank sheets.
+   */
+  useEffect(() => {
+    if (!sheet) return;
+    let cancelled = false;
+
+    const done = () => setSheet(null);
+    window.addEventListener("afterprint", done);
+
+    void whenLogoReady(sheet.company.logoUrl).then(() => {
+      if (!cancelled) window.print();
+    });
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("afterprint", done);
+    };
+  }, [sheet]);
+
   const inspect = useCallback(
     (row: AttendanceRow) => {
       setInspecting(row);
@@ -127,10 +317,19 @@ export default function AttendancePage() {
    * stays on whatever was asked for, so the filter never looks ignored, even though
    * the rows underneath are still the previous period's until the new ones land.
    */
-  const shown = period ?? todayPeriod(data.today);
+  const shown = period ?? periodOf(data.period.from, data.period.to, data.today);
 
   return (
-    <div className="space-y-6">
+    /*
+     * `print:hidden` on the whole screen, with the document as its SIBLING below.
+     *
+     * The console chrome already opts out of print — the header, the rail, the tab bar
+     * each carry it — but the page's own body did not, so a download printed the filters,
+     * the cards, the Correct buttons and the browser's URL footer, and the document
+     * behind all of that. Which is how the salary screens have always done it; this one
+     * simply never got the wrapper.
+     */
+    <div className="space-y-6 print:hidden">
       <header>
         <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
           Attendance
@@ -149,19 +348,82 @@ export default function AttendancePage() {
 
       {/* No "jump to today" button beside this: the Today segment already IS that,
           and two controls doing one thing is how they end up disagreeing. */}
-      <PeriodFilter period={shown} onChange={setPeriod} today={data.today} />
+      <PeriodFilter
+        period={shown}
+        onChange={setPeriod}
+        today={data.today}
+        /*
+         * The employee dropdown rides in the period row's `actions` slot rather than
+         * beside it. Both are "which rows", both are one line tall, and two flex-wrap
+         * rows wrap independently — a sibling would drop to its own line the moment the
+         * console narrowed, while these stay in one row and wrap together.
+         */
+        actions={
+          <>
+            <EmployeeFilter
+              employees={roster.data?.employees ?? []}
+              value={employeeId}
+              onChange={setEmployeeId}
+              loading={roster.loading && !roster.data}
+            />
+            {/*
+              The button NAMES ITS COUNT, so what the file will contain is legible before
+              it lands rather than after — the same reason the payroll download names its
+              period. It is the only honest way to show that the chips above narrowed it.
+
+              Disabled at zero: an export of nothing is a file with a header row, which
+              looks like a broken download rather than an empty filter.
+            */}
+            <DownloadMenu
+              label={`Download ${rows.length} ${rows.length === 1 ? "day" : "days"}`}
+              disabled={rows.length === 0}
+              options={[
+                {
+                  key: "excel",
+                  label: "Excel (CSV)",
+                  hint: "Opens in Excel or Sheets. Sort it, total it, paste it.",
+                  onSelect: downloadCsvFile,
+                },
+                {
+                  key: "pdf",
+                  label: "PDF",
+                  hint: "A sheet to file or hand over, with your letterhead.",
+                  onSelect: downloadPdf,
+                },
+              ]}
+            />
+          </>
+        }
+      />
+
+      {/* Two rows of controls, and the split is meaningful: the first says WHICH days,
+          the second says how to arrange them. */}
+      <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
+        <StatusFilter selected={statuses} onChange={setStatuses} counts={counts} />
+        <GroupByFilter value={groupBy} onChange={setGroupBy} />
+      </div>
 
       <AttendanceTable
-        rows={data.rows}
+        rows={rows}
+        groups={groups}
         formatTime={(iso) => formatTime(iso, data.timezone)}
         onCorrect={setEditing}
         onInspect={inspect}
+        onReason={setExplaining}
+        /*
+         * "Nothing matches" and "nothing happened" are different answers, and only one
+         * of them is fixed by changing a filter. Saying the period is empty while a
+         * status chip is quietly excluding every row is how somebody concludes their
+         * staff did not come in.
+         */
         emptyMessage={
-          shown.from === shown.to
-            ? shown.from === data.today
-              ? "Nobody has been recorded yet today."
-              : `Nothing was recorded on ${shown.from}.`
-            : `Nothing was recorded between ${shown.from} and ${shown.to}.`
+          byEmployee.length > 0 || data.rows.length > 0
+            ? "No days match these filters. Clear one to see more."
+            : shown.from === shown.to
+              ? shown.from === data.today
+                ? "Nobody has been recorded yet today."
+                : `Nothing was recorded on ${shown.from}.`
+              : `Nothing was recorded between ${shown.from} and ${shown.to}.`
         }
       />
 
@@ -177,18 +439,57 @@ export default function AttendancePage() {
       />
 
       <EditDrawer
+        /*
+         * Keyed on the row so the drawer REMOUNTS per correction. Its check-in field is
+         * seeded from the row it opens on, and a `useState` initialiser runs once per
+         * mount — without this the second correction of a session opens holding the
+         * first one's time, which is the worst possible default for this particular
+         * form.
+         */
+        key={editing?.id ?? "none"}
         row={editing}
+        // The row's times are instants; the field and the fix are wall-clock in the
+        // company's zone. Nothing here may fall back to the browser's.
+        timezone={data?.timezone ?? "UTC"}
         onClose={() => setEditing(null)}
         onSaved={() => {
           setEditing(null);
           reload();
         }}
       />
+
+      <ReasonDrawer
+        row={explaining}
+        onClose={() => setExplaining(null)}
+        onSaved={() => {
+          setExplaining(null);
+          reload();
+        }}
+      />
+
+      {/* Portalled to the body, so the `print:hidden` above cannot switch it off.
+          Mounted only while a download is in flight: window.print() needs it in the
+          DOM, and a later Ctrl+P must not find it still there. */}
+      {sheet && (
+        <PrintSheet>
+          <AttendanceDocument data={sheet} />
+        </PrintSheet>
+      )}
     </div>
   );
 }
 
-function EditDrawer({
+/**
+ * Why a day looks the way it does.
+ *
+ * A SEPARATE DRAWER FROM THE CORRECTION, deliberately, even though both are a text box
+ * and a Save. A correction changes what the record says happened and can only be made
+ * on the day itself; this explains what the record already says and is most often
+ * written weeks later, while payroll is being prepared. Folding them into one form
+ * would put a check-in time field in front of somebody who came to type "half day —
+ * dentist" against a Tuesday in March, and then refuse to save it.
+ */
+function ReasonDrawer({
   row,
   onClose,
   onSaved,
@@ -197,13 +498,163 @@ function EditDrawer({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const [firstIn, setFirstIn] = useState("");
+  const [text, setText] = useState("");
+  const [saving, setSaving] = useState(false);
+  const alert = useAlert();
+
+  const key = row?.id ?? "";
+  const existing = row?.reason?.text ?? "";
+
+  /*
+   * The box opens holding the day's CURRENT reason, so editing one is editing rather
+   * than retyping. Without this it opens on whatever was last typed into it — which,
+   * on a screen where an owner works down a column of absences, is the previous
+   * employee's explanation pre-filled against this one.
+   */
+  useEffect(() => {
+    setText(existing);
+  }, [existing, key]);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!row) return;
+    setSaving(true);
+    await alert.run(async () => {
+      await authedFetch(`/owner/attendance/${row.id}/reason`, {
+        method: "PUT",
+        body: { reason: text },
+      });
+      onSaved();
+    });
+    setSaving(false);
+  };
+
+  const clear = async () => {
+    if (!row) return;
+    setSaving(true);
+    await alert.run(async () => {
+      await authedFetch(`/owner/attendance/${row.id}/reason`, { method: "DELETE" });
+      onSaved();
+    });
+    setSaving(false);
+  };
+
+  return (
+    <Drawer
+      open={row !== null}
+      onClose={onClose}
+      title={row ? `Reason — ${row.name}` : ""}
+      footer={
+        <div className="flex gap-2">
+          {/*
+           * Removing is offered only where there is something to remove, and it is a
+           * secondary control rather than a danger one: this is a sentence, not a
+           * record of a decision, and treating a typo like a deletion of evidence
+           * teaches people to ignore the warning that matters.
+           */}
+          {existing ? (
+            <Button
+              variant="secondary"
+              className="flex-1"
+              onClick={() => void clear()}
+              disabled={saving}
+              disabledReason="Saving…"
+            >
+              Remove
+            </Button>
+          ) : (
+            <Button variant="secondary" className="flex-1" onClick={onClose}>
+              Cancel
+            </Button>
+          )}
+          <Button
+            type="submit"
+            form={`reason-${key}`}
+            className="flex-1"
+            disabled={saving}
+            disabledReason="Saving…"
+          >
+            {saving ? "Saving…" : "Save reason"}
+          </Button>
+        </div>
+      }
+    >
+      {row && (
+        <form
+          id={`reason-${key}`}
+          key={key}
+          onSubmit={submit}
+          className="space-y-4"
+        >
+          <p className="tnum text-body text-ink2">
+            {formatDate(row.workDate)} · {weekdayName(row.workDate)} ·{" "}
+            {row.dayStatus.replace("_", " ")}
+          </p>
+
+          <label className="block">
+            <span className="mb-1 block text-label font-medium text-ink2">
+              Reason
+            </span>
+            {/* A textarea, not an input: half of these are a sentence rather than two
+                words, and a single-line box scrolls the beginning out of sight exactly
+                when somebody is re-reading what they wrote. */}
+            <textarea
+              required
+              minLength={3}
+              maxLength={500}
+              rows={4}
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+              placeholder="Why was this day a half day, an absence or a leave?"
+              className="w-full border border-line bg-raised px-3 py-2 text-body text-ink"
+            />
+            <span className="mt-1 block text-label text-ink3">
+              Visible to the employee, and printed on the payroll register beside this
+              day. Any day can be explained, not just today.
+            </span>
+          </label>
+
+          {row.reason && (
+            <p className="text-label text-ink3">
+              Last written by {row.reason.by}.
+            </p>
+          )}
+        </form>
+      )}
+    </Drawer>
+  );
+}
+
+function EditDrawer({
+  row,
+  timezone,
+  onClose,
+  onSaved,
+}: {
+  row: AttendanceRow | null;
+  /** The company's zone. The field is wall-clock in it, and so is what gets sent. */
+  timezone: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  /**
+   * Seeded from the row, so the box opens showing the time it is about to change.
+   *
+   * It opened EMPTY, which meant an owner shaving two minutes off a check-in had to
+   * read the value off the row behind the drawer and retype it — for a field where the
+   * correct answer is almost always "what is there now, slightly different".
+   *
+   * The initialiser runs once per mount, which is why the caller keys this component on
+   * the row id. Correct here and nowhere else: keying the inner <form> (which is what
+   * the code did) remounts the DOM but not the state that feeds it.
+   */
+  const [firstIn, setFirstIn] = useState(() =>
+    row ? timeInZone(row.firstIn, timezone) : "",
+  );
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
   const alert = useAlert();
 
-  // Keyed on the row id so opening a different row resets the fields — without this
-  // the previous employee's correction time is pre-filled for the next one.
   const key = row?.id ?? "";
 
   const submit = async (event: React.FormEvent) => {
@@ -216,11 +667,48 @@ function EditDrawer({
      * showing, so it is passed through rather than replaced.
      */
     await alert.run(async () => {
-      await authedFetch(`/owner/attendance/${row.id}`, {
-        method: "PATCH",
-        body: { firstIn: new Date(firstIn).toISOString(), reason },
-      });
+      const result = await authedFetch<{ dayStatus: string | null }>(
+        `/owner/attendance/${row.id}`,
+        {
+          method: "PATCH",
+          body: {
+            /*
+             * THE DAY COMES FROM THE ROW, the time from the field.
+             *
+             * `new Date(firstIn)` used to do this off a datetime-local value, which
+             * parses in the BROWSER'S zone — so an owner travelling, or a laptop set to
+             * the wrong region, silently moved every punch they corrected by the offset
+             * between their device and the office. The row's own work_date and the
+             * company's zone are the only two facts that should decide this instant,
+             * and neither of them is on the device.
+             */
+            firstIn: instantFromLocalTime(row.workDate, firstIn, timezone),
+            reason,
+          },
+        },
+      );
       onSaved();
+
+      /*
+       * SAY WHAT THE CORRECTION DID TO THE DAY, not just that it saved.
+       *
+       * Moving a check-in re-runs the company's rules over the day, so the same edit
+       * can leave the standing alone or turn a half day into a present one — and that
+       * second outcome is the reason most corrections are made at all. The owner should
+       * not have to find the row again and read its chip to learn whether the thing
+       * they were trying to fix is fixed.
+       */
+      const status = result.dayStatus;
+      alert.show({
+        tone: "success",
+        title: "Correction saved",
+        message:
+          status && status in DAY_STATUS_LABEL
+            ? `${row.name} is now recorded as ${DAY_STATUS_LABEL[
+                status as DayStatus
+              ].toLowerCase()} for this day.`
+            : "The times have been corrected.",
+      });
     });
     setSaving(false);
   };
@@ -262,13 +750,30 @@ function EditDrawer({
             <span className="mb-1 block text-label font-medium text-ink2">
               Check-in time
             </span>
+            {/*
+              TIME ONLY, and pre-filled with what the row currently says.
+
+              It was a `datetime-local`, empty. Two problems, and the empty one was the
+              smaller: an owner correcting 12:16 to 12:14 had to retype the whole
+              date-and-time from scratch, having just read the value they were about to
+              re-enter off the row behind the drawer.
+
+              The date being editable at all was the real fault. Nothing good is on the
+              other side of it — moving a punch to another day is not a correction, and
+              `edit_today_only` refuses it anyway, so the only thing the date control
+              could produce was a 403 explaining that the thing it just let you do is not
+              allowed. The day comes from the row now and cannot be typed.
+            */}
             <input
-              type="datetime-local"
+              type="time"
               required
               value={firstIn}
               onChange={(event) => setFirstIn(event.target.value)}
               className="h-11 w-full border border-line bg-raised px-3 text-body text-ink"
             />
+            <span className="mt-1 block text-label text-ink3">
+              On {formatDate(row.workDate)}. Only the time can be changed.
+            </span>
           </label>
 
           <label className="block">

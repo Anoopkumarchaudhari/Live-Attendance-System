@@ -26,10 +26,13 @@ import { useAlert } from "../ui/AlertDialog";
  * makes it impossible to render a screen where both can be pressed.
  */
 
-const TIME = new Intl.DateTimeFormat(undefined, {
+// 12-hour with AM/PM, matching every other clock the product prints. Fixed to en-US
+// rather than the device locale: the card sits beside times rendered by formatTime,
+// and two formats on one screen is how "18:00" gets read as six in the morning.
+const TIME = new Intl.DateTimeFormat("en-US", {
   hour: "2-digit",
   minute: "2-digit",
-  hour12: false,
+  hour12: true,
 });
 
 function hhmm(d: Date): string {
@@ -91,13 +94,6 @@ export function PunchCard(props: PunchCardProps) {
    */
   const inFlight = useRef(false);
 
-  // One second, because the live timer and the cooldown are both counted in seconds.
-  // It only ever re-renders text inside a `.tnum` span, so nothing reflows.
-  useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(id);
-  }, []);
-
   const state =
     forcedState ??
     derivePunchState({
@@ -112,6 +108,38 @@ export function PunchCard(props: PunchCardProps) {
       justPunched,
       now,
     });
+
+  /**
+   * One second, because the live timer and the cooldown are both counted in seconds.
+   * It only ever re-renders text inside a `.tnum` span, so nothing reflows.
+   *
+   * ONLY IN THE THREE STATES THAT COUNT. It used to run unconditionally, which meant a
+   * card sitting on "Not started" — the state it is in every morning before anybody
+   * arrives, and the one left on screen all day after check-out — re-rendered itself
+   * and both buttons sixty times a minute to recompute a timestamp nothing displayed.
+   * On the cheap Android handsets this runs on, that is the page's entire idle cost.
+   *
+   * Safe to stop, because `now` is read for exactly three things (see punchState): the
+   * five-second success hold, the sixty-second cooldown, and the elapsed counter while
+   * live. Every other state is entered by a server refresh or a date change, not by the
+   * clock ticking — so none of them needs a tick to LEAVE, which is the way a gate like
+   * this normally strands somebody. `live` keeps ticking indefinitely, which is correct:
+   * it is the one state with a number on screen that has to move.
+   */
+  const counting =
+    state.kind === "live" || state.kind === "cooldown" || state.kind === "success";
+
+  useEffect(() => {
+    if (!counting) return;
+    // Caught up BEFORE the first interval fires. While the timer was stopped `now` sat
+    // wherever it was last written, so a card that becomes live again on a server
+    // refresh would otherwise render one frame of "worked" computed against a clock
+    // minutes behind. Cheap, and it makes the gate above invisible rather than
+    // something that shows for a second.
+    setNow(new Date());
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, [counting]);
 
   async function punch(direction: "in" | "out") {
     if (inFlight.current) return;

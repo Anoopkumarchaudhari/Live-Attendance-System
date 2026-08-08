@@ -27,7 +27,7 @@
  * differs — so editing anything in this file ships an update — but the CACHE CONTENTS
  * survive that update unless the names change. Old versions are deleted on activate.
  */
-const VERSION = 'v2';
+const VERSION = 'v3';
 
 /**
  * DEVELOPMENT MODE, switched on by the `?dev` on the registration URL.
@@ -242,12 +242,43 @@ async function pageFromNetworkFirst(event) {
       return preloaded || fetch(event.request);
     })();
 
-    const response = await Promise.race([
-      network,
-      new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Network timed out.')), NAVIGATION_TIMEOUT_MS),
-      ),
-    ]);
+    /*
+     * NO TIMEOUT IN DEV, and this is a correctness fix rather than a convenience.
+     *
+     * The race exists to stop a navigation hanging when there is a CACHED PAGE worth
+     * falling back to. In dev there is no page cache — see the `DEV ? undefined` below —
+     * so the timer cannot fall back to anything: it can only convert "slow" into the
+     * offline screen, which then tells the developer their device has no connection.
+     *
+     * And `next dev` is slow on exactly this path. A route is compiled on demand the
+     * first time it is visited, and on a cold cache that regularly passes four seconds
+     * — so editing a page and reloading it was a reliable way to be told you were
+     * offline while the dev server was busy compiling the very page you asked for.
+     */
+    /*
+     * NO TIMEOUT IN DEV, and this is a correctness fix rather than a convenience.
+     *
+     * The race exists to stop a navigation hanging when there is a CACHED PAGE worth
+     * showing instead. In dev there is no page cache — see the `DEV ? undefined` below —
+     * so the timer cannot fall back to anything: it can only convert "slow" into the
+     * offline screen, which then tells the developer their device has no connection.
+     *
+     * And `next dev` is slow on exactly this path. A route is compiled on demand the
+     * first time it is visited, and on a cold cache that regularly passes four seconds
+     * — so editing a page and reloading it was a reliable way to be told you were
+     * offline while the dev server was busy compiling the very page you asked for.
+     */
+    const response = DEV
+      ? await network
+      : await Promise.race([
+          network,
+          new Promise((_, reject) =>
+            setTimeout(
+              () => reject(new Error('Network timed out.')),
+              NAVIGATION_TIMEOUT_MS,
+            ),
+          ),
+        ]);
 
     /*
      * The response is cached as a FALLBACK for this exact URL, not as the way it is

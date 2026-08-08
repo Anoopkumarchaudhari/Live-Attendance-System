@@ -59,10 +59,10 @@ export function CheckOutConfirmSheet({
           <>
             You checked in at{" "}
             <span className="tnum font-medium text-ink">
-              {new Intl.DateTimeFormat(undefined, {
+              {new Intl.DateTimeFormat("en-US", {
                 hour: "2-digit",
                 minute: "2-digit",
-                hour12: false,
+                hour12: true,
               }).format(firstIn)}
             </span>
             .{" "}

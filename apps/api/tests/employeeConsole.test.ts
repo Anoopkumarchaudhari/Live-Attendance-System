@@ -678,3 +678,78 @@ describe('§9 the read-only rules screen', () => {
     expect(res.statusCode).toBe(403);
   });
 });
+
+// ---------------------------------------------------------------------------
+
+/**
+ * The unfiltered span this screen comes up on.
+ *
+ * It was today plus five days, which cannot reach the start of a month — so an
+ * employee opening their attendance to check what they are being paid for had a screen
+ * that could not show the period the pay covers. The default is the current month, and
+ * it lives on the SERVER because the month depends on the company's local today, which
+ * the browser does not know until a response arrives.
+ */
+describe('/me/attendance defaults to the current month', () => {
+  const lastDayOf = (yyyymm: string) => {
+    const [year = '2000', month = '01'] = yyyymm.split('-');
+    return new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+  };
+
+  it('spans the first to the last of the month containing today', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/attendance',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const { today, period } = res.json() as {
+      today: string;
+      period: { from: string; to: string };
+    };
+
+    const month = today.slice(0, 7);
+    expect(period.from).toBe(`${month}-01`);
+    /*
+     * The full month, not today — so the range matches what `monthPeriod` builds on the
+     * client and the filter opens showing "Month" rather than "Custom". Nothing extra
+     * comes back for the days that have not happened: no rows exist for them.
+     */
+    expect(period.to).toBe(`${month}-${String(lastDayOf(month)).padStart(2, '0')}`);
+  });
+
+  it('knows how long a month is, including February', async () => {
+    // Through the route, so the month arithmetic is the route's own and not a copy of
+    // it living in the test.
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/attendance?from=2026-02-01',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().period).toEqual({ from: '2026-02-01', to: '2026-02-28' });
+  });
+
+  it('still honours an explicit range', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/attendance?from=2026-07-01&to=2026-07-31',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().period).toEqual({ from: '2026-07-01', to: '2026-07-31' });
+  });
+
+  it('fills in the other end of a half-specified range from the same month', async () => {
+    // `?to=` alone means "the month ending here", which is the reading that keeps a
+    // partial query meaning something rather than silently spanning a year.
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/attendance?to=2026-07-20',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().period).toEqual({ from: '2026-07-01', to: '2026-07-20' });
+  });
+});

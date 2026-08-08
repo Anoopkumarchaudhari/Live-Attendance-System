@@ -149,8 +149,16 @@
   <body>
     <main>
       <img src="/icons/icon-192.png" alt="" width="64" height="64" />
-      <h1>You are offline</h1>
-      <p>
+      <!--
+        Both worded for the OFFLINE case, then corrected on load if the device turns out
+        to be connected — see the script at the end. This way round because offline is
+        the case that must read correctly with no JavaScript at all, and because the
+        wrong default is the cheaper mistake: somebody genuinely offline seeing "cannot
+        reach the server" is a smaller error than somebody online being told their
+        device has no connection.
+      -->
+      <h1 id="title">You are offline</h1>
+      <p id="detail">
         This screen could not be loaded because the device has no connection. Everything
         already open keeps working.
       </p>
@@ -167,24 +175,105 @@
 
     <script>
       /*
-       * Reload the moment the connection returns, rather than making somebody watch the
-       * page and press the button. `online` fires on the interface coming back, which is
-       * not the same as the server being reachable — so the reload may land here again,
-       * and that is fine: it costs one failed request and it is right far more often than
-       * it is wrong.
+       * THIS PAGE IS SHOWN FOR TWO DIFFERENT REASONS, and it used to assert the one it
+       * could not check.
+       *
+       * The worker serves it whenever a navigation could not be answered. That covers a
+       * device with no signal — and also a server that was reachable but did not reply
+       * in time, which on a dev machine is simply the route still compiling. Only the
+       * first of those is "you are offline", and the page said so either way.
+       *
+       * `navigator.onLine` is what separates them. It is famously weak evidence in the
+       * TRUE direction — a captive portal reports online — but it is reliable in the
+       * false one: a browser saying it is offline is offline. So it is used exactly
+       * that way: false means offline, true means "the network is up and the server
+       * still did not answer", which is a different sentence and a different remedy.
        */
       var status = document.getElementById('status');
+      var title = document.getElementById('title');
+      var detail = document.getElementById('detail');
+
+      /*
+       * Retries survive the reload they trigger, or the backoff below resets every time
+       * and this page hammers a struggling server once every two seconds forever.
+       * Anything older than a minute is a fresh problem rather than a continuing one.
+       */
+      var KEY = 'la_offline_retry';
+      var MAX_ATTEMPTS = 5;
+
+      function attemptsSoFar() {
+        try {
+          var saved = JSON.parse(sessionStorage.getItem(KEY) || 'null');
+          if (!saved || Date.now() - saved.at > 60000) return 0;
+          return saved.n;
+        } catch (e) {
+          // Private mode, or storage disabled. Retrying without a memory is better than
+          // not retrying, and the attempt cap simply stops applying.
+          return 0;
+        }
+      }
+
+      function rememberAttempt(n) {
+        try {
+          sessionStorage.setItem(KEY, JSON.stringify({ n: n, at: Date.now() }));
+        } catch (e) {
+          /* nothing to do — see above */
+        }
+      }
+
+      function retrySoon() {
+        var n = attemptsSoFar();
+        if (n >= MAX_ATTEMPTS) {
+          status.textContent = 'Still no answer — press Try again.';
+          return;
+        }
+
+        // 2s, 4s, 8s, 16s, 30s. Long enough for a dev server to finish compiling and
+        // for a restarting one to come back, without a reload storm either way.
+        var delay = Math.min(30000, 2000 * Math.pow(2, n));
+        rememberAttempt(n + 1);
+        status.textContent = 'Trying again in ' + Math.round(delay / 1000) + 's…';
+        setTimeout(function () {
+          location.reload();
+        }, delay);
+      }
 
       function reflect() {
         if (navigator.onLine) {
-          status.textContent = 'Connection found — reloading…';
-          location.reload();
+          /*
+           * The device has a network. So this was the SERVER not answering, and no
+           * `online` event is ever going to fire to rescue the page — which is exactly
+           * how it used to sit on "Waiting for a connection…" indefinitely on a machine
+           * that was connected the whole time.
+           */
+          title.textContent = 'Cannot reach the server';
+          detail.textContent =
+            'Your device is connected, but this screen did not load in time. It may ' +
+            'still be starting up. Everything already open keeps working.';
+          retrySoon();
         } else {
+          title.textContent = 'You are offline';
+          detail.textContent =
+            'This screen could not be loaded because the device has no connection. ' +
+            'Everything already open keeps working.';
           status.textContent = 'Waiting for a connection…';
         }
       }
 
-      window.addEventListener('online', reflect);
+      /*
+       * ON LOAD, not only on the events. The old code bound `online`/`offline` and
+       * stopped — so a page rendered while the device was already connected sat waiting
+       * for an event that had no reason to fire, with a button as the only way out.
+       */
+      reflect();
+
+      // The interface coming back is not the same as the server being reachable, so the
+      // reload may land here again. That is fine: it costs one request and it is right
+      // far more often than it is wrong.
+      window.addEventListener('online', function () {
+        status.textContent = 'Connection found — reloading…';
+        location.reload();
+      });
       window.addEventListener('offline', reflect);
     </script>
   </body>

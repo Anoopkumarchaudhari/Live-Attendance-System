@@ -149,6 +149,23 @@ export const AttendanceEditRequest = z.object({
   reason: z.string().trim().min(3, 'A reason is required for every edit.').max(500),
 });
 
+/**
+ * Why a day looks the way it does — owner-only, and any date.
+ *
+ * NOT the same field as AttendanceEditRequest.reason above, and the difference is the
+ * whole point. That one justifies a CORRECTION to a punch time and is bound to
+ * today by edit_today_only; this one explains the DAY — the half day, the absence — and
+ * is most often written weeks later while payroll is being prepared. It lives on
+ * attendance_notes, which has no time column for a stray write to reach.
+ */
+export const AttendanceReasonRequest = z.object({
+  reason: z
+    .string()
+    .trim()
+    .min(3, 'Say why in a few words — a reason of one or two letters explains nothing.')
+    .max(500),
+});
+
 export const AttendanceHistoryQuery = z.object({
   from: IsoDate,
   to: IsoDate,

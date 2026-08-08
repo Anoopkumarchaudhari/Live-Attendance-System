@@ -267,28 +267,70 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
      */
     if (body.face?.descriptor) faceDescriptorHash = descriptorHash(body.face.descriptor);
 
+    /**
+     * WHICH MODE IS THIS COMPANY IN?
+     *
+     * 'location' (require_face_punch = false) means the owner has said a punch is one
+     * tap plus the geofence. Everything below — the template read, the comparison, the
+     * replay lookup, the mandatory check-in photograph — belongs to 'face' mode and is
+     * skipped wholesale.
+     *
+     * WHAT THAT CONCEDES, since 0013 argued the opposite and this reverses it: in
+     * 'location' mode the session is the whole of the identity, so a shared password is
+     * enough to be marked present from inside the fence. That is now the owner's call
+     * rather than the system's. What does NOT change is the honesty of the record —
+     * `face_verified` stays NULL on these punches, so "no face was involved" and "the
+     * server checked and it matched" remain two different, distinguishable things.
+     *
+     * A face that arrives anyway is still checked. A client in 'location' mode has no
+     * reason to send one, so if one turns up it is either a stale build or somebody
+     * probing — and quietly discarding it would record an unexamined embedding beside a
+     * punch as though it had passed something.
+     */
+    const faceRequired = rules.requireFacePunch;
+    const faceOffered = Boolean(body.face?.descriptor);
+
     let enrolled: Awaited<ReturnType<typeof fetchEnrolledFace>> = null;
     let replayedInPostgres = false;
     let templateReadable = true;
-    try {
-      const found = await fastify.withTenant(tenant, async (client) => ({
-        face: await fetchEnrolledFace(client, tenant.userId),
-        replayed: faceDescriptorHash
-          ? await seenDescriptorBefore(client, tenant.userId, faceDescriptorHash)
-          : false,
-      }));
-      enrolled = found.face;
-      replayedInPostgres = found.replayed;
-    } catch (err) {
-      templateReadable = false;
-      req.log.warn({ err }, 'could not read the enrolled face; recording unverified');
+
+    /*
+     * SKIPPED ENTIRELY in 'location' mode with no face on the request — and this is the
+     * performance half of the change, not a detail. It removes a pool checkout, a
+     * BEGIN/COMMIT and two round trips from the ONE endpoint whose whole daily workload
+     * lands inside the fifteen minutes either side of 09:00. For a location-only
+     * company the punch path now touches PostgreSQL exactly once, in the outbox drain.
+     */
+    if (faceRequired || faceOffered) {
+      try {
+        const found = await fastify.withTenant(tenant, async (client) => ({
+          face: await fetchEnrolledFace(client, tenant.userId),
+          replayed: faceDescriptorHash
+            ? await seenDescriptorBefore(client, tenant.userId, faceDescriptorHash)
+            : false,
+        }));
+        enrolled = found.face;
+        replayedInPostgres = found.replayed;
+      } catch (err) {
+        templateReadable = false;
+        req.log.warn({ err }, 'could not read the enrolled face; recording unverified');
+      }
     }
 
     if (templateReadable && enrolled) {
       subjectName = enrolled.name;
 
-      // Cannot be defeated by sending less. A client that omits the face when one is
-      // enrolled is refused rather than quietly treated as having no face.
+      /*
+       * Cannot be defeated by sending less. A client that omits the face when one is
+       * enrolled is refused rather than quietly treated as having no face.
+       *
+       * STILL UNCONDITIONAL, and it has to be — this is also what narrows `body.face`
+       * for the whole comparison below. It no longer catches location-only punches
+       * because it can no longer see them: reaching here at all means the template was
+       * read, and the template is only read when the rule is on or a face was sent. So
+       * arriving here without a descriptor means a face WAS asked for and withheld,
+       * which is exactly the case this refuses.
+       */
       if (!body.face?.descriptor) {
         throw new AppError(
           428,
@@ -392,8 +434,14 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
        *
        * Check-in only. An accidental check-out with no photo would otherwise leave
        * somebody unable to end their day, and the arrival is the punch anybody disputes.
+       *
+       * And 'face' mode only. A location-only company that somehow sends a face — a tab
+       * left open across a rule change is the realistic way — must not have its check-in
+       * refused over a missing photograph the owner never asked for. The face still gets
+       * compared; it just cannot block the punch on evidence that is not part of the
+       * mode they chose.
        */
-      if (punchType === 'in' && !body.photoKey) {
+      if (faceRequired && punchType === 'in' && !body.photoKey) {
         throw new AppError(
           428,
           'PUNCH_PHOTO_REQUIRED',
@@ -403,7 +451,7 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
       }
 
       faceVerified = true;
-    } else if (templateReadable && rules.requireFacePunch) {
+    } else if (templateReadable && faceRequired) {
       /*
        * The rule is on and this person has no photo yet. Refused rather than waved
        * through: the app sends them to their profile to take one, and letting the

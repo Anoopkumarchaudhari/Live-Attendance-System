@@ -75,6 +75,77 @@ export interface Query<T> {
 }
 
 /**
+ * A read-through cache and an in-flight register, in front of every useApi GET.
+ *
+ * TWO DIFFERENT WASTES, and they need different fixes.
+ *
+ *   DUPLICATES. `/owner/rules` is read by the Rules screen and the Live screen, and
+ *   `/me/rules` by Live and the employee Rules screen. Mount two components in the
+ *   same tick and the old code opened two identical requests, each with its own token
+ *   refresh path. `inFlight` makes the second one join the first.
+ *
+ *   NAVIGATION. Moving Live -> Salary -> Live refetched everything on the way back, so
+ *   the screen a person had just been looking at came up empty and filled in a second
+ *   later. Ten seconds of cache turns that into an instant render.
+ *
+ * TEN SECONDS, and the number is doing real work. Long enough to cover a navigation
+ * and a double mount (React 18 StrictMode mounts effects twice in development); short
+ * enough that nothing a person is watching can be meaningfully behind. The screens
+ * that must never be stale do not rely on it at all: `reload()` EVICTS before it
+ * refetches, so a punch, a save, or the Live table's thirty-second poll always reaches
+ * the network.
+ *
+ * Deliberately not a full cache library. There is no revalidation, no focus tracking
+ * and no cross-tab sync — those need an invalidation story this app does not have, and
+ * a wrong answer about attendance is worse than a slow one.
+ */
+const CACHE_TTL_MS = 10_000;
+
+const cache = new Map<string, { at: number; data: unknown }>();
+const inFlight = new Map<string, Promise<unknown>>();
+
+/** Undefined when there is nothing fresh — distinct from a cached `null` body. */
+function readCache<T>(path: string): T | undefined {
+  const hit = cache.get(path);
+  if (!hit) return undefined;
+  if (Date.now() - hit.at > CACHE_TTL_MS) {
+    cache.delete(path);
+    return undefined;
+  }
+  return hit.data as T;
+}
+
+/**
+ * Drops a path's cached body.
+ *
+ * Exported because a mutation elsewhere can invalidate a read this module has no way
+ * to connect it to — saving the rules changes what `/me/rules` will say to every
+ * employee screen, and the saving component only knows to reload its own query.
+ */
+export function invalidate(path: string): void {
+  cache.delete(path);
+}
+
+function cachedFetch<T>(path: string): Promise<T> {
+  const existing = inFlight.get(path);
+  if (existing) return existing as Promise<T>;
+
+  const request = authedFetch<T>(path)
+    .then((result) => {
+      cache.set(path, { at: Date.now(), data: result });
+      return result;
+    })
+    .finally(() => {
+      // Failures are NOT cached — only the in-flight entry is cleared. A dropped
+      // connection must not pin an error for ten seconds; the next mount retries.
+      inFlight.delete(path);
+    });
+
+  inFlight.set(path, request);
+  return request;
+}
+
+/**
  * @param options.silent Suppresses the error dialog for this query.
  *
  *   For a request whose failure is not news — a background poll, or an endpoint the
@@ -84,9 +155,23 @@ export interface Query<T> {
  */
 export function useApi<T>(path: string | null, options?: { silent?: boolean }): Query<T> {
   const silent = options?.silent ?? false;
-  const [data, setData] = useState<T | null>(null);
+  /*
+   * Seeded from the cache on the FIRST render, not on the effect that follows it.
+   * Otherwise every cached screen still renders once with `loading: true, data: null` —
+   * and since the common shape is `if (loading && !data) return <p>Loading…</p>`, the
+   * spinner appears for one frame and the layout jumps when it goes. Reading here means
+   * a warm screen paints its content immediately.
+   *
+   * `path === null` keeps its old meaning: a query that has not been asked for yet is
+   * loading, not empty.
+   */
+  const [data, setData] = useState<T | null>(() =>
+    path ? (readCache<T>(path) ?? null) : null,
+  );
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() =>
+    path ? readCache<T>(path) === undefined : true,
+  );
   const [nonce, setNonce] = useState(0);
 
   /*
@@ -94,7 +179,19 @@ export function useApi<T>(path: string | null, options?: { silent?: boolean }): 
    * provider keeps the inline `error` it always had; it does not fail to render.
    */
   const alert = useOptionalAlert();
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
+
+  /**
+   * EVICTS, then re-runs. Both halves are needed.
+   *
+   * `reload` is what every screen calls after it changes something — a punch, a rules
+   * save, the Live table's poll. Bumping the nonce alone would re-run the effect and
+   * find its own ten-second-old entry still sitting in the cache, so the refresh would
+   * return exactly the data the caller is trying to replace.
+   */
+  const reload = useCallback(() => {
+    if (path) invalidate(path);
+    setNonce((n) => n + 1);
+  }, [path]);
 
   /**
    * ONE DIALOG PER FAILURE STREAK.
@@ -111,8 +208,23 @@ export function useApi<T>(path: string | null, options?: { silent?: boolean }): 
     if (!path) return;
     let cancelled = false;
 
+    /*
+     * A fresh entry renders SYNCHRONOUSLY, with no loading state at all. That is the
+     * whole point of the cache: coming back to a screen shows what it showed a moment
+     * ago instead of a spinner and a reflow. `reload` has already evicted by the time
+     * it runs, so this can never satisfy an explicit refresh.
+     */
+    const hit = readCache<T>(path);
+    if (hit !== undefined) {
+      setData(hit);
+      setError(null);
+      setLoading(false);
+      alerted.current = false;
+      return;
+    }
+
     setLoading(true);
-    authedFetch<T>(path)
+    cachedFetch<T>(path)
       .then((result) => {
         // The guard matters: without it a slow response from a previous path
         // overwrites a newer one, and the page shows the wrong period's numbers.
@@ -162,23 +274,63 @@ export function useApi<T>(path: string | null, options?: { silent?: boolean }): 
   return { data, error, loading, reload };
 }
 
+/**
+ * BUILT ONCE, NOT PER CALL.
+ *
+ * Constructing an `Intl` formatter is one of the most expensive things in the standard
+ * library — it resolves a locale and builds a pattern — and formatting through an
+ * existing one is cheap. These two are called once per CELL: a payroll register or an
+ * attendance month renders hundreds of them per paint, and each was building a fresh
+ * formatter, using it once and throwing it away. Hoisting is the entire fix.
+ *
+ * The money formatter is a module constant because its options never vary. Times vary
+ * by company timezone, so they are memoised per zone — one entry in practice, since a
+ * session belongs to one company, but keyed properly so a screen that ever shows two
+ * does not thrash a single slot.
+ */
+const MONEY = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  minimumFractionDigits: 2,
+});
+
+const TIME_BY_ZONE = new Map<string, Intl.DateTimeFormat>();
+
+function timeFormatter(timezone: string): Intl.DateTimeFormat {
+  let formatter = TIME_BY_ZONE.get(timezone);
+  if (!formatter) {
+    /*
+     * 12-HOUR WITH AM/PM, and en-US to get it.
+     *
+     * These columns are read by staff, not by operators: "16:15" is a subtraction
+     * before it is a time, and the people most likely to get it wrong are the ones
+     * checking whether they were marked late. en-US rather than en-IN because en-IN
+     * renders the suffix lower-case ("4:15 pm") in some ICU builds and upper-case in
+     * others, and the columns are `.tnum` — a suffix that changes width between Node
+     * versions is a column that stops aligning.
+     *
+     * `hour: '2-digit'` keeps 09:05 AM the same width as 12:14 PM, which is the whole
+     * reason these sit in tabular figures.
+     */
+    formatter = new Intl.DateTimeFormat('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+      timeZone: timezone,
+    });
+    TIME_BY_ZONE.set(timezone, formatter);
+  }
+  return formatter;
+}
+
 /** Formats money the way the whole product does: Indian digit grouping, 2 dp. */
 export function formatMoney(value: string | null): string {
   // NULL means "not configured" and renders as an em dash — never as zero (§5.5).
   if (value === null) return '—';
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    minimumFractionDigits: 2,
-  }).format(Number(value));
+  return MONEY.format(Number(value));
 }
 
 export function formatTime(iso: string | null, timezone: string): string {
   if (!iso) return '—';
-  return new Intl.DateTimeFormat('en-IN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-    timeZone: timezone,
-  }).format(new Date(iso));
+  return timeFormatter(timezone).format(new Date(iso));
 }

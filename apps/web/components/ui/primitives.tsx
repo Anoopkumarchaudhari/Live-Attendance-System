@@ -131,7 +131,12 @@ const CHIP: Record<DayStatus, string> = {
   holiday: "bg-holiday/18 text-holiday",
 };
 
-const CHIP_LABEL: Record<DayStatus, string> = {
+/**
+ * Exported so anything that NAMES a status in prose uses the same words the chip does.
+ * A correction that reports "now Present" beside a chip reading anything else is two
+ * sources of truth for one fact.
+ */
+export const DAY_STATUS_LABEL: Record<DayStatus, string> = {
   present: "Present",
   half_day: "Half day",
   absent: "Absent",
@@ -156,8 +161,8 @@ export function StatusChip({
         ●
       </span>
       <span aria-hidden="true">{DAY_STATUS_LETTER[status]}</span>
-      {showLabel && <span>{CHIP_LABEL[status]}</span>}
-      {!showLabel && <span className="sr-only">{CHIP_LABEL[status]}</span>}
+      {showLabel && <span>{DAY_STATUS_LABEL[status]}</span>}
+      {!showLabel && <span className="sr-only">{DAY_STATUS_LABEL[status]}</span>}
     </span>
   );
 }

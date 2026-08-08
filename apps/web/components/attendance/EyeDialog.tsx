@@ -94,10 +94,12 @@ const TONE = {
 } as const;
 
 function clockOf(iso: string, timezone: string): string {
-  return new Intl.DateTimeFormat("en-IN", {
+  // 12-hour, like the row this dialog was opened from. The eye exists to reconcile a
+  // punch against the table behind it, so the two must not disagree about notation.
+  return new Intl.DateTimeFormat("en-US", {
     hour: "2-digit",
     minute: "2-digit",
-    hour12: false,
+    hour12: true,
     timeZone: timezone,
   }).format(new Date(iso));
 }

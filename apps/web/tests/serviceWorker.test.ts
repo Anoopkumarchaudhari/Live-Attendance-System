@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * The service worker's routing rules, run as the real file.
@@ -428,5 +428,82 @@ describe('navigating with no network', () => {
 
     expect(result.handled).toBe(true);
     expect(result.response?.body).toBe('/offline.html');
+  });
+});
+
+/**
+ * A navigation that is SLOW is not a navigation that FAILED.
+ *
+ * The worker races the network against a four-second timer so a page never hangs when
+ * there is a cached copy worth showing instead. In dev there is no page cache, so that
+ * timer has nothing to fall back TO — it can only turn a slow response into the offline
+ * screen, which then tells a developer with a working connection that their device has
+ * none. `next dev` compiles a route the first time it is asked for, and on a cold cache
+ * that regularly runs past four seconds, so this fired on exactly the reload that
+ * followed an edit.
+ *
+ * Fake timers are installed BEFORE boot() deliberately: the worker's sandbox captures
+ * `setTimeout` when the context is created, so a later swap would leave the real one in
+ * the race and the test would take four real seconds to find out.
+ */
+describe('a slow navigation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A fetch that answers only after `ms` of fake time. */
+  const slowFetch = (sw: Harness, ms: number) =>
+    sw.fetchMock.mockImplementationOnce(
+      (request: { url: string }) =>
+        new Promise((resolve) => {
+          setTimeout(() => resolve(new FakeResponse(request.url)), ms);
+        }),
+    );
+
+  it('is waited for in dev rather than reported as being offline', async () => {
+    const sw = boot({ dev: true });
+    await sw.waitUntil('install');
+
+    const url = `${ORIGIN}/employee/attendance`;
+    slowFetch(sw, 10_000);
+
+    const pending = sw.request({ url, mode: 'navigate' });
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    // The page itself, ten seconds late. Not the offline screen four seconds early.
+    expect((await pending).response?.body).toBe(url);
+  });
+
+  it('still falls back in production, where the timer has a cache to fall back to', async () => {
+    const sw = boot();
+    await sw.waitUntil('install');
+
+    const url = `${ORIGIN}/employee/live`;
+
+    // Seed the page cache with a good copy, which is the case the race exists for.
+    await sw.request({ url, mode: 'navigate' });
+
+    slowFetch(sw, 30_000);
+    const pending = sw.request({ url, mode: 'navigate' });
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    // The last copy of this page rather than a thirty-second wait for the live one.
+    expect((await pending).response?.body).toBe(url);
+    expect(sw.fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('reaches the offline page in production when it has never seen the page', async () => {
+    const sw = boot();
+    await sw.waitUntil('install');
+
+    slowFetch(sw, 30_000);
+    const pending = sw.request({ url: `${ORIGIN}/owner/salary`, mode: 'navigate' });
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    expect((await pending).response?.body).toBe('/offline.html');
   });
 });

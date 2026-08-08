@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   formatDate,
   formatDateTime,
+  formatHhMm,
+  instantFromLocalTime,
+  timeInZone,
   weekdayName,
   weekdayOf,
 } from '../lib/dates';
@@ -54,14 +57,94 @@ describe('formatDate', () => {
 });
 
 describe('formatDateTime', () => {
-  it('writes dd-mm-yyyy HH:mm in 24-hour time', () => {
-    expect(formatDateTime('2026-08-05T09:12:00Z', 'UTC')).toBe('05-08-2026 09:12');
-    // 18:30 UTC is 00:00 the next day in IST — the date has to move with the time.
-    expect(formatDateTime('2026-08-04T18:30:00Z', 'Asia/Kolkata')).toBe('05-08-2026 00:00');
+  it('writes dd-mm-yyyy hh:mm with AM/PM', () => {
+    expect(formatDateTime('2026-08-05T09:12:00Z', 'UTC')).toBe('05-08-2026 09:12 AM');
+    /*
+     * 18:30 UTC is 00:00 the next day in IST — the date has to move with the time, and
+     * midnight is the case a naive 12-hour conversion writes as "00:00 AM".
+     */
+    expect(formatDateTime('2026-08-04T18:30:00Z', 'Asia/Kolkata')).toBe(
+      '05-08-2026 12:00 AM',
+    );
   });
 
   it('shows an em dash for nothing', () => {
     expect(formatDateTime(null)).toBe('—');
+  });
+});
+
+/**
+ * The wall-clock helpers behind the rules screen and the correction drawer.
+ *
+ * `instantFromLocalTime` is the one worth testing hardest: it is what turns "make it
+ * 12:14" into something stored, and getting it wrong moves a punch by hours without
+ * anything on screen looking wrong.
+ */
+describe('formatHhMm', () => {
+  it('writes a rule time the way people say it', () => {
+    expect(formatHhMm('16:15')).toBe('4:15 PM');
+    expect(formatHhMm('09:15')).toBe('9:15 AM');
+  });
+
+  it('gets the two that a bare `hour % 12` writes as zero', () => {
+    // Both land on 0, and neither "0:00 AM" nor "0:30 PM" is a time anybody writes.
+    expect(formatHhMm('00:00')).toBe('12:00 AM');
+    expect(formatHhMm('12:30')).toBe('12:30 PM');
+  });
+
+  it('leaves anything that is not a time alone', () => {
+    expect(formatHhMm('')).toBe('—');
+    expect(formatHhMm(null)).toBe('—');
+    expect(formatHhMm('not a time')).toBe('not a time');
+  });
+});
+
+describe('timeInZone / instantFromLocalTime', () => {
+  it('reads an instant as the company sees it', () => {
+    // 06:44 UTC is 12:14 in IST. The <input type="time"> wants it zero-padded and 24h.
+    expect(timeInZone('2026-08-07T06:44:00Z', 'Asia/Kolkata')).toBe('12:14');
+    expect(timeInZone('2026-08-07T06:44:00Z', 'UTC')).toBe('06:44');
+  });
+
+  it('turns a wall-clock time on a given day back into an instant', () => {
+    expect(instantFromLocalTime('2026-08-07', '12:14', 'Asia/Kolkata')).toBe(
+      '2026-08-07T06:44:00.000Z',
+    );
+    expect(instantFromLocalTime('2026-08-07', '12:14', 'UTC')).toBe(
+      '2026-08-07T12:14:00.000Z',
+    );
+  });
+
+  /**
+   * THE PAIR HAS TO ROUND-TRIP, because the correction drawer runs them back to back:
+   * it seeds the field with `timeInZone` and sends what comes out of
+   * `instantFromLocalTime`. An owner who opens the drawer and saves WITHOUT TOUCHING
+   * the field must not move the punch — and with the two disagreeing by an offset, that
+   * no-op edit would silently shift every corrected row.
+   */
+  it('round-trips, so opening the drawer and saving changes nothing', () => {
+    for (const zone of ['Asia/Kolkata', 'UTC', 'America/New_York']) {
+      const original = '2026-08-07T06:44:00.000Z';
+      const shown = timeInZone(original, zone);
+      const day = new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(
+        new Date(original),
+      );
+      expect(instantFromLocalTime(day, shown, zone)).toBe(original);
+    }
+  });
+
+  it('crosses a DST boundary without landing an hour out', () => {
+    /*
+     * New York moves to EDT on 8 March 2026. The offset is measured twice — once at a
+     * guessed instant and again at the corrected one — because a single pass measured
+     * on the wrong side of the boundary is exactly an hour wrong.
+     */
+    expect(instantFromLocalTime('2026-03-07', '12:00', 'America/New_York')).toBe(
+      '2026-03-07T17:00:00.000Z',
+    );
+    expect(instantFromLocalTime('2026-03-09', '12:00', 'America/New_York')).toBe(
+      '2026-03-09T16:00:00.000Z',
+    );
   });
 });
 

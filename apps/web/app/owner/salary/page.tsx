@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
 import { formatDate } from '../../../lib/dates';
 import { Card, Skeleton } from '../../../components/ui/primitives';
@@ -16,6 +16,13 @@ import {
   type SalaryPayload,
 } from '../../../components/console/SalaryBreakdown';
 import { PayslipDocument } from '../../../components/console/PayslipDocument';
+import {
+  PayrollRegisterDocument,
+  periodHeading,
+  type PayrollExport,
+} from '../../../components/console/PayrollRegisterDocument';
+import { useOptionalAlert } from '../../../components/ui/AlertDialog';
+import { whenLogoReady } from '../../../lib/print';
 
 /**
  * §8 Salary — the roster's pay for a period, and any one person's workings.
@@ -44,16 +51,102 @@ interface Roster {
   employees: RosterRow[];
 }
 
+/**
+ * The button names the period it will download, so nobody has to check the filter
+ * before pressing it — except where that name is two dates long. "Download 01-08-2026
+ * to 15-08-2026" is a button nobody can read at a glance and a control that reflows the
+ * header every time an end date changes, so a custom span is simply "the payroll"; the
+ * document it produces still carries the exact range on its face.
+ */
+function downloadLabel(period: Period): string {
+  if (period.mode === 'year') return `Download ${period.from.slice(0, 4)}`;
+  if (period.mode === 'month') return `Download ${periodHeading(period.from, period.to)}`;
+  return 'Download payroll';
+}
+
+// `whenLogoReady` lives in lib/print now: the attendance download prints a letterhead
+// too, and two copies of a helper whose whole value is its error and timeout semantics
+// is how one of them quietly loses them.
+
 export default function OwnerSalaryPage() {
   const [period, setPeriod] = useState<Period | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  /** The whole roster's document, mounted only while it is being printed. */
+  const [payroll, setPayroll] = useState<PayrollExport | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const query = period ? `?from=${period.from}&to=${period.to}` : '';
 
   const { data, error, loading } = useApi<Roster>(`/owner/salary${query}`);
+  const alert = useOptionalAlert();
 
   useEffect(() => {
     if (!period && data) setPeriod(monthPeriod(data.period.from.slice(0, 7)));
   }, [data, period]);
+
+  /**
+   * The download itself: fetch the period's payroll, then hand it to the browser.
+   *
+   * The fetch is what takes the time — a year across a full roster is a lot of
+   * arithmetic — so the button says so while it runs. Printing an empty roster is
+   * allowed: "nobody was on the roster in March" is a legitimate thing to file.
+   */
+  const downloadPayroll = useCallback(async () => {
+    if (!period) return;
+    setPreparing(true);
+    try {
+      setPayroll(
+        await authedFetch<PayrollExport>(
+          `/owner/salary/export?from=${period.from}&to=${period.to}`,
+        ),
+      );
+    } catch (err) {
+      setPreparing(false);
+      alert?.showError(err, { onRetry: () => void downloadPayroll() });
+    }
+  }, [period, alert]);
+
+  /**
+   * Print once the document is on the page, and take it back down afterwards.
+   *
+   * IT MUST NOT STAY MOUNTED. The drill-down below prints one person's slip, and a
+   * roster left in the DOM from an earlier download would print behind it — handing
+   * somebody a payslip with every colleague's salary stapled to the back, which is the
+   * worst possible version of this feature.
+   *
+   * `afterprint` is the signal rather than the return of print(): the call blocks until
+   * the dialog closes in some engines and returns immediately in others, and unmounting
+   * the document while a preview is still open prints blank sheets.
+   */
+  useEffect(() => {
+    if (!payroll) return;
+    let cancelled = false;
+
+    const done = () => {
+      setPayroll(null);
+      setPreparing(false);
+    };
+    window.addEventListener('afterprint', done);
+
+    void whenLogoReady(payroll.company.logoUrl).then(() => {
+      if (cancelled) return;
+      window.print();
+      // The dialog is gone by now wherever print() blocks; where it does not,
+      // `afterprint` is what re-enables the button. Either way it stops saying
+      // "Preparing…" once there is nothing left to prepare.
+      setPreparing(false);
+    });
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('afterprint', done);
+    };
+  }, [payroll]);
+
+  /** Opening one person's workings retires the roster document, for the reason above. */
+  const openEmployee = useCallback((id: string) => {
+    setPayroll(null);
+    setOpenId(id);
+  }, []);
 
   if (loading && !data) {
     return (
@@ -99,7 +192,27 @@ export default function OwnerSalaryPage() {
           </div>
 
           {period && (
-            <PeriodFilter period={period} onChange={setPeriod} today={data.period.to} />
+            <PeriodFilter
+              period={period}
+              onChange={setPeriod}
+              today={data.period.to}
+              /*
+               * Beside the filter, not beside the table: what it downloads is whatever
+               * the filter currently says — this month, this year, or a custom span —
+               * and putting the two controls together is what makes that obvious
+               * without a sentence explaining it.
+               */
+              actions={
+                <button
+                  type="button"
+                  onClick={() => void downloadPayroll()}
+                  disabled={preparing}
+                  className="btn btn-primary shrink-0"
+                >
+                  {preparing ? 'Preparing…' : downloadLabel(period)}
+                </button>
+              }
+            />
           )}
         </header>
 
@@ -123,7 +236,7 @@ export default function OwnerSalaryPage() {
                 <tr
                   key={person.id}
                   className="cursor-pointer transition-colors duration-micro hover:bg-raised"
-                  onClick={() => setOpenId(person.id)}
+                  onClick={() => openEmployee(person.id)}
                 >
                   <td className="px-4 py-3 font-mono text-label text-ink3">
                     {person.employeeCode ?? '—'}
@@ -169,6 +282,17 @@ export default function OwnerSalaryPage() {
           to={period.to}
           onClose={() => setOpenId(null)}
         />
+      )}
+
+      {/*
+       * The roster's document — hidden on screen, laid out only for print, and only
+       * while a download is in flight. `window.print()` needs it in the DOM; nothing
+       * else does.
+       */}
+      {payroll && (
+        <div className="hidden print:block">
+          <PayrollRegisterDocument data={payroll} />
+        </div>
       )}
     </div>
   );

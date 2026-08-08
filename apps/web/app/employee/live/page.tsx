@@ -99,13 +99,15 @@ export default function EmployeeLivePage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   /**
-   * The face gate. Enrols on the first punch, verifies on every one after.
+   * The face gate. Verifies against the photo on the profile, in 'face' mode only.
    *
-   * Driven by the owner's rule, so a company that has not turned it on never loads a
-   * model or asks for a camera.
+   * Passed UNDEFINED while /me/rules is still in flight rather than coerced to false —
+   * `=== true` used to collapse "not loaded yet" into "no face needed", which is the
+   * one reading that lets a punch skip a check the company does require. The gate
+   * resolves the unknown itself; it does not need to be lied to.
    */
   const face = useFaceGate({
-    required: rules.data?.requireFacePunch === true,
+    required: rules.data?.requireFacePunch,
     profileHref: "/employee/profile",
   });
 
@@ -269,12 +271,23 @@ export default function EmployeeLivePage() {
         onPunch={punch}
       />
 
-      {/* Says what will happen before it happens, so the camera is never a surprise. */}
-      {rules.data?.requireFacePunch && (
+      {/*
+        Says what will happen before it happens, so the camera is never a surprise —
+        and, in location-only mode, so its ABSENCE is not one either. Somebody who used
+        to be scanned every morning and suddenly is not will otherwise assume the punch
+        did not go through.
+      */}
+      {rules.data?.requireFacePunch === true && (
         <p className="text-label text-ink3">
           {face.enrolled
             ? "This company checks your face when you punch. The check runs on this device."
             : "This company checks your face when you punch. Set your profile photo first — that is what it matches against."}
+        </p>
+      )}
+      {rules.data?.requireFacePunch === false && (
+        <p className="text-label text-ink3">
+          One tap records your attendance — no camera. Your location is still checked
+          against the office area.
         </p>
       )}
 

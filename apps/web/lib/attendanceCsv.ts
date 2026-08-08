@@ -1,0 +1,137 @@
+import { safeFilename, toCsv } from './csv';
+import { weekdayName } from './dates';
+
+/**
+ * The attendance export, shared by the owner's table and an employee's own history.
+ *
+ * ONE BUILDER FOR BOTH, because the interesting columns are the ones that are easy to
+ * get subtly different: whether a day was corrected, from what to what, and on whose
+ * authority. Two copies of that would agree on the day they were written and diverge on
+ * the first change to either.
+ *
+ * WHAT IT EXPORTS IS WHAT IS ON SCREEN. The rows handed in are the FILTERED ones, so the
+ * file matches the table the person is looking at — including the status chips they
+ * ticked and, for an owner, the employee they picked. Re-querying the server would mean
+ * re-implementing both filters somewhere they could disagree with the view.
+ */
+
+/**
+ * Structural, so both pages' row types satisfy it without either importing the other's.
+ * The employee's own history has no `name` or `employeeCode` — every row is theirs.
+ */
+export interface ExportableAttendanceRow {
+  workDate: string;
+  employeeCode?: string | null;
+  name?: string;
+  department?: string | null;
+  firstIn: string | null;
+  lastOut: string | null;
+  workedMinutes: number;
+  dayStatus: string;
+  isLate?: boolean;
+  lateByMinutes?: number;
+  edited?: {
+    by: string | null;
+    field?: string | null;
+    oldValue?: string | null;
+    newValue?: string | null;
+    reason: string | null;
+  } | null;
+  reason?: { text: string; by: string } | null;
+}
+
+const STATUS_WORD: Record<string, string> = {
+  present: 'Present',
+  half_day: 'Half day',
+  absent: 'Absent',
+  leave: 'Leave',
+  weekend: 'Week off',
+  holiday: 'Holiday',
+};
+
+export function attendanceCsv(
+  rows: readonly ExportableAttendanceRow[],
+  options: {
+    /** True for the owner's table, which spans people. */
+    withEmployee: boolean;
+    /** The caller's timezone-bound formatter, so the file agrees with the screen. */
+    formatTime: (iso: string | null) => string;
+  },
+): string {
+  const { withEmployee, formatTime } = options;
+
+  const header = [
+    /*
+     * ISO, not the dd-mm-yyyy this app shows everywhere else, and this is the one place
+     * that convention is wrong. The screen format exists so a human cannot misread
+     * 08-05-2026; a spreadsheet has the opposite problem — it has to PARSE the column,
+     * and dd-mm-yyyy is read as mm-dd by any machine whose locale is not Indian, which
+     * silently reorders a month. YYYY-MM-DD is unambiguous everywhere and sorts as text.
+     */
+    'Date',
+    'Weekday',
+    ...(withEmployee ? ['Employee code', 'Name', 'Department'] : []),
+    'Check in',
+    'Check out',
+    'Hours',
+    'Status',
+    'Late by (min)',
+    // The correction, spread across columns rather than packed into one sentence: an
+    // owner reconciling a month wants to filter on "was this edited", not read prose.
+    'Corrected by',
+    'Original time',
+    'Corrected time',
+    'Correction reason',
+    'Day reason',
+  ];
+
+  const body = rows.map((row) => [
+    row.workDate,
+    weekdayName(row.workDate),
+    ...(withEmployee
+      ? [row.employeeCode ?? '', row.name ?? '', row.department ?? '']
+      : []),
+    formatTime(row.firstIn),
+    formatTime(row.lastOut),
+    // One decimal, matching the HRS column. A number, not a string, so it sums.
+    (row.workedMinutes / 60).toFixed(1),
+    STATUS_WORD[row.dayStatus] ?? row.dayStatus,
+    row.isLate ? (row.lateByMinutes ?? 0) : 0,
+    row.edited?.by ?? '',
+    // Empty rather than a dash when a correction FILLED a time in rather than moving
+    // one: an empty cell is a missing value, and '—' is a character somebody has to
+    // strip before they can use the column.
+    row.edited?.oldValue ? formatTime(row.edited.oldValue) : '',
+    row.edited?.newValue ? formatTime(row.edited.newValue) : '',
+    row.edited?.reason ?? '',
+    row.reason?.text ?? '',
+  ]);
+
+  return toCsv([header, ...body]);
+}
+
+/**
+ * `attendance-2026-08-01-to-2026-08-31.csv`, plus whatever narrowed it.
+ *
+ * The filters are IN THE NAME because these files collect in a downloads folder, and
+ * two exports of the same month — one of everybody, one of the absences — are otherwise
+ * distinguishable only by opening them.
+ */
+export function attendanceFilename(input: {
+  from: string;
+  to: string;
+  employeeName?: string | null;
+  statuses?: ReadonlySet<string>;
+}): string {
+  const parts = ['attendance', input.from, 'to', input.to];
+
+  if (input.employeeName) parts.push(safeFilename(input.employeeName));
+
+  if (input.statuses && input.statuses.size > 0) {
+    // Sorted, so the same selection always produces the same name whatever order the
+    // boxes were ticked in.
+    parts.push([...input.statuses].sort().join('-'));
+  }
+
+  return `${parts.join('-')}.csv`;
+}

@@ -59,7 +59,16 @@ export function formatDate(
   return `${pick('day')}-${pick('month')}-${pick('year')}`;
 }
 
-/** dd-mm-yyyy HH:mm, 24-hour — for audit trails, where the time is half the fact. */
+/**
+ * dd-mm-yyyy hh:mm AM/PM — for audit trails, where the time is half the fact.
+ *
+ * 12-hour like every other time the product shows. It was 24-hour on the reasoning
+ * that an audit trail is for careful reading, but that argument cuts the other way:
+ * the one screen where somebody is reconciling a timestamp against their memory of the
+ * afternoon is the worst place to make them subtract twelve, and a product that writes
+ * the same instant two ways depending on the screen invites exactly the misreading the
+ * header of this file exists to prevent.
+ */
 export function formatDateTime(
   value: string | null | undefined,
   timezone?: string,
@@ -68,14 +77,106 @@ export function formatDateTime(
   const instant = new Date(value);
   if (Number.isNaN(instant.getTime())) return value;
 
-  const time = new Intl.DateTimeFormat('en-GB', {
+  const time = new Intl.DateTimeFormat('en-US', {
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hour12: true,
     ...(timezone ? { timeZone: timezone } : {}),
   }).format(instant);
 
   return `${formatDate(value, timezone)} ${time}`;
+}
+
+/**
+ * A wall-clock rule time — 'HH:MM' as the API stores it — written the way people say it.
+ *
+ * 12-HOUR WITH A SUFFIX, because these are read by staff rather than by operators. The
+ * rules screen printed "Absent if you arrive after 16:15", and somebody who has never
+ * had to subtract twelve reads that as a quarter past four in the morning or gives up.
+ * "4:15 PM" is the same fact and needs no arithmetic.
+ *
+ * Not an Intl call, deliberately: these strings are already wall-clock in the company's
+ * zone, so handing them to a formatter would mean inventing a date to attach them to and
+ * then converting it back out of whatever zone that landed in.
+ */
+const HH_MM = /^(\d{1,2}):(\d{2})/;
+
+export function formatHhMm(value: string | null | undefined): string {
+  if (!value) return '—';
+  const parts = HH_MM.exec(value);
+  if (!parts) return value;
+
+  const hour = Number(parts[1]);
+  if (!Number.isFinite(hour) || hour > 23) return value;
+
+  // Midnight and noon are the two that catch a naive `hour % 12`: both land on 0, and
+  // "0:00 AM" is not a time anybody writes.
+  const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+  return `${hour12}:${parts[2]} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+/**
+ * How far ahead of UTC `timezone` runs at `at`, in milliseconds.
+ *
+ * Via `toLocaleString`, which is the only way to ask this without shipping a timezone
+ * database: format the same instant in the target zone and in UTC, parse both back as
+ * if they were local, and take the difference.
+ */
+function zoneOffsetMs(at: Date, timezone: string): number {
+  const inZone = new Date(at.toLocaleString('en-US', { timeZone: timezone }));
+  const inUtc = new Date(at.toLocaleString('en-US', { timeZone: 'UTC' }));
+  return inZone.getTime() - inUtc.getTime();
+}
+
+/**
+ * The 'HH:MM' an instant reads as in the company's zone — the value a `<input type=
+ * "time">` wants.
+ *
+ * en-GB because it is 24-hour and zero-padded, which is the format the control parses.
+ * What the OWNER sees in that box is the browser's own rendering of it, which follows
+ * their locale and shows AM/PM where that is the convention.
+ */
+export function timeInZone(
+  value: string | null | undefined,
+  timezone: string,
+): string {
+  if (!value) return '';
+  const instant = new Date(value);
+  if (Number.isNaN(instant.getTime())) return '';
+
+  return new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: timezone,
+  }).format(instant);
+}
+
+/**
+ * The instant at which `calendarDate` reads `hhmm` in `timezone`.
+ *
+ * The inverse of `timeInZone`, and what turns "make it 12:14" into something storable.
+ * THE DATE IS NOT NEGOTIABLE — it comes from the row being corrected, never from the
+ * control, which is the whole reason the correction input is a time and not a
+ * datetime: an owner fixing a typo in the minutes must not be able to move a punch to
+ * another day, and `edit_today_only` would refuse it as a confusing 403 if they did.
+ *
+ * Two passes over the offset. The first is measured at a guessed instant, which is
+ * wrong by an hour if the zone changes offset between the guess and the answer — near a
+ * DST boundary, in the zones that have one. Re-measuring at the corrected instant fixes
+ * every case except a time that does not exist at all, where it converges on the
+ * boundary itself.
+ */
+export function instantFromLocalTime(
+  calendarDate: string,
+  hhmm: string,
+  timezone: string,
+): string {
+  const guess = new Date(`${calendarDate}T${hhmm}:00Z`);
+  if (Number.isNaN(guess.getTime())) return '';
+
+  const first = new Date(guess.getTime() - zoneOffsetMs(guess, timezone));
+  return new Date(guess.getTime() - zoneOffsetMs(first, timezone)).toISOString();
 }
 
 const WEEKDAYS = [

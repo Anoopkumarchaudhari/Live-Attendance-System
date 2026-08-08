@@ -252,7 +252,9 @@ export function AlertProvider({ children }: { children: React.ReactNode }) {
       {children}
 
       {entry && tone && (
-        <div className="fixed inset-0 z-[70] flex items-end justify-center p-0 sm:items-center sm:p-4">
+        // Rendered by the provider, which sits OUTSIDE the shell — so a page's own
+        // print:hidden never covers it either. A dialog does not belong on paper.
+        <div className="fixed inset-0 z-[70] flex items-end justify-center p-0 print:hidden sm:items-center sm:p-4">
           <button
             type="button"
             aria-label="Dismiss"

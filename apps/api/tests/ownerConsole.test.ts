@@ -996,6 +996,381 @@ describe('salary', () => {
   });
 });
 
+/**
+ * The downloadable payroll — every employee, one document.
+ *
+ * The thing it must never do is disagree with the screen it was downloaded from. An
+ * owner reads a figure off the roster, presses download, and hands the sheet to the
+ * person it pays; if the two were computed by different code they would eventually
+ * differ, and the difference would be found by an employee holding both.
+ */
+describe('salary export', () => {
+  interface ExportBody {
+    period: { from: string; to: string };
+    company: { name: string; companyCode: string; timezone: string; logoUrl: string | null };
+    employees: {
+      employee: {
+        id: string;
+        name: string;
+        employeeCode: string | null;
+        department: string | null;
+        joiningDate: string | null;
+      };
+      monthlySalary: string | null;
+      from: string;
+      to: string;
+      exceptions: {
+        date: string;
+        status: string;
+        reason: string | null;
+        source: string | null;
+      }[];
+      totals: {
+        payable: string | null;
+        grossEarned: string;
+        pfAmount: string;
+        halfDays: number;
+        absentDays: number;
+        leaveDays: number;
+      };
+    }[];
+    totals: {
+      headcount: number;
+      unconfigured: number;
+      unexplained: number;
+      grossEarned: string;
+      pfAmount: string;
+      allowance: string;
+      payable: string | null;
+    };
+  }
+
+  it('carries every employee by name, with the company block sent once', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary/export?period=2026-07',
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const body = res.json() as ExportBody;
+    expect(body.employees.length).toBeGreaterThan(0);
+    expect(body.totals.headcount).toBe(body.employees.length);
+
+    // The letterhead: one company block for the whole document, not one per row.
+    expect(body.company.name).toBeTruthy();
+    expect(body.company.companyCode).toBeTruthy();
+    expect(body.company).toHaveProperty('logoUrl');
+
+    for (const row of body.employees) {
+      // The register prints a name for everyone on it — that is the feature.
+      expect(row.employee.name).toBeTruthy();
+      expect(row.employee).toHaveProperty('employeeCode');
+      expect(row.employee).toHaveProperty('department');
+      expect(row.employee).toHaveProperty('joiningDate');
+      expect(row).toHaveProperty('monthlySalary');
+      expect(Array.isArray(row.exceptions)).toBe(true);
+    }
+  });
+
+  /**
+   * THE COUNTS AND THE DATES ARE THE SAME DAYS.
+   *
+   * The register prints "3 half days" in one column and lists three dated half days
+   * below it, from two different queries. If they can disagree, the document argues
+   * with itself in front of the person being paid.
+   */
+  it('lists one dated row for every half day, absence and leave it counts', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary/export?period=2026-07',
+      headers: auth(),
+    });
+    const body = res.json() as ExportBody;
+
+    for (const row of body.employees) {
+      const counted =
+        row.totals.halfDays + row.totals.absentDays + row.totals.leaveDays;
+      expect(row.exceptions.length, row.employee.name).toBe(counted);
+
+      for (const day of row.exceptions) {
+        expect(['half_day', 'absent', 'leave']).toContain(day.status);
+        // Inside the period, or the register dates a deduction to a day it did not
+        // charge for.
+        expect(day.date >= body.period.from && day.date <= body.period.to).toBe(true);
+        // A reason and its authorship travel together: prose with nobody's name on it
+        // cannot be printed as either the employee's claim or the company's finding.
+        if (day.reason === null) expect(day.source).toBeNull();
+        else expect(['owner', 'employee']).toContain(day.source);
+      }
+    }
+
+    const missing = body.employees
+      .flatMap((row) => row.exceptions)
+      .filter((day) => day.reason === null).length;
+    expect(body.totals.unexplained).toBe(missing);
+  });
+
+  /** The document and the screen are the same figures, person for person. */
+  it('agrees with the roster it was downloaded from', async () => {
+    const roster = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary?period=2026-07',
+      headers: auth(),
+    });
+    const download = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary/export?period=2026-07',
+      headers: auth(),
+    });
+    expect(download.statusCode, download.body).toBe(200);
+
+    const onScreen = roster.json().employees as {
+      id: string;
+      monthlySalary: string | null;
+      payable: string | null;
+    }[];
+    const onPaper = (download.json() as ExportBody).employees;
+
+    // Same people, in the same order: a document listing the roster in a different
+    // order reads as a different set of people.
+    expect(onPaper.map((r) => r.employee.id)).toEqual(onScreen.map((r) => r.id));
+    for (const [i, row] of onPaper.entries()) {
+      expect(row.totals.payable).toBe(onScreen[i]?.payable);
+      expect(row.monthlySalary).toBe(onScreen[i]?.monthlySalary);
+    }
+  });
+
+  /** The grand total is the sum of the rows above it, and says who it left out. */
+  it('totals the roster, excluding and counting anyone with no salary set', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary/export?period=2026-07',
+      headers: auth(),
+    });
+    const body = res.json() as ExportBody;
+
+    const paid = body.employees.filter((r) => r.totals.payable !== null);
+    expect(body.totals.unconfigured).toBe(body.employees.length - paid.length);
+
+    if (paid.length > 0) {
+      const summed = paid.reduce((n, r) => n + Number(r.totals.payable), 0);
+      expect(Number(body.totals.payable)).toBeCloseTo(summed, 2);
+    } else {
+      // Nobody on the roster has a salary configured: null, never a fabricated zero.
+      expect(body.totals.payable).toBeNull();
+    }
+
+    const gross = body.employees.reduce((n, r) => n + Number(r.totals.grossEarned), 0);
+    expect(Number(body.totals.grossEarned)).toBeCloseTo(gross, 2);
+  });
+
+  /**
+   * 'export' is a STATIC segment sitting beside '/owner/salary/:id'. Fastify prefers
+   * the static one — but that is a property of the router, not of this code, so it is
+   * asserted: the day it stops holding, every download 404s as an unknown employee.
+   */
+  it('is not mistaken for an employee id', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary/export',
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toHaveProperty('employees');
+    // The single-employee route's shape, which this must NOT have returned.
+    expect(res.json()).not.toHaveProperty('employee');
+  });
+
+  it('honours a whole-year range', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary/export?from=2026-01-01&to=2026-12-31',
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const body = res.json() as ExportBody;
+    expect(body.period).toEqual({ from: '2026-01-01', to: '2026-12-31' });
+    // A year cannot come back with less than the single month inside it did.
+    const month = (
+      await h.inject({
+        method: 'GET',
+        url: '/api/owner/salary/export?period=2026-07',
+        headers: auth(),
+      })
+    ).json() as ExportBody;
+    expect(Number(body.totals.grossEarned)).toBeGreaterThanOrEqual(
+      Number(month.totals.grossEarned),
+    );
+  });
+
+  it('refuses a range that runs backwards', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary/export?from=2026-07-31&to=2026-07-01',
+      headers: auth(),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('BAD_PERIOD');
+  });
+});
+
+/**
+ * Why a day looks the way it does.
+ *
+ * THE ONE PROPERTY THAT MATTERS is that this works on a day that is not today. Every
+ * other write to attendance is bound to the current date by edit_today_only, and a
+ * reason that could only be written on the day itself would be useless for the job it
+ * exists to do — accounting for last month's absences while preparing last month's pay.
+ * It clears that policy by living on its own table rather than by weakening it, and the
+ * tests below stand on both halves of that: the note goes through, and the correction
+ * beside it still does not.
+ */
+describe('the reason on a day', () => {
+  /** An OLD row — the whole point. Nothing here may be today's. */
+  async function anOldDay(): Promise<{ id: string; workDate: string }> {
+    const { rows } = await h.superuser.query(
+      `SELECT id, work_date::text AS work_date FROM attendance
+        WHERE company_id = $1 AND work_date < CURRENT_DATE
+        ORDER BY work_date LIMIT 1`,
+      [companyId],
+    );
+    expect(rows.length, 'the fixture needs at least one historic attendance row').toBe(1);
+    return { id: rows[0].id as string, workDate: rows[0].work_date as string };
+  }
+
+  it('records a reason against a day that is NOT today', async () => {
+    const day = await anOldDay();
+
+    const res = await h.inject({
+      method: 'PUT',
+      url: `/api/owner/attendance/${day.id}/reason`,
+      headers: auth(),
+      payload: { reason: 'Half day — dentist, agreed in advance.' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().reason.text).toBe('Half day — dentist, agreed in advance.');
+    expect(res.json().reason.by).toBeTruthy();
+
+    // And the table the console reads is where it shows up.
+    const table = await h.inject({
+      method: 'GET',
+      url: `/api/owner/attendance?from=${day.workDate}&to=${day.workDate}`,
+      headers: auth(),
+    });
+    const row = (table.json().rows as { id: string; reason: { text: string } | null }[]).find(
+      (r) => r.id === day.id,
+    );
+    expect(row?.reason?.text).toBe('Half day — dentist, agreed in advance.');
+  });
+
+  /**
+   * The other half of the guarantee. Being able to explain an old day must not have
+   * made it editable — the Phase 8 Definition of Done says the DATABASE refuses a
+   * correction to yesterday, and a notes feature is not a reason to soften it.
+   */
+  it('does not make that same old day correctable', async () => {
+    const day = await anOldDay();
+    const res = await h.inject({
+      method: 'PATCH',
+      url: `/api/owner/attendance/${day.id}`,
+      headers: auth(),
+      payload: { firstIn: `${day.workDate}T04:00:00.000Z`, reason: 'trying it on' },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('EDIT_WINDOW_CLOSED');
+  });
+
+  it('replaces the reason rather than accumulating them', async () => {
+    const day = await anOldDay();
+    for (const text of ['First attempt at an explanation', 'The corrected explanation']) {
+      const res = await h.inject({
+        method: 'PUT',
+        url: `/api/owner/attendance/${day.id}/reason`,
+        headers: auth(),
+        payload: { reason: text },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+    }
+
+    const { rows } = await h.superuser.query(
+      `SELECT reason FROM attendance_notes WHERE attendance_id = $1`,
+      [day.id],
+    );
+    // One note per day. A day has a current explanation, not a thread of them.
+    expect(rows).toHaveLength(1);
+    expect(rows[0].reason).toBe('The corrected explanation');
+  });
+
+  it('can be taken back off, and says so the second time', async () => {
+    const day = await anOldDay();
+    await h.inject({
+      method: 'PUT',
+      url: `/api/owner/attendance/${day.id}/reason`,
+      headers: auth(),
+      payload: { reason: 'Written against the wrong row' },
+    });
+
+    const first = await h.inject({
+      method: 'DELETE',
+      url: `/api/owner/attendance/${day.id}/reason`,
+      headers: auth(),
+    });
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json().cleared).toBe(true);
+
+    // Clearing what is already clear is the state the caller asked for, not an error.
+    const second = await h.inject({
+      method: 'DELETE',
+      url: `/api/owner/attendance/${day.id}/reason`,
+      headers: auth(),
+    });
+    expect(second.statusCode).toBe(200);
+    expect(second.json().cleared).toBe(false);
+  });
+
+  it('refuses a reason too short to explain anything', async () => {
+    const day = await anOldDay();
+    const res = await h.inject({
+      method: 'PUT',
+      url: `/api/owner/attendance/${day.id}/reason`,
+      headers: auth(),
+      payload: { reason: 'x' },
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('404s on an attendance id this company cannot see', async () => {
+    const res = await h.inject({
+      method: 'PUT',
+      url: '/api/owner/attendance/00000000-0000-0000-0000-000000000000/reason',
+      headers: auth(),
+      payload: { reason: 'Should never be written' },
+    });
+    expect(res.statusCode).toBe(404);
+  });
+
+  /** Every write and every removal is accounted for, separately from corrections. */
+  it('writes its own audit action, not attendance.edit', async () => {
+    const day = await anOldDay();
+    await h.inject({
+      method: 'PUT',
+      url: `/api/owner/attendance/${day.id}/reason`,
+      headers: auth(),
+      payload: { reason: 'Audited explanation' },
+    });
+
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/audit?action=attendance.reason.set',
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect((res.json().entries as unknown[]).length).toBeGreaterThan(0);
+  });
+});
+
 describe('the console is owner-only', () => {
   it('refuses an employee token on every owner route', async () => {
     const { rows } = await h.superuser.query(
@@ -1032,6 +1407,9 @@ describe('the console is owner-only', () => {
       '/api/owner/rules',
       '/api/owner/profile',
       '/api/owner/audit',
+      // The whole roster's pay in one response — the single most sensitive payload
+      // this API produces, and the one an employee token must never reach.
+      '/api/owner/salary/export',
     ]) {
       const res = await h.inject({
         method: 'GET',
@@ -1234,5 +1612,307 @@ describe('the company logo', () => {
       headers: auth(),
     });
     expect(audit.json().entries[0].after.logoKey).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+/**
+ * A correction moves the TIME. The status has to follow it.
+ *
+ * The gap this covers: the edit used to write `first_in` and stop, leaving
+ * `day_status`, `worked_minutes` and `is_late` at whatever the original punch derived.
+ * An owner who fixed a 12:16 arrival to 12:14 got a row reading 12:14 HALF DAY — and
+ * the half day is what payroll paid. The correction changed the display and not the
+ * consequence, which is the failure mode that looks like success.
+ */
+describe('a correction re-runs the rules over the day', () => {
+  let today = '';
+  let timezone = '';
+
+  /**
+   * The UTC instant at which `date` reads `hhmm` in `timezone`.
+   *
+   * The assertions must not assume the harness company sits in any particular zone —
+   * the derivation compares against LOCAL minutes, so a hard-coded UTC offset would
+   * make this pass or fail on where the fixture happens to be registered.
+   */
+  const utcAtLocal = (date: string, hhmm: string, tz: string): string => {
+    const guess = new Date(`${date}T${hhmm}:00Z`);
+    const offset =
+      new Date(guess.toLocaleString('en-US', { timeZone: tz })).getTime() -
+      new Date(guess.toLocaleString('en-US', { timeZone: 'UTC' })).getTime();
+    return new Date(guess.getTime() - offset).toISOString();
+  };
+
+  /**
+   * Seeded onto the row so it looks like a real one. It does NOT drive the outcome —
+   * corrections are judged by the company's CURRENT rules, which is what the beforeAll
+   * below pins. Kept deliberately WRONG (a 23:59 half-day cutoff would make every
+   * arrival on time) so a regression back to snapshot-derivation fails loudly here
+   * rather than passing by coincidence.
+   */
+  const staleSnapshot = (tz: string) => ({
+    weekOffDays: [],
+    halfDayAfter: '23:59',
+    absentAfter: '23:59',
+    minFullDayMinutes: 480,
+    minHalfDayMinutes: 240,
+    timezone: tz,
+  });
+
+  /** Re-seeds the owner's row for today. Each test states the arrival it starts from. */
+  const seed = async (localArrival: string, status: string) => {
+    const { rows } = await h.superuser.query(
+      `INSERT INTO attendance (company_id, user_id, work_date, day_status, live_status,
+                               rules_snapshot, first_in, last_out, worked_minutes)
+       VALUES ($1, $2, $3, $4::day_status, 'live', $5::jsonb, $6::timestamptz, NULL, 0)
+       ON CONFLICT (company_id, user_id, work_date) DO UPDATE
+          SET day_status = EXCLUDED.day_status, live_status = 'live',
+              rules_snapshot = EXCLUDED.rules_snapshot,
+              first_in = EXCLUDED.first_in, last_out = NULL, worked_minutes = 0
+       RETURNING id`,
+      [
+        companyId,
+        ownerId,
+        today,
+        status,
+        JSON.stringify(staleSnapshot(timezone)),
+        utcAtLocal(today, localArrival, timezone),
+      ],
+    );
+    return rows[0].id as string;
+  };
+
+  const rowOf = async (id: string) => {
+    const { rows } = await h.superuser.query(
+      `SELECT day_status, is_late FROM attendance WHERE id = $1`,
+      [id],
+    );
+    return rows[0];
+  };
+
+  /** The cutoffs every test below is judged by, unless it moves them itself. */
+  const pinRules = async (halfDayAfter: string, absentAfter: string) => {
+    const res = await h.inject({
+      method: 'PATCH',
+      url: '/api/owner/rules',
+      headers: auth(),
+      payload: { weekOffDays: [], halfDayAfter, absentAfter },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+
+  beforeAll(async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/dashboard',
+      headers: auth(),
+    });
+    today = res.json().today;
+
+    const { rows } = await h.superuser.query(
+      `SELECT timezone FROM companies WHERE id = $1`,
+      [companyId],
+    );
+    timezone = rows[0].timezone as string;
+
+    /*
+     * THROUGH THE API, not with an UPDATE. The rules are read through a five-minute LRU
+     * (§6.7) and only the route invalidates it — writing the row directly would leave
+     * the correction path judging against whatever the cache still held, which is a
+     * test that passes or fails on how recently something else read the rules.
+     *
+     * `weekOffDays: []` so the day under test is a working day whichever weekday the
+     * suite runs on. The company default is Sunday off, which would derive 'weekend'
+     * one run in seven and make every assertion below vacuous.
+     */
+    await pinRules('09:15', '13:00');
+  });
+
+  it('turns a half day into a present day when the arrival is corrected back', async () => {
+    const id = await seed('12:18', 'half_day');
+
+    const res = await h.inject({
+      method: 'PATCH',
+      url: `/api/owner/attendance/${id}`,
+      headers: auth(),
+      payload: {
+        firstIn: utcAtLocal(today, '09:00', timezone),
+        reason: 'Clocked in at the gate, not the office',
+      },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    // The route reports the consequence, so the console can say what the fix did.
+    expect(res.json().dayStatus).toBe('present');
+
+    const row = await rowOf(id);
+    expect(row.day_status).toBe('present');
+    // 09:00 is inside the 09:15 cutoff, so the lateness clears with the half day.
+    expect(row.is_late).toBe(false);
+  });
+
+  it('turns a present day into an absence when the arrival is past the cutoff', async () => {
+    const id = await seed('09:00', 'present');
+
+    const res = await h.inject({
+      method: 'PATCH',
+      url: `/api/owner/attendance/${id}`,
+      headers: auth(),
+      payload: {
+        firstIn: utcAtLocal(today, '14:30', timezone),
+        reason: 'Arrived after lunch, recorded against the wrong slot',
+      },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    // Corrections cut both ways or they are not corrections: 14:30 is past the 13:00
+    // absent cutoff, and the row has to say so even though it costs the employee.
+    expect(res.json().dayStatus).toBe('absent');
+    expect((await rowOf(id)).day_status).toBe('absent');
+  });
+
+  it('applies the CURRENT cutoff, not the one frozen when the punch landed', async () => {
+    /*
+     * The reported bug, exactly. An owner moves the half-day cutoff to 12:15, then
+     * corrects an arrival to 12:14 and the row stays a half day, because it was being
+     * judged by the cutoff snapshotted at punch time. The Rules screen says one thing
+     * and the attendance row says another, with nothing on either to explain the gap.
+     *
+     * Corrections are today-only, so there is no history to protect here: the rules on
+     * screen are the rules that apply.
+     */
+    await pinRules('12:15', '16:15');
+
+    try {
+      const id = await seed('12:16', 'half_day');
+
+      const res = await h.inject({
+        method: 'PATCH',
+        url: `/api/owner/attendance/${id}`,
+        headers: auth(),
+        payload: {
+          firstIn: utcAtLocal(today, '12:14', timezone),
+          reason: 'because of heavy rain',
+        },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      expect(res.json().dayStatus).toBe('present');
+
+      const row = await rowOf(id);
+      expect(row.day_status).toBe('present');
+      // One minute inside the cutoff is inside it. The lateness has to clear with the
+      // half day, or the row still reads "+1m" beside a present day.
+      expect(row.is_late).toBe(false);
+    } finally {
+      await pinRules('09:15', '13:00');
+    }
+  });
+
+  it('records the before and the after, so the change itself is readable', async () => {
+    const id = await seed('12:18', 'half_day');
+    const corrected = utcAtLocal(today, '12:14', timezone);
+
+    await h.inject({
+      method: 'PATCH',
+      url: `/api/owner/attendance/${id}`,
+      headers: auth(),
+      payload: { firstIn: corrected, reason: 'because of heavy rain' },
+    });
+
+    const { rows } = await h.superuser.query(
+      `SELECT edit_field, edit_old_value, edit_new_value FROM attendance WHERE id = $1`,
+      [id],
+    );
+    expect(rows[0].edit_field).toBe('first_in');
+    expect(rows[0].edit_new_value).toBe(corrected);
+    // The OLD value is the half of the pair the screens never showed. Without it an
+    // employee reads "corrected because of heavy rain" with no way to see what changed.
+    expect(new Date(rows[0].edit_old_value).toISOString()).toBe(
+      utcAtLocal(today, '12:18', timezone),
+    );
+  });
+
+  it('refreshes the snapshot to the rules it was actually judged by', async () => {
+    const id = await seed('12:18', 'half_day');
+
+    await h.inject({
+      method: 'PATCH',
+      url: `/api/owner/attendance/${id}`,
+      headers: auth(),
+      payload: {
+        firstIn: utcAtLocal(today, '09:00', timezone),
+        reason: 'Clocked in at the gate',
+      },
+    });
+
+    const { rows } = await h.superuser.query(
+      `SELECT rules_snapshot FROM attendance WHERE id = $1`,
+      [id],
+    );
+    /*
+     * The row went in carrying `staleSnapshot`, whose 23:59 cutoff would have made the
+     * original 12:18 arrival on time. A row whose status came from the live rules must
+     * not go on claiming it was judged by that: the snapshot and the status have to
+     * tell the same story, or the next person to check one against the other finds a
+     * derivation bug that is not there.
+     */
+    expect(rows[0].rules_snapshot.halfDayAfter).toBe('09:15');
+    expect(rows[0].rules_snapshot.timezone).toBe(timezone);
+  });
+
+  it('leaves a leave day alone, because its status is not a function of the times', async () => {
+    const id = await seed('09:00', 'leave');
+
+    const res = await h.inject({
+      method: 'PATCH',
+      url: `/api/owner/attendance/${id}`,
+      headers: auth(),
+      payload: {
+        firstIn: utcAtLocal(today, '14:30', timezone),
+        reason: 'Came in briefly during approved leave',
+      },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    /*
+     * The one that would be a pay cut. Re-deriving a leave day hands the derivation no
+     * leave record, so 14:30 comes back 'absent' — an approved absence turned into an
+     * unpaid one by a clerical fix.
+     */
+    expect((await rowOf(id)).day_status).toBe('leave');
+  });
+
+  it('does not 500 on a row whose snapshot is empty', async () => {
+    const { rows } = await h.superuser.query(
+      `INSERT INTO attendance (company_id, user_id, work_date, day_status,
+                               rules_snapshot, first_in)
+       VALUES ($1, $2, $3, 'half_day', '{}'::jsonb, $4::timestamptz)
+       ON CONFLICT (company_id, user_id, work_date) DO UPDATE
+          SET day_status = 'half_day', rules_snapshot = '{}'::jsonb,
+              first_in = EXCLUDED.first_in
+       RETURNING id`,
+      [companyId, ownerId, today, utcAtLocal(today, '12:18', timezone)],
+    );
+    const id = rows[0].id as string;
+
+    const res = await h.inject({
+      method: 'PATCH',
+      url: `/api/owner/attendance/${id}`,
+      headers: auth(),
+      payload: {
+        firstIn: utcAtLocal(today, '09:00', timezone),
+        reason: 'Snapshot predates the derivation fields',
+      },
+    });
+
+    /*
+     * `rules_snapshot` is NOT NULL but nothing constrains its SHAPE, and `{}` is what
+     * every fixture seeds. Reading the cutoffs out of it turned this into a 500 —
+     * `weekOffDays.includes` on undefined. Deriving from the live rules sidesteps the
+     * whole class, and the row comes out with a snapshot that finally describes it.
+     */
+    expect(res.statusCode, res.body).toBe(200);
+    expect((await rowOf(id)).day_status).toBe('present');
   });
 });

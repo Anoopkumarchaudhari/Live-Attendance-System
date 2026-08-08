@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 
 /**
  * A yes/no gate in front of an action worth asking about twice.
@@ -104,8 +105,39 @@ export function ConfirmDialog({
 
   if (!open) return null;
 
-  return (
-    <div className="fixed inset-0 z-[70] flex items-end justify-center p-0 sm:items-center sm:p-4">
+  /*
+   * No document to portal into: the server render, and the client's first pass before
+   * hydration. Both are unreachable in practice — every caller opens this from a click —
+   * but createPortal throws rather than degrading, and a crashed render is a blank page.
+   */
+  if (typeof document === "undefined") return null;
+
+  /**
+   * PORTALLED TO THE BODY, and `z-[70]` is worth nothing without it.
+   *
+   * z-index only ranks siblings within a stacking context, so a dialog rendered where
+   * it is USED inherits whatever trap its ancestors happen to form. Both callers sit in
+   * one: on desktop `SignOutButton` lives in the rail's `sticky` column, and `position:
+   * sticky` creates a stacking context — so the whole overlay was confined to that
+   * column's own layer, which carries no z-index at all. Anything positioned later in
+   * the document then painted straight over it.
+   *
+   * Which is exactly what happened. `.btn` sets `position: relative` (it has to — the
+   * bloom is an absolutely positioned ::after), so the punch buttons are positioned
+   * elements with `z-index: auto`, and `<main>` comes after `<nav>` in the DOM. Two
+   * z-auto layers, later one wins: CHECK IN and CHECK OUT rendered on top of the
+   * sign-out dialog and stayed clickable through it, on the one screen where the
+   * accidental tap costs somebody their day.
+   *
+   * Raising the z-index could not have fixed it — inside a trapped context there is no
+   * number that escapes. Portalling to the body puts the overlay in the root stacking
+   * context, where 70 finally means what it says. `Drawer` already does this, for the
+   * same reason.
+   */
+  return createPortal(
+    // print:hidden for the same reason as Drawer: this is portalled to the body, so no
+    // page-level print rule reaches it, and a dialog does not belong on paper.
+    <div className="fixed inset-0 z-[70] flex items-end justify-center p-0 print:hidden sm:items-center sm:p-4">
       <button
         type="button"
         aria-label={cancelLabel}
@@ -186,6 +218,7 @@ export function ConfirmDialog({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -584,19 +584,96 @@
   html,
   body {
     height: auto !important;
+    /*
+     * MIN-HEIGHT TOO, and it is a separate property: `height: auto` does not reset it.
+     * The body carries `min-h-screen`, so with the console hidden and the document
+     * portalled after it, the body still reserved a full viewport of nothing — one
+     * blank sheet in front of every download, which is exactly what it printed.
+     */
+    min-height: 0 !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #fff !important;
   }
 
-  #payslip {
+  /*
+   * The console's main column, flattened.
+   *
+   * `print:hidden` on a page's content sets display:none, which removes the CONTENT's
+   * height — but not the padding of the column around it. `#main` carries px-4 py-6 and,
+   * where there is a tab bar, 80px of bottom padding to clear it. Left alone that is a
+   * band of blank paper above the document and another after it, on the first sheet of
+   * every download.
+   */
+  #main {
+    padding: 0 !important;
+  }
+
+  /*
+   * BY CLASS, NOT BY ID. The payroll download renders one <PayslipDocument> per person
+   * in a single document, and an id is by definition unique — thirty elements sharing
+   * `#payslip` is invalid markup that browsers resolve by styling only the first, so
+   * the second employee's slip onwards printed unstyled.
+   */
+  .payslip {
     width: 100%;
     padding: 0;
   }
 
   /* A page break inside a figure would split a total from the sum above it. */
-  #payslip table,
-  #payslip section {
+  .payslip table,
+  .payslip section {
+    break-inside: avoid;
+  }
+
+  /* -------------------------------------------------------------------------
+   * The payroll register — every employee on one document.
+   *
+   * A ROSTER IS LONGER THAN A SHEET, which is the one way it differs from a payslip.
+   * `break-inside: avoid` on its table would ask the engine to keep fifty rows on one
+   * page; it cannot, so it overflows and the overflow is simply not printed. The table
+   * has to break, and its header has to reappear on each page it breaks onto — a page
+   * of unlabelled money columns is not a payroll document.
+   *
+   * The two-class selectors are not decoration either: `.payslip section` above already
+   * says "never break", and a one-class rule here would tie with it rather than win.
+   * ---------------------------------------------------------------------- */
+  .payroll-register .payroll-rows,
+  .payroll-register .payroll-rows table {
+    break-inside: auto;
+  }
+
+  .payroll-register thead {
+    display: table-header-group;
+  }
+
+  /* One person's row never splits across two sheets. */
+  .payroll-register tbody tr {
+    break-inside: avoid;
+  }
+
+  /* -------------------------------------------------------------------------
+   * The attendance sheet — exactly the register's problem, on a different table.
+   *
+   * A month of a roster is far longer than a sheet, and `.payslip table` above says
+   * never break. An engine told to keep two hundred rows on one page cannot, so it
+   * overflows the box and the overflow is simply NOT PRINTED — a download that silently
+   * stops at the end of page one. The table has to break, its header has to reappear on
+   * every page it breaks onto, and no single day may be split down the middle.
+   *
+   * Two-class selectors for the same reason as the register's: the `.payslip table`
+   * rule is one class, and a one-class rule here would tie with it rather than win.
+   * ---------------------------------------------------------------------- */
+  .attendance-sheet .attendance-rows,
+  .attendance-sheet .attendance-rows table {
+    break-inside: auto;
+  }
+
+  .attendance-sheet thead {
+    display: table-header-group;
+  }
+
+  .attendance-sheet tbody tr {
     break-inside: avoid;
   }
 

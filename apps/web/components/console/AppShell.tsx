@@ -163,7 +163,9 @@ export function AppShell({
   }
 
   return (
-    <div className="min-h-screen bg-canvas">
+    // `print:min-h-0` — see the note on the layout column below. A min-height of one
+    // viewport is one BLANK SHEET when everything inside it is display:none.
+    <div className="min-h-screen bg-canvas print:min-h-0">
       {/*
        * THE PHONE HEADER (below lg).
        *
@@ -358,7 +360,16 @@ export function AppShell({
        * as tall as its content, and the sidebar stops mid-screen with the page colour
        * showing beneath it.
        */}
-      <div className="flex min-h-[calc(100vh-theme(spacing.header))]">
+      {/*
+       * `print:min-h-0` is what stops a download starting with a blank page.
+       *
+       * `min-h-[100vh - header]` is right on screen: it keeps the rail full-height on a
+       * short page. In print it is a MINIMUM OF ONE VIEWPORT that nothing can collapse —
+       * the chrome inside is display:none and the page content is print:hidden, so the
+       * box is empty, and an empty box a page tall is a page of blank paper before the
+       * document. Which is exactly what it produced.
+       */}
+      <div className="flex min-h-[calc(100vh-theme(spacing.header))] print:min-h-0">
         {hasNav && (
           <nav
             aria-label="Console"
@@ -730,7 +741,9 @@ function Tab({ item, active }: { item: NavItem; active: boolean }) {
 /** The shell's own loading and signed-out states, shared by both consoles. */
 export function ShellLoading() {
   return (
-    <div className="min-h-screen bg-canvas">
+    // `print:min-h-0` — see the note on the layout column below. A min-height of one
+    // viewport is one BLANK SHEET when everything inside it is display:none.
+    <div className="min-h-screen bg-canvas print:min-h-0">
       <div className="h-header border-b border-line bg-surface" />
       <div className="px-4 py-6">
         <div className="grid gap-px border border-line/60 bg-line/60 sm:grid-cols-2 lg:grid-cols-4">

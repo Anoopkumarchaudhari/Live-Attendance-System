@@ -1,5 +1,6 @@
 'use client';
 
+import { formatHhMm } from '../../../lib/dates';
 import { useApi } from '../../../lib/useApi';
 
 /**
@@ -22,6 +23,7 @@ interface Rules {
     radiusM: number;
     strict: boolean;
   };
+  requireFacePunch: boolean;
   paidLeavePerMonth: number;
   defaultPfPercent: string;
   defaultAllowance: string;
@@ -53,15 +55,57 @@ export default function EmployeeRulesPage() {
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Your week</h2>
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Days off" value={weekOff} />
-          <Row label="Day starts" value={data.workdayStart} />
-          <Row label="Half day if you arrive after" value={data.halfDayAfter} />
-          <Row label="Absent if you arrive after" value={data.absentAfter} />
+          {/* Through formatHhMm, not raw. The API sends these as 'HH:MM', and printing
+              that straight out is how this screen came to tell staff they were absent
+              after "16:15" — the one row on the page nobody can afford to misread. */}
+          <Row label="Day starts" value={formatHhMm(data.workdayStart)} />
+          <Row
+            label="Half day if you arrive after"
+            value={formatHhMm(data.halfDayAfter)}
+          />
+          <Row
+            label="Absent if you arrive after"
+            value={formatHhMm(data.absentAfter)}
+          />
           <Row
             label="A full day needs"
             value={`${(data.minFullDayMinutes / 60).toFixed(1)} hours`}
           />
           <Row label="Times shown in" value={data.timezone} />
         </dl>
+      </section>
+
+      {/*
+        Before "where", because it is the step somebody actually performs. An employee
+        whose morning changed — the camera stopped appearing, or started — should be
+        able to find out why here instead of assuming the app is broken.
+      */}
+      <section className="border border-line bg-surface p-5">
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">How you punch</h2>
+        {data.requireFacePunch ? (
+          <>
+            <p className="mt-3 text-body text-ink2">
+              Face and location. The app checks your face against your profile photo,
+              on your own device, and records the punch if it matches and you are inside
+              the office area.
+            </p>
+            <p className="mt-3 text-label text-ink3">
+              You need a profile photo before you can punch. You can retake it from your
+              profile — your employer approves the change.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="mt-3 text-body text-ink2">
+              Location only. Press Check In or Check Out and your attendance is
+              recorded — there is no camera step. Your location is still checked.
+            </p>
+            <p className="mt-3 text-label text-ink3">
+              Your account is what identifies you, so keep your password to yourself:
+              anybody who has it can record attendance as you.
+            </p>
+          </>
+        )}
       </section>
 
       <section className="border border-line bg-surface p-5">

@@ -64,6 +64,21 @@ const WEEK_OPTIONS = [
   { value: 'custom' as const, label: 'Custom' },
 ];
 
+/**
+ * The two ways a punch can be proved.
+ *
+ * A segmented control rather than the checkbox this used to be, because the two states
+ * are not "the normal one" and "the normal one plus an extra". They are different
+ * products for the employee — one opens a camera and one does not — and a tick box
+ * labelled "check the face" makes the unticked state look like an absence of a setting
+ * rather than a choice with its own consequences. Both are now named and both are
+ * described.
+ */
+const MODE_OPTIONS = [
+  { value: 'face' as const, label: 'Face + location' },
+  { value: 'location' as const, label: 'Location only' },
+];
+
 const field = 'mt-1.5 h-11 w-full border border-line bg-surface px-3 text-body text-ink';
 const labelText = 'block text-label font-medium text-ink2';
 
@@ -261,9 +276,69 @@ export default function RulesPage() {
         )}
       </Card>
 
-      {/* ---- 3 + 4. office area --------------------------------------- */}
-      <Card title="3. Office area" meta="Rule 03">
-        <GeofencePicker value={current.geofence} onChange={setGeofence} />
+      {/* ---- 3. how a punch is proved ---------------------------------- */}
+      <Card title="3. Attendance check" meta="Rule 03">
+        <Segmented
+          label="How attendance is recorded"
+          options={MODE_OPTIONS}
+          value={current.requireFacePunch ? 'face' : 'location'}
+          onChange={(mode) => set('requireFacePunch', mode === 'face')}
+        />
+
+        {current.requireFacePunch ? (
+          <>
+            <p className="mt-3 text-body text-ink3">
+              Staff open the camera, the app matches them against their profile photo,
+              and the punch is recorded only if it matches and they are inside the
+              office area. A check-in also keeps the photo it took.
+            </p>
+            <p className="mt-2 text-label text-ink3">
+              Everyone needs a profile photo before they can punch. Anybody without one
+              is sent to their profile to take it.
+            </p>
+            <p role="status" className="mt-2 text-label text-absent">
+              Two things to know. The check runs on the employee&rsquo;s own device, so
+              it deters buddy-punching and gives you a photo to look at — it is not
+              proof on its own. And a face template is biometric data: staff are asked
+              to agree before it is taken, and can remove it from their profile at any
+              time.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="mt-3 text-body text-ink3">
+              Staff press Check In or Check Out and that is the whole punch. No camera
+              opens. The office area below is still checked, so attendance is still
+              tied to a place.
+            </p>
+            <p className="mt-2 text-label text-ink3">
+              Faster, and it works on any phone — nothing has to be downloaded and there
+              is no photo to wait for. Choose this where staff punch in front of a
+              supervisor, or where the camera is the thing slowing the morning down.
+            </p>
+            {/*
+              The honest version, in the place where the decision is made. An owner
+              choosing this is choosing it; they should not discover the consequence
+              from a dispute six weeks later.
+            */}
+            <p role="status" className="mt-2 text-label text-absent">
+              Worth being clear about the trade: without the face check, whoever is
+              signed in is who gets marked present. Somebody who shares their password
+              can be checked in by a colleague standing inside the office area. You can
+              switch back at any time, and past attendance is unaffected either way.
+            </p>
+          </>
+        )}
+      </Card>
+
+      {/* ---- 4. office area -------------------------------------------- */}
+      <Card title="4. Office area" meta="Rule 04">
+        <p className="text-body text-ink3">
+          Checked on every punch, in both modes above.
+        </p>
+        <div className="mt-4">
+          <GeofencePicker value={current.geofence} onChange={setGeofence} />
+        </div>
 
         <div className="mt-6 border-t border-line pt-4">
           <label className="block text-body">
@@ -313,39 +388,10 @@ export default function RulesPage() {
           )}
         </div>
 
-        <div className="mt-6 border-t border-line pt-4">
-          <label className="flex items-start gap-2 text-body">
-            <input
-              type="checkbox"
-              className="mt-1"
-              checked={current.requireFacePunch}
-              onChange={(event) => set('requireFacePunch', event.target.checked)}
-            />
-            <span>
-              Check the employee&rsquo;s face when they punch
-              <span className="block text-label text-ink3">
-                The first time somebody punches, the app photographs them and stores a
-                numeric template against their record. After that, every punch is
-                matched against it and checked for liveness — a printed photo or a
-                phone screen is refused.
-              </span>
-            </span>
-          </label>
-
-          {current.requireFacePunch && (
-            <p role="status" className="mt-2 text-label text-absent">
-              Two things to know. The check runs on the employee&rsquo;s own device, so
-              it deters buddy-punching and gives you a photo to look at — it is not
-              proof on its own. And a face template is biometric data: staff are asked
-              to agree before it is taken, and can remove it from their profile at any
-              time.
-            </p>
-          )}
-        </div>
       </Card>
 
       {/* ---- 5. employee IDs ------------------------------------------ */}
-      <Card title="4. Employee IDs" meta="Rule 04">
+      <Card title="5. Employee IDs" meta="Rule 05">
         {data.employeeIdLocked ? (
           <>
             <p className="text-body text-ink2">
@@ -451,7 +497,7 @@ export default function RulesPage() {
       </Card>
 
       {/* ---- 6. pay defaults ------------------------------------------ */}
-      <Card title="5. Pay defaults" meta="Rule 05">
+      <Card title="6. Pay defaults" meta="Rule 06">
         <p className="text-body text-ink3">
           Applied to each employee&rsquo;s first compensation record when you approve
           them. Changing these does not touch anybody already on the roster.
@@ -487,7 +533,7 @@ export default function RulesPage() {
       </Card>
 
       {/* ---- 7. paid leave -------------------------------------------- */}
-      <Card title="6. Paid leave" meta="Rule 06">
+      <Card title="7. Paid leave" meta="Rule 07">
         <label className="block text-body">
           <span className={labelText}>Paid days per month</span>
           <input

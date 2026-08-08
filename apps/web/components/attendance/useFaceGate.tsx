@@ -29,6 +29,10 @@ const FaceScanner = dynamic(
  *
  * THE ORDER, which is the whole point of this file:
  *
+ *   0. Does this company check faces at all? In 'location' mode it does not, and the
+ *      gate is a pass-through — the punch is the button press and the geofence. Every
+ *      step below is skipped, including the ~10 MB engine download, which is why this
+ *      is a mode and not a checkbox the scanner consults halfway through.
  *   1. Is there a photo on file at all? If not, say so and send them to their profile
  *      to take one. Attendance does not enrol people any more — that moved to the
  *      profile, where the photo can be looked at, retaken, and replaced under an
@@ -92,7 +96,20 @@ export interface FaceGate {
 }
 
 export function useFaceGate(options: {
-  required: boolean;
+  /**
+   * The company's attendance mode, from /me/rules or /owner/rules.
+   *
+   *   true       'face' — scan, compare, then punch.
+   *   false      'location' — one tap and the geofence. NOTHING here runs: no template
+   *              lookup, no camera, and above all no face engine, which is ~10 MB of
+   *              weights this device would otherwise fetch and warm up for a check the
+   *              owner has switched off.
+   *   undefined  The rules have not arrived yet. Not treated as either one — see
+   *              `guard`, which resolves it on demand rather than guessing. Guessing
+   *              'face' would open a camera a location-only company never asked for;
+   *              guessing 'location' would skip a check a face company requires.
+   */
+  required: boolean | undefined;
   /**
    * Where "set your photo" lives for this console — /owner/profile or
    * /employee/profile. Typed as a Route so a path that does not exist is a build
@@ -125,57 +142,89 @@ export function useFaceGate(options: {
     reject: (reason: Error) => void;
   } | null>(null);
 
-  /*
-   * FETCHED ALWAYS, not only when the company rule is on.
+  /**
+   * The enrolment lookup, shared by the eager path and the on-demand one.
    *
-   * The server now refuses a punch from anyone who has a face on file and did not
-   * send one — that requirement follows the PERSON, not the company setting, because
-   * a protection an owner can switch off by never visiting a settings page is not a
-   * protection. So the client has to know whether this person is enrolled before it
-   * can punch, whatever the rule says.
+   * A ref alongside the state because `guard` needs the ANSWER, not a re-render: it is
+   * called from PunchCard's state machine and has to decide what to do with the result
+   * in the same turn. Reading `state` there would see whatever was current when the
+   * callback was created.
+   *
+   * At most one request in flight. Both callers can race — the effect firing as
+   * somebody taps Check In — and two lookups would be one wasted round trip on the
+   * slowest connection in the building.
    */
-  useEffect(() => {
-    let cancelled = false;
+  const known = useRef<FaceState | null>(null);
+  const inFlight = useRef<Promise<FaceState | null> | null>(null);
 
-    void authedFetch<{
+  const loadFace = useCallback((): Promise<FaceState | null> => {
+    if (known.current) return Promise.resolve(known.current);
+    inFlight.current ??= authedFetch<{
       enrolled: boolean;
       descriptor: number[] | null;
       person: FaceState["person"];
     }>("/me/face")
       .then((response) => {
-        if (!cancelled) {
-          setState({
-            enrolled: response.enrolled,
-            descriptor: response.descriptor,
-            person: response.person,
-          });
-
-          /*
-           * START DOWNLOADING THE MODELS NOW.
-           *
-           * Roughly ten megabytes of weights have to be fetched, decoded and warmed up
-           * before a scan can begin, and all of it used to happen after the punch
-           * button was pressed — the camera dialog sat on "Loading the face models…"
-           * for seconds, at the one moment somebody is in a hurry. Doing it here spends
-           * that time while they are still reading the page.
-           *
-           * Only for people who are enrolled: anyone else is sent to their profile to
-           * take a photo and would be downloading an engine this screen never opens.
-           */
-          if (response.enrolled) prefetchFaceEngine();
-        }
+        const next: FaceState = {
+          enrolled: response.enrolled,
+          descriptor: response.descriptor,
+          person: response.person,
+        };
+        known.current = next;
+        setState(next);
+        return next;
       })
       .catch(() => {
-        // Offline, or the route is unreachable. Treated as "no photo", which sends the
-        // person to a page that will tell them the truth rather than opening a camera
-        // with nothing to compare against.
-        if (!cancelled) setState({ enrolled: false, descriptor: null, person: null });
+        // Offline, or the route is unreachable. NOT cached as "no photo" — that answer
+        // would be wrong for anyone who is enrolled, and caching it would keep them
+        // out of the scanner for the rest of the session. Returning null lets `guard`
+        // punch and leave the decision to the server, which holds the template.
+        return null;
+      })
+      .finally(() => {
+        inFlight.current = null;
       });
+    return inFlight.current;
+  }, []);
+
+  /*
+   * FETCHED EAGERLY ONLY IN 'face' MODE.
+   *
+   * It used to run unconditionally, on the reasoning that the server refuses a punch
+   * from anyone with a face on file whatever the company rule says. That is no longer
+   * true: the owner's mode now decides, so in 'location' mode there is nothing here to
+   * find out and this is one request and ~10 MB of model weights that should never
+   * leave the ground.
+   *
+   * While the mode is still unknown this also stays put. It costs nothing — `guard`
+   * fetches on demand if somebody manages to tap inside that window — and starting a
+   * request we may be about to learn is pointless is how the location-only path ends up
+   * paying the face path's bill anyway.
+   */
+  useEffect(() => {
+    if (required !== true) return;
+    let cancelled = false;
+
+    void loadFace().then((found) => {
+      /*
+       * START DOWNLOADING THE MODELS NOW.
+       *
+       * Roughly ten megabytes of weights have to be fetched, decoded and warmed up
+       * before a scan can begin, and all of it used to happen after the punch button
+       * was pressed — the camera dialog sat on "Loading the face models…" for seconds,
+       * at the one moment somebody is in a hurry. Doing it here spends that time while
+       * they are still reading the page.
+       *
+       * Only for people who are enrolled: anyone else is sent to their profile to take
+       * a photo and would be downloading an engine this screen never opens.
+       */
+      if (!cancelled && found?.enrolled) prefetchFaceEngine();
+    });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [required, loadFace]);
 
   /**
    * Closes the overlay and releases the caller.
@@ -203,22 +252,43 @@ export function useFaceGate(options: {
   const guard = useCallback<FaceGate["guard"]>(
     async (which, run) => {
       /*
-       * Could not find out whether this person is enrolled — offline, or /me/face is
-       * unreachable. Punch anyway and let the SERVER decide: it holds the template and
-       * is the only side whose answer counts. Blocking here would turn a failed status
-       * lookup into an inability to clock in, which is exactly backwards.
+       * ATTENDANCE WITHOUT A FACE — the whole of it, right here.
+       *
+       * The owner has set the company to 'location', so a punch is the button that was
+       * just pressed plus the geofence the caller already checked. No camera opens, no
+       * template is fetched, no model is loaded. This is the first branch deliberately:
+       * everything below it is machinery for a check this company does not perform.
        */
-      if (!state) {
+      if (required === false) {
         await run({});
         return;
       }
 
       /*
-       * ENROLLED -> SCAN, always. Not conditional on the company rule: the server
-       * refuses an unaccompanied punch from anyone with a face on file, so skipping
-       * the scanner here would produce a 428 the person can do nothing about.
+       * Mode known to be 'face', or not known yet. Either way the next question is
+       * whether this person has a photo on file, and `loadFace` answers it from the ref
+       * when the effect above already asked — so this is a round trip only in the window
+       * before the rules arrive.
        */
-      if (state.enrolled && state.descriptor) {
+      const found = await loadFace();
+
+      /*
+       * Could not find out whether this person is enrolled — offline, or /me/face is
+       * unreachable. Punch anyway and let the SERVER decide: it holds the template and
+       * is the only side whose answer counts. Blocking here would turn a failed status
+       * lookup into an inability to clock in, which is exactly backwards.
+       */
+      if (!found) {
+        await run({});
+        return;
+      }
+
+      /*
+       * ENROLLED -> SCAN. The server refuses an unaccompanied punch from anyone with a
+       * face on file IN THIS MODE, so skipping the scanner here would produce a 428 the
+       * person can do nothing about.
+       */
+      if (found.enrolled && found.descriptor) {
         setBlocked(null);
         return new Promise<void>((resolve, reject) => {
           pending.current = { run, resolve, reject };
@@ -244,10 +314,15 @@ export function useFaceGate(options: {
         return;
       }
 
-      // Not enrolled and not required: attendance without a face, as before.
+      /*
+       * No photo, and the mode is still unknown — the rules request has not landed.
+       * Punch and let the server rule on it: if the company turns out to require a
+       * face it answers 428 with the sentence that explains what to do, which is
+       * better than this device inventing a policy it has not been told.
+       */
       await run({});
     },
-    [required, state, router, profileHref],
+    [required, loadFace, router, profileHref],
   );
 
   const onVerified = useCallback(
@@ -282,7 +357,8 @@ export function useFaceGate(options: {
 
   return {
     enrolled: state?.enrolled ?? false,
-    ready: !required || state !== null,
+    // 'location' mode is ready the moment it is known: there is nothing to load.
+    ready: required === false || state !== null,
     blocked,
     guard,
     overlay:

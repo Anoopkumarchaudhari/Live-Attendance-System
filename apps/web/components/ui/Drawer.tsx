@@ -101,7 +101,11 @@ export function Drawer({
   if (typeof document === "undefined") return null;
 
   return createPortal(
-    <div className="fixed inset-0 z-50">
+    // `print:hidden` because this portals to the BODY, which puts it outside whatever
+    // the page wrapped in print:hidden. A sheet is never part of a printed document —
+    // and on the attendance screens the correction drawer is one keystroke from a
+    // download.
+    <div className="fixed inset-0 z-50 print:hidden">
       <button
         type="button"
         aria-label="Close"

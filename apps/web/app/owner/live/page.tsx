@@ -69,7 +69,9 @@ export default function LivePage() {
    */
   const rules = useApi<{ requireFacePunch?: boolean }>("/owner/rules");
   const face = useFaceGate({
-    required: rules.data?.requireFacePunch === true,
+    // Undefined until the rules land — see the employee Live page for why that is not
+    // flattened to false.
+    required: rules.data?.requireFacePunch,
     profileHref: "/owner/profile",
   });
 

@@ -1,7 +1,9 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import Decimal from 'decimal.js';
 import {
   ApproveEmployeeRequest,
   AttendanceEditRequest,
+  AttendanceReasonRequest,
   CompanyLogoRequest,
   CompensationCreateRequest,
   EmployeeDepartmentRequest,
@@ -55,6 +57,85 @@ import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
 // The same engine and the same filter resolver the employee's own salary screen uses,
 // so month/year/custom mean exactly the same thing on both sides.
 import { computeSalary, resolveSalaryRange } from '../services/salary.service.js';
+// The SAME derivation the punch path runs. A corrected day must be judged by the code
+// that judged it the first time, or "half day" starts meaning two different things
+// depending on whether a human touched the row.
+import {
+  deriveDayStatus,
+  toRulesSnapshot,
+  type Derived,
+  type DerivationRules,
+  type PunchLike,
+} from '../services/attendance.service.js';
+
+/**
+ * The statuses that are a FUNCTION OF THE TIMES, and so the only ones a correction may
+ * recompute.
+ *
+ * 'leave', 'holiday' and 'weekend' are decided by an approval, a calendar and the
+ * working week — not by when somebody arrived. Moving a punch time on such a day must
+ * leave the status alone: re-deriving would turn an approved leave day into an absence
+ * because the derivation was handed no leave record, which is a deduction created by a
+ * clerical fix.
+ */
+const TIME_DERIVED_STATUSES: ReadonlySet<string> = new Set([
+  'present',
+  'half_day',
+  'absent',
+]);
+
+/**
+ * A day, judged again after its times were corrected.
+ *
+ * WHY THE COMPANY'S CURRENT RULES, and not the row's frozen `rules_snapshot`.
+ *
+ * The snapshot exists for invariant 4: a cutoff moved in August must not silently
+ * re-derive July. That protects HISTORIC days, and a correction cannot reach one —
+ * `edit_today_only` means the row being corrected is always today's. So the two rule
+ * sets are the same thing on all but one path, and that path is the one that matters
+ * here: an owner who adjusts the half-day cutoff this morning and then corrects a punch
+ * this afternoon is looking at the new cutoff on the Rules screen and expects it to be
+ * the one applied. Judging by the snapshot instead means a 12:14 arrival stays a half
+ * day under a 12:15 rule, with nothing on screen to explain why.
+ *
+ * The correction is treated as what it is: a re-statement of what happened today,
+ * judged exactly as a punch arriving now would be. Which is also why the caller writes
+ * the refreshed snapshot back — a row whose status came from today's rules must not go
+ * on claiming it was judged by yesterday's.
+ *
+ * Using live rules also removes the failure this used to have: `rules_snapshot` is NOT
+ * NULL but nothing constrains its SHAPE, and a row carrying `{}` — every fixture does —
+ * read `weekOffDays.includes` off undefined and turned a correction into a 500.
+ *
+ * The derivation is driven by PUNCH-SHAPED INPUT built from the corrected first_in and
+ * last_out rather than from the punches table, and that is the point of the whole
+ * exercise: the punch rows still say 12:16, because a correction deliberately does not
+ * rewrite them — the log of what physically happened is append-only. `first_in` is the
+ * owner's account of the arrival, and it is what the status has to follow.
+ */
+function rederiveCorrectedDay(
+  row: { work_date: string; day_status: string },
+  rules: DerivationRules,
+  firstIn: string | null,
+  lastOut: string | null,
+): Derived | null {
+  if (!TIME_DERIVED_STATUSES.has(row.day_status)) return null;
+
+  const punches: PunchLike[] = [];
+  if (firstIn) punches.push({ punchType: 'in', punchedAt: firstIn });
+  if (lastOut) punches.push({ punchType: 'out', punchedAt: lastOut });
+
+  return deriveDayStatus({
+    workDate: row.work_date,
+    rules,
+    punches,
+    // Null by construction: a day carrying either would not have had a time-derived
+    // status, so it never reached here. Stated rather than implied — passing a leave
+    // record is the difference between this being safe and it being a pay cut.
+    leave: null,
+    holiday: null,
+  });
+}
 
 interface Options {
   rulesCache: RulesCache;
@@ -508,6 +589,198 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     });
   });
 
+  /**
+   * The WHOLE roster's workings in one response — what the downloadable payroll
+   * document is built from.
+   *
+   * A STATIC SEGMENT, and it must stay one: `/owner/salary/:id` sits directly beside
+   * it. Fastify's router prefers a static segment over a parametric one, so 'export'
+   * can never be read as a user id — but renaming this to anything an id could also
+   * be would silently turn every download into a 404.
+   *
+   * WHY NOT N CALLS FROM THE BROWSER. A year across thirty people is thirty round
+   * trips, each re-reading the same rules and the same company row, and any one of
+   * them failing leaves a half-built document that still prints. One response is
+   * either complete or an error.
+   *
+   * Same shape per person as `/owner/salary/:id` minus `company`, which is lifted out
+   * and sent once: it is identical for every row, and the logo link inside it is a
+   * signed URL that has no business being repeated thirty times.
+   *
+   * It also carries EVERY DAY THAT COST SOMEBODY MONEY, dated and with its reason. A
+   * register that says "4 half days" answers the accountant's question and none of the
+   * employee's; the same figure broken into four dates with a line of explanation
+   * against each is the thing an owner can actually be asked about a month later.
+   */
+  fastify.get('/owner/salary/export', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, localDateFor(company.timezone));
+
+    return fastify.withTenant(tenant, async (client) => {
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+      const { rows: staff } = await client.query<{
+        id: string;
+        name: string;
+        employee_code: string | null;
+        department: string | null;
+        joining_date: string | null;
+      }>(
+        // The same roster, in the same order, as the table this downloads from — a
+        // document that lists people in a different order to the screen it came from
+        // reads as a different set of people.
+        `SELECT id, name, employee_code, department, joining_date::text AS joining_date
+           FROM users WHERE status = 'approved'
+          ORDER BY employee_code NULLS LAST, name`,
+      );
+
+      /**
+       * Every day in the range that was not a plain working day, with its explanation.
+       *
+       * ONE QUERY FOR THE WHOLE ROSTER, grouped in memory afterwards. Per employee it
+       * would be one more round trip each, on top of the one computeSalary already
+       * costs them — and this is the report an owner runs for a year across everybody.
+       *
+       * WHERE THE REASON COMES FROM depends on the day. Leave already carries the
+       * employee's own words on leave_requests, and reprinting the owner's note over
+       * the top of them would be putting words in somebody's mouth; so leave shows what
+       * was asked for, and everything else shows what the owner wrote. `source` says
+       * which, because "sick — hospital appointment" means a different thing signed by
+       * the employee than signed by their employer.
+       */
+      const { rows: exceptions } = await client.query<{
+        user_id: string;
+        work_date: string;
+        day_status: string;
+        reason: string | null;
+        source: string | null;
+      }>(
+        `SELECT a.user_id, a.work_date::text AS work_date, a.day_status::text AS day_status,
+                COALESCE(n.reason, l.reason) AS reason,
+                CASE WHEN n.reason IS NOT NULL THEN 'owner'
+                     WHEN l.reason IS NOT NULL THEN 'employee' END AS source
+           FROM attendance a
+           LEFT JOIN attendance_notes n ON n.attendance_id = a.id
+           -- The approved request covering this day, if the day is leave. Approved
+           -- ranges cannot overlap (the no_overlapping_leave exclusion constraint), so
+           -- this can match at most one row and needs no aggregation.
+           LEFT JOIN leave_requests l
+                  ON a.day_status = 'leave'
+                 AND l.user_id = a.user_id
+                 AND l.status = 'approved'
+                 AND a.work_date BETWEEN l.from_date AND l.to_date
+          WHERE a.work_date BETWEEN $1 AND $2
+            AND a.day_status IN ('half_day', 'absent', 'leave')
+          ORDER BY a.work_date`,
+        [from, to],
+      );
+
+      const exceptionsFor = new Map<string, typeof exceptions>();
+      for (const day of exceptions) {
+        const list = exceptionsFor.get(day.user_id);
+        if (list) list.push(day);
+        else exceptionsFor.set(day.user_id, [day]);
+      }
+
+      let grossTotal = new Decimal(0);
+      let pfTotal = new Decimal(0);
+      let allowanceTotal = new Decimal(0);
+      let payableTotal = new Decimal(0);
+      let anyPayable = false;
+      let unconfigured = 0;
+      let unexplained = 0;
+
+      const employees = [];
+      for (const person of staff) {
+        const salary = await computeSalary(client, {
+          userId: person.id,
+          from,
+          to,
+          weekOffDays: rules.weekOffDays,
+          paidLeavePerMonth: rules.paidLeavePerMonth,
+        });
+
+        const days = (exceptionsFor.get(person.id) ?? []).map((day) => ({
+          date: day.work_date,
+          status: day.day_status,
+          reason: day.reason,
+          source: day.source,
+        }));
+        unexplained += days.filter((day) => day.reason === null).length;
+
+        employees.push({
+          employee: {
+            id: person.id,
+            name: person.name,
+            employeeCode: person.employee_code,
+            department: person.department,
+            joiningDate: person.joining_date,
+          },
+          monthlySalary: salary.months[salary.months.length - 1]?.monthlySalary ?? null,
+          exceptions: days,
+          from: salary.from,
+          to: salary.to,
+          /*
+           * TOTALS, NOT THE MONTH-BY-MONTH WORKINGS. The register prints one line per
+           * person; the twelve month objects behind a year's figure are thirty times
+           * that payload for a breakdown no reader of this document ever sees. The
+           * workings still exist — `/owner/salary/:id` serves them to the drill-down,
+           * which is where somebody goes when they want to check the arithmetic.
+           */
+          totals: salary.totals,
+        });
+
+        grossTotal = grossTotal.plus(salary.totals.grossEarned);
+        pfTotal = pfTotal.plus(salary.totals.pfAmount);
+        allowanceTotal = allowanceTotal.plus(salary.totals.allowance);
+        if (salary.totals.payable === null) {
+          unconfigured += 1;
+        } else {
+          payableTotal = payableTotal.plus(salary.totals.payable);
+          anyPayable = true;
+        }
+      }
+
+      const round2 = (d: Decimal) => d.toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toFixed(2);
+
+      return {
+        period: { from, to },
+        company: {
+          name: company.name,
+          companyCode: company.companyCode,
+          timezone: company.timezone,
+          logoUrl: company.logoKey ? await signPhoto(req, company.logoKey) : null,
+        },
+        employees,
+        totals: {
+          headcount: employees.length,
+          /*
+           * How many of them have no salary set.
+           *
+           * Printed on the document rather than left to be noticed: a payroll sheet
+           * whose grand total quietly omits four people is worse than one that says so,
+           * and the dashes in their rows are easy to read past.
+           */
+          unconfigured,
+          /*
+           * How many of the listed days still have nobody's account of them.
+           *
+           * Counted so the document can say so. An owner preparing payroll wants to
+           * know they have three absences left to explain BEFORE the sheet is printed
+           * and handed over, not while somebody is standing in front of them asking.
+           */
+          unexplained,
+          grossEarned: round2(grossTotal),
+          pfAmount: round2(pfTotal),
+          allowance: round2(allowanceTotal),
+          // Null, not zero, when NOBODY on the roster has a salary configured (§5.5).
+          payable: anyPayable ? round2(payableTotal) : null,
+        },
+      };
+    });
+  });
+
   /** One employee's full workings, identical in shape to what they see themselves. */
   fastify.get('/owner/salary/:id', owner, async (req) => {
     const { tenant, company } = context(req);
@@ -613,10 +886,16 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 EXISTS (SELECT 1 FROM punches p
                          WHERE p.attendance_id = a.id
                            AND (p.face_verified IS DISTINCT FROM true OR p.flagged))
-                  AS needs_review
+                  AS needs_review,
+                -- The owner's account of the day. Joined rather than fetched per row:
+                -- it is one short string and the column it fills is on every row, so a
+                -- request-per-cell would be 200 round trips to draw one table.
+                n.reason AS day_reason, n.updated_at AS reason_at, w.name AS reason_by
            FROM attendance a
            JOIN users u ON u.id = a.user_id
            LEFT JOIN users e ON e.id = a.edited_by
+           LEFT JOIN attendance_notes n ON n.attendance_id = a.id
+           LEFT JOIN users w ON w.id = n.written_by
           WHERE a.work_date BETWEEN $1 AND $2
           ORDER BY a.work_date DESC, u.employee_code NULLS LAST, u.name`,
         [from, to],
@@ -647,6 +926,17 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           editable: row.work_date === today,
           hasPhoto: row.has_photo as boolean,
           needsReview: row.needs_review as boolean,
+          /*
+           * Null when nobody has written one, which is a state the column renders as an
+           * invitation to add one rather than as an empty cell. Every day starts here.
+           */
+          reason: row.day_reason
+            ? {
+                text: row.day_reason as string,
+                by: row.reason_by as string,
+                at: new Date(row.reason_at).toISOString(),
+              }
+            : null,
           edited: row.edited_at
             ? {
                 by: row.edited_by_name,
@@ -738,7 +1028,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
    * so a correction can never exist without its attribution.
    */
   fastify.patch('/owner/attendance/:id', owner, async (req) => {
-    const { tenant } = context(req);
+    const { tenant, company } = context(req);
     const { id } = req.params as { id: string };
     const body = AttendanceEditRequest.parse(req.body);
     const who = await actor(req);
@@ -748,8 +1038,21 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     }
 
     const result = await fastify.withTenant(tenant, async (client) => {
-      const { rows: before } = await client.query(
-        `SELECT work_date, first_in, last_out FROM attendance WHERE id = $1`,
+      // The rules AS THEY STAND — see rederiveCorrectedDay for why these rather than
+      // the row's own snapshot. Cached, so this is not a query on the common path.
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      if (!rules) {
+        throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+      }
+
+      const { rows: before } = await client.query<{
+        work_date: string;
+        first_in: string | null;
+        last_out: string | null;
+        day_status: string;
+      }>(
+        `SELECT work_date, first_in, last_out, day_status
+           FROM attendance WHERE id = $1`,
         [id],
       );
       const previous = before[0];
@@ -762,10 +1065,42 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         : null;
       const newValue = body.firstIn !== undefined ? body.firstIn : body.lastOut;
 
+      /**
+       * THE DAY IS JUDGED AGAIN, and until now it was not.
+       *
+       * The old statement moved `first_in` and stopped there — `day_status`,
+       * `worked_minutes`, `is_late` and `late_by_minutes` kept whatever the original
+       * punch had derived. So an owner who corrected a 12:18 arrival to 09:05 was left
+       * looking at a row that said 09:05 and HALF DAY, and the half day is what payroll
+       * paid. The correction changed the display and not the consequence, which is the
+       * one shape of bug this screen must not have: it looks like it worked.
+       *
+       * These are the post-correction times — what the row will hold once the UPDATE
+       * below lands. COALESCE in SQL decides the same thing, but the derivation has to
+       * know the answer before the statement runs.
+       */
+      const correctedFirstIn = body.firstIn ?? previous?.first_in ?? null;
+      const correctedLastOut = body.lastOut ?? previous?.last_out ?? null;
+      const derived = previous
+        ? rederiveCorrectedDay(previous, rules, correctedFirstIn, correctedLastOut)
+        : null;
+
       const { rowCount } = await client.query(
         `UPDATE attendance
             SET first_in = COALESCE($2::timestamptz, first_in),
                 last_out = COALESCE($3::timestamptz, last_out),
+                -- NULL on a leave, holiday or week-off day, where the correction moves
+                -- the time and must leave the standing of the day untouched.
+                day_status      = COALESCE($9::day_status,  day_status),
+                live_status     = COALESCE($10::live_status, live_status),
+                worked_minutes  = COALESCE($11::integer,     worked_minutes),
+                is_late         = COALESCE($12::boolean,     is_late),
+                late_by_minutes = COALESCE($13::integer,     late_by_minutes),
+                -- Written WITH the status it produced, never apart from it. A row whose
+                -- standing came from today's cutoffs must not go on claiming it was
+                -- judged by the ones frozen at punch time — that reads as a derivation
+                -- bug to anybody who later checks the status against the snapshot.
+                rules_snapshot  = COALESCE($14::jsonb,        rules_snapshot),
                 edited_by = $4, edited_at = now(), edit_field = $5,
                 edit_old_value = $6, edit_new_value = $7, edit_reason = $8,
                 updated_at = now()
@@ -779,8 +1114,17 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           oldValue,
           newValue === null ? null : String(newValue),
           body.reason,
+          derived?.dayStatus ?? null,
+          derived?.liveStatus ?? null,
+          derived?.workedMinutes ?? null,
+          derived?.isLate ?? null,
+          derived?.lateByMinutes ?? null,
+          derived ? JSON.stringify(toRulesSnapshot(rules)) : null,
         ],
       );
+
+      const statusChanged =
+        derived !== null && previous !== undefined && derived.dayStatus !== previous.day_status;
 
       if ((rowCount ?? 0) > 0) {
         await writeAudit(client, tenant.companyId, {
@@ -790,14 +1134,31 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           action: 'attendance.edit',
           entity: 'attendance',
           entityId: id,
-          before: { [field]: oldValue },
-          after: { [field]: newValue, reason: body.reason },
+          /*
+           * The status travels with the time it followed from. A correction that turns
+           * an absence into a present day changes what somebody is paid, and an audit
+           * entry recording only the timestamp leaves the reader to re-derive the
+           * consequence themselves — from rules that may have moved since.
+           */
+          before: {
+            [field]: oldValue,
+            ...(statusChanged ? { day_status: previous.day_status } : {}),
+          },
+          after: {
+            [field]: newValue,
+            reason: body.reason,
+            ...(statusChanged ? { day_status: derived.dayStatus } : {}),
+          },
           ip: who.ip,
           userAgent: who.userAgent,
         });
       }
 
-      return { changed: rowCount ?? 0, workDate: previous?.work_date ?? null };
+      return {
+        changed: rowCount ?? 0,
+        workDate: previous?.work_date ?? null,
+        dayStatus: derived?.dayStatus ?? previous?.day_status ?? null,
+      };
     });
 
     if (result.changed === 0) {
@@ -810,7 +1171,130 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       );
     }
 
-    return { ok: true };
+    // The re-derived standing of the day, so the console can say what the correction
+    // actually did rather than only that it saved.
+    return { ok: true, dayStatus: result.dayStatus };
+  });
+
+  /**
+   * The reason a day looks the way it does — ANY day, not only today.
+   *
+   * NOT A CORRECTION, and the separation is the design. PATCH above changes what the
+   * record says happened and is bound to today by edit_today_only; this explains what
+   * the record already says, and is most useful weeks later, with a payroll register
+   * open and four half days to account for.
+   *
+   * It writes to attendance_notes, which has no time, status or amount column on it.
+   * That is what makes "any date" safe: the worst this route can do to a historic day
+   * is attach the wrong sentence to it.
+   *
+   * The INSERT selects company_id and user_id FROM THE ATTENDANCE ROW rather than
+   * taking them from the request. An id RLS will not show yields zero rows and a 404;
+   * an id from another company cannot be re-pointed at this one.
+   */
+  fastify.put('/owner/attendance/:id/reason', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = AttendanceReasonRequest.parse(req.body);
+    const who = await actor(req);
+
+    const saved = await fastify.withTenant(tenant, async (client) => {
+      const { rows: existing } = await client.query<{ reason: string }>(
+        `SELECT reason FROM attendance_notes WHERE attendance_id = $1`,
+        [id],
+      );
+
+      const { rows } = await client.query<{
+        reason: string;
+        updated_at: string;
+        work_date: string;
+        user_id: string;
+      }>(
+        `INSERT INTO attendance_notes (company_id, attendance_id, user_id, reason, written_by)
+         SELECT a.company_id, a.id, a.user_id, $2, $3
+           FROM attendance a
+          WHERE a.id = $1
+         ON CONFLICT (attendance_id) DO UPDATE
+            SET reason = EXCLUDED.reason,
+                written_by = EXCLUDED.written_by,
+                updated_at = now()
+         RETURNING reason, updated_at,
+                   (SELECT work_date FROM attendance WHERE id = $1) AS work_date,
+                   user_id`,
+        [id, body.reason, who.id],
+      );
+
+      const row = rows[0];
+      if (!row) return null;
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        // Its own action, not attendance.edit: an auditor filtering for corrections
+        // must not have to read every note to find out none of them moved a time.
+        action: 'attendance.reason.set',
+        entity: 'attendance',
+        entityId: id,
+        before: { reason: existing[0]?.reason ?? null },
+        after: { reason: row.reason, workDate: row.work_date, userId: row.user_id },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return row;
+    });
+
+    if (!saved) {
+      throw new AppError(404, 'NOT_FOUND', 'No such attendance record.');
+    }
+
+    return {
+      reason: { text: saved.reason, by: who.name, at: new Date(saved.updated_at).toISOString() },
+    };
+  });
+
+  /**
+   * Taking a reason back off a day.
+   *
+   * Deletable, unlike a correction — and the difference is that a correction records
+   * what somebody DID to the record, while this records what somebody SAID about it. A
+   * sentence typed against the wrong row is noise, and leaving it struck through on a
+   * payslip serves nobody. The audit entry survives the row.
+   */
+  fastify.delete('/owner/attendance/:id/reason', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const who = await actor(req);
+
+    const removed = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ reason: string }>(
+        `DELETE FROM attendance_notes WHERE attendance_id = $1 RETURNING reason`,
+        [id],
+      );
+      if (!rows[0]) return false;
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'attendance.reason.cleared',
+        entity: 'attendance',
+        entityId: id,
+        before: { reason: rows[0].reason },
+        after: { reason: null },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+      return true;
+    });
+
+    /*
+     * A 404 only when there was nothing there. Clearing a day that already has no
+     * reason is not an error worth a dialog — it is the state the caller asked for.
+     */
+    if (!removed) return { ok: true, cleared: false };
+    return { ok: true, cleared: true };
   });
 
   // -------------------------------------------------------------------------

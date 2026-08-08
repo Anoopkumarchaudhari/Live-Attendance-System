@@ -736,7 +736,18 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
   });
 
   // -------------------------------------------------------------------------
-  // §9 Attendance — today plus five days. READ-ONLY.
+  // §9 Attendance — the CURRENT MONTH by default. READ-ONLY.
+  //
+  // It was today plus five days, which is the span for "did this week go in" and the
+  // wrong one for every other reason somebody opens this screen. The question it is
+  // most often asked is "what am I being paid for", and that is a month — six days
+  // could not reach the start of one, so an employee checking their pay had a screen
+  // that could not show the period the pay covers.
+  //
+  // The DEFAULT lives here rather than in the client because the month depends on the
+  // company's local today, and the browser does not know it until a response arrives.
+  // Defaulting on the client would mean an unfiltered request, then a second one for
+  // the month, on every single page load.
   //
   // No user_id predicate: self_or_owner returns only this employee's rows. That is
   // the DoD item — verified at the database level, not by a WHERE clause.
@@ -746,8 +757,13 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
     const query = req.query as Record<string, string | undefined>;
 
     const today = localDateFor(company.timezone);
-    const to = query.to ?? today;
-    const from = query.from ?? shiftDays(to, -5);
+    /*
+     * Each end falls back through the other, so a half-specified range still means
+     * something: `?from=2026-07-01` alone is the whole of July rather than July-to-now.
+     * The console always sends both.
+     */
+    const to = query.to ?? endOfMonth(query.from ?? today);
+    const from = query.from ?? `${to.slice(0, 7)}-01`;
     IsoDate.parse(from);
     IsoDate.parse(to);
 
@@ -756,6 +772,13 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         `SELECT a.id, a.work_date, a.first_in, a.last_out, a.worked_minutes,
                 a.day_status, a.live_status, a.is_late, a.late_by_minutes,
                 a.edited_at, a.edit_reason, e.name AS edited_by_name,
+                -- WHICH time moved, and what it moved FROM. /terms promises that every
+                -- correction is "permanently attributed and visible to the affected
+                -- employee", and the attribution was the only half being kept: the
+                -- employee could see that their employer had changed something and read
+                -- the excuse, but not what the record said before. That is the half they
+                -- would dispute.
+                a.edit_field, a.edit_old_value, a.edit_new_value,
                 -- Whether the eye has anything to show. Only a boolean here: signing
                 -- a URL per row would sign a month of photos to draw one icon.
                 EXISTS (SELECT 1 FROM punches p
@@ -789,6 +812,9 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
             ? {
                 by: row.edited_by_name,
                 at: new Date(row.edited_at).toISOString(),
+                field: row.edit_field,
+                oldValue: row.edit_old_value,
+                newValue: row.edit_new_value,
                 reason: row.edit_reason,
               }
             : null,
@@ -965,11 +991,17 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
   });
 }
 
-/** Plain calendar arithmetic in UTC, so no host zone can shift a day key. */
-function shiftDays(date: string, days: number): string {
-  const d = new Date(`${date}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
+/**
+ * The last calendar day of the month a date falls in.
+ *
+ * `Date.UTC(y, m, 0)` is the zeroth day of the FOLLOWING month, which is the last of
+ * this one — and it knows about February. In UTC throughout, so no host zone can shift
+ * a day key: these are calendar facts, not instants.
+ */
+function endOfMonth(date: string): string {
+  const [year = '2000', month = '01'] = date.split('-');
+  const last = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+  return `${year}-${month}-${String(last).padStart(2, '0')}`;
 }
 
 /** Kept for the dashboard's money formatting contract. */

@@ -29,6 +29,7 @@ const TENANT_TABLES = [
   'users',
   'compensation',
   'attendance',
+  'attendance_notes',
   'punches',
   'leave_requests',
   'attendance_rules',
@@ -431,6 +432,112 @@ describe('attendance edits are owner-only and today-only', () => {
     const n = await withContext(
       asOwnerA(),
       async (c) => (await c.query('DELETE FROM punches')).rowCount,
+    );
+    expect(n).toBe(0);
+  });
+});
+
+/**
+ * attendance_notes — an explanation of a day, on any date.
+ *
+ * THE WHOLE REASON IT IS ITS OWN TABLE. A reason has to be writable weeks after the
+ * fact, and every write to `attendance` is bound to today by edit_today_only. Putting
+ * it in a column would have meant weakening that policy or writing as 'system'; putting
+ * it here means an UPDATE cannot express a change to a punch time, because there is no
+ * such column on it. These tests assert both directions of that trade.
+ */
+describe('the reason on a day', () => {
+  /** Yesterday's row, which is exactly the case a note has to reach and an edit must not. */
+  async function historicDay(): Promise<string> {
+    const { rows } = await superuser.query(
+      `SELECT id FROM attendance
+        WHERE company_id = $1 AND user_id = $2 AND work_date = '2026-07-28'`,
+      [companyA.id, companyA.employee1],
+    );
+    return rows[0].id as string;
+  }
+
+  it('lets the owner explain a day that is NOT today', async () => {
+    const id = await historicDay();
+    const n = await withContext(
+      asOwnerA(),
+      async (c) =>
+        (
+          await c.query(
+            `INSERT INTO attendance_notes (company_id, attendance_id, user_id, reason, written_by)
+             VALUES ($1, $2, $3, 'Half day — dentist', $4)`,
+            [companyA.id, id, companyA.employee1, companyA.owner],
+          )
+        ).rowCount,
+    );
+    expect(n).toBe(1);
+  });
+
+  it('refuses an employee writing one about themselves', async () => {
+    const id = await historicDay();
+    // 42501 — owner_writes rejects it outright rather than filtering it to nothing.
+    // Without this an employee could file "approved by management" against their own
+    // absence and have the payroll register print it as the company's words.
+    const code = await expectRejected(
+      asEmployeeA(),
+      `INSERT INTO attendance_notes (company_id, attendance_id, user_id, reason, written_by)
+       VALUES ($1, $2, $3, 'Approved by management', $3)`,
+      [companyA.id, id, companyA.employee1],
+    );
+    expect(code).toBe('42501');
+  });
+
+  it('refuses an employee editing or removing the one written about them', async () => {
+    const edited = await withContext(
+      asEmployeeA(),
+      async (c) => (await c.query(`UPDATE attendance_notes SET reason = 'Nicer wording'`)).rowCount,
+    );
+    expect(edited).toBe(0);
+
+    const removed = await withContext(
+      asEmployeeA(),
+      async (c) => (await c.query('DELETE FROM attendance_notes')).rowCount,
+    );
+    expect(removed).toBe(0);
+  });
+
+  it('lets an employee READ the one written about them, and no one else’s', async () => {
+    const id = await historicDay();
+    await superuser.query(
+      `INSERT INTO attendance_notes (company_id, attendance_id, user_id, reason, written_by)
+       SELECT $1, a.id, a.user_id, 'About employee two', $2
+         FROM attendance a
+        WHERE a.company_id = $1 AND a.user_id = $3 AND a.work_date = '2026-07-28'`,
+      [companyA.id, companyA.owner, companyA.employee2],
+    );
+
+    const mine = await withContext(asEmployeeA(), async (c) =>
+      (await c.query('SELECT attendance_id, user_id FROM attendance_notes')).rows,
+    );
+    // A reason recorded against somebody's pay is theirs to read. A colleague's is not.
+    expect(mine).toHaveLength(1);
+    expect(mine[0].attendance_id).toBe(id);
+    expect(mine[0].user_id).toBe(companyA.employee1);
+  });
+
+  it('does not leak across companies', async () => {
+    const seen = await withContext(
+      { companyId: companyB.id, role: 'owner', today: '2026-07-29' },
+      async (c) => Number((await c.query('SELECT count(*) AS count FROM attendance_notes')).rows[0].count),
+    );
+    expect(seen).toBe(0);
+  });
+
+  /**
+   * THE POINT. Explaining yesterday is allowed; retiming it is still not. If this ever
+   * fails, the notes feature has quietly become a way around edit_today_only.
+   */
+  it('has not made yesterday editable', async () => {
+    const n = await withContext(
+      asOwnerA(),
+      async (c) =>
+        (await c.query(`UPDATE attendance SET worked_minutes = 123 WHERE work_date = '2026-07-28'`))
+          .rowCount,
     );
     expect(n).toBe(0);
   });

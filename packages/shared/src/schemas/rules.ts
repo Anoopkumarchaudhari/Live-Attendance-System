@@ -22,6 +22,31 @@ export const GeofenceSchema = z.object({
   strict: z.boolean().default(false),
 });
 
+/**
+ * How a punch is proved — the owner's choice, one of two.
+ *
+ *   'face'     Face match AND geofence. The camera opens, the embedding is compared
+ *              server-side against the person's own enrolled template, and a
+ *              check-in leaves a photograph behind.
+ *   'location' Geofence only. One tap on Check In / Check Out, no camera, no model
+ *              download, no template lookup.
+ *
+ * STATED PLAINLY, because choosing it is a real decision: in 'location' mode the
+ * session is the whole of the identity. Anybody holding an employee's password can
+ * mark them present from their own phone, standing inside the fence. The geofence
+ * still binds a punch to a place; nothing binds it to a person. Punches recorded this
+ * way carry `face_verified = NULL` — never `true` — so a day recorded without a face
+ * can always be told apart from one that passed the check.
+ *
+ * Not stored as an enum column: the database has carried `require_face_punch boolean`
+ * since 0011, and this is that boolean read as the question it actually answers.
+ */
+export const AttendanceMode = z.enum(['face', 'location']);
+
+export function attendanceModeOf(requireFacePunch: boolean): AttendanceMode {
+  return requireFacePunch ? 'face' : 'location';
+}
+
 export const AttendanceRules = z.object({
   companyId: Uuid,
   weekOffDays: z.array(WeekDay).max(7),
@@ -31,6 +56,8 @@ export const AttendanceRules = z.object({
   minFullDayMinutes: z.number().int().min(0).max(1440),
   minHalfDayMinutes: z.number().int().min(0).max(1440),
   geofence: GeofenceSchema,
+  /** §6.3 — 'face' vs 'location', as the boolean the rules row has always held. */
+  requireFacePunch: z.boolean(),
   empIdPrefix: z.string().regex(/^[A-Z]{2,5}$/),
   empIdStart: z.number().int().min(1),
   empIdNext: z.number().int().min(1),
@@ -85,6 +112,13 @@ export const RulesUpdateRequest = z
      * geofence, and a client that forgets one field silently clears it.
      */
     geofence: GeofenceSchema.partial(),
+    /**
+     * The attendance mode, as the stored boolean. True = 'face', false = 'location'.
+     *
+     * Prospective like every other rule here: turning the face check off does not
+     * un-verify yesterday's punches, and turning it on does not retroactively demand
+     * a face for days already recorded.
+     */
     requireFacePunch: z.boolean(),
     empIdPrefix: EmployeeIdScheme.shape.empIdPrefix,
     empIdStart: EmployeeIdScheme.shape.empIdStart,
@@ -133,6 +167,7 @@ export const CompanyLogoRequest = z.object({
   photoKey: z.string().min(1).max(300),
 });
 
+export type AttendanceMode = z.infer<typeof AttendanceMode>;
 export type AttendanceRules = z.infer<typeof AttendanceRules>;
 export type CompanyLogoRequest = z.infer<typeof CompanyLogoRequest>;
 export type RulesUpdateRequest = z.infer<typeof RulesUpdateRequest>;

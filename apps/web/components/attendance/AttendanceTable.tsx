@@ -3,6 +3,7 @@
 import type { DayStatus } from "@liveattendance/shared";
 import { StatusChip } from "../ui/primitives";
 import { formatDate, weekdayName } from "../../lib/dates";
+import type { AttendanceGroup } from "../../lib/attendanceGroups";
 
 /**
  * DESIGN_PROMPT.md §4.4 — the attendance table.
@@ -18,6 +19,12 @@ import { formatDate, weekdayName } from "../../lib/dates";
 
 export interface AttendanceRow {
   id: string;
+  /**
+   * WHOSE day this is. Optional because the employee's own history has no use for it —
+   * every row there is theirs — but the owner's table filters on it, and filtering on
+   * `name` instead would quietly merge two people who share one.
+   */
+  userId?: string;
   employeeCode: string | null;
   name: string;
   department?: string | null;
@@ -38,7 +45,25 @@ export interface AttendanceRow {
    * punch during a database outage sets it, and that is the system working.
    */
   needsReview?: boolean;
-  edited?: { by: string; at: string; reason: string } | null;
+  edited?: {
+    by: string;
+    at: string;
+    reason: string;
+    /** 'first_in' or 'last_out' — which of the two times was moved. */
+    field?: string | null;
+    /** ISO instants. `oldValue` is null when the time was set rather than changed. */
+    oldValue?: string | null;
+    newValue?: string | null;
+  } | null;
+  /**
+   * Why the day looks the way it does — the owner's account of a half day, an absence
+   * or a leave, written whenever they get to it.
+   *
+   * NOT `edited.reason`, which justifies a CORRECTION to a punch time and can only be
+   * written on the day itself. This explains the day rather than the change to it, and
+   * it is what the payroll register prints beside each deduction.
+   */
+  reason?: { text: string; by: string; at: string } | null;
 }
 
 function isDayStatus(v: string): v is DayStatus {
@@ -56,19 +81,121 @@ function hours(minutes: number): string {
   return (minutes / 60).toFixed(1);
 }
 
+/**
+ * WHAT THE CORRECTION ACTUALLY DID — "check-in 12:18 → 12:14".
+ *
+ * The row used to say only that somebody had corrected it and why. That names the
+ * author of a change whose content is invisible: the new time is in the column, the old
+ * one is nowhere, and the reader cannot tell a four-minute fix from a four-hour one. It
+ * is the difference an owner is checking for when they open a corrected day at all, and
+ * both halves have been on the wire the whole time.
+ *
+ * Renders nothing when the API did not send the pair — older rows corrected before the
+ * columns were populated, rather than a case worth an em dash.
+ */
+function CorrectionChange({
+  edited,
+  formatTime,
+}: {
+  edited: NonNullable<AttendanceRow["edited"]>;
+  formatTime: (iso: string | null) => string;
+}) {
+  if (!edited.newValue) return null;
+
+  const what = edited.field === "last_out" ? "check-out" : "check-in";
+  const from = edited.oldValue ? formatTime(edited.oldValue) : null;
+  const to = formatTime(edited.newValue);
+
+  /*
+   * NOTHING TO SHOW WHEN THE CLOCK DID NOT MOVE.
+   *
+   * The drawer now opens pre-filled, so saving it unchanged — to record a reason, or
+   * after thinking better of the edit — is an ordinary thing to do, and it produced
+   * "check-in 12:11 PM → 12:11 PM". That is not a change, it is a sentence shaped like
+   * one, and a reader scanning corrections has to stop and compare two identical times
+   * to find that out.
+   *
+   * Compared as RENDERED, not as instants. The stored values differ — the original
+   * punch carries seconds and the correction is to the minute — so `oldValue !==
+   * newValue` is true for a pair that displays identically, which is the only
+   * comparison that matters to somebody reading the row.
+   */
+  if (from === to) return null;
+
+  return (
+    <span className="block">
+      {what}{" "}
+      {/* No old value means the time was FILLED IN, not moved — somebody who never
+          checked out being given a check-out. "— → 18:00" reads as a missing value;
+          "set to 18:00" says what happened. */}
+      {from ? (
+        <>
+          <span className="tnum">{from}</span>
+          <span aria-hidden="true"> → </span>
+          <span className="sr-only"> changed to </span>
+          <span className="tnum font-medium text-ink2">{to}</span>
+        </>
+      ) : (
+        <>
+          set to <span className="tnum font-medium text-ink2">{to}</span>
+        </>
+      )}
+    </span>
+  );
+}
+
+/**
+ * Why the correction was made — the owner's own words, on the row.
+ *
+ * IT WAS A TOOLTIP. `title` on the desktop cell and nothing else, so the reason an
+ * owner is required to type, that is stamped permanently on the record and promised to
+ * the employee, was visible only to somebody holding a mouse still over the right four
+ * words. On a phone it was unreachable entirely.
+ */
+function CorrectionReason({ reason }: { reason: string | null | undefined }) {
+  if (!reason) return null;
+  return <span className="block italic">&ldquo;{reason}&rdquo;</span>;
+}
+
+/** The heading above a group of cards, on the phone layout. */
+function GroupHeading({ label, meta }: { label: string; meta: string }) {
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-x-3 border-b border-line pb-1.5 pt-2">
+      <h3 className="text-body font-semibold text-ink">{label}</h3>
+      <span className="text-label text-ink3">{meta}</span>
+    </div>
+  );
+}
+
 export function AttendanceTable({
   rows,
+  groups,
   formatTime,
   onCorrect,
   onInspect,
+  onReason,
   emptyMessage = "No attendance in this range.",
 }: {
   rows: readonly AttendanceRow[];
+  /**
+   * The same rows, arranged. Null when nothing is grouped, which is the ordinary case
+   * and renders one unlabelled section — so there is a single code path rather than a
+   * grouped renderer and a flat one drifting apart.
+   *
+   * `rows` is still required alongside it: it decides emptiness and whether the Reason
+   * column is drawn, and both of those are questions about the whole set.
+   */
+  groups?: AttendanceGroup<AttendanceRow>[] | null;
   /** Injected so the caller's company timezone decides the clock, never the browser. */
   formatTime: (iso: string | null) => string;
   onCorrect?: (row: AttendanceRow) => void;
   /** Opens the EyeDialog — the punch photo and where it was taken. */
   onInspect?: (row: AttendanceRow) => void;
+  /**
+   * Opens the reason editor. Optional, so the employee's own read-only history can
+   * render this same table and simply show the text without a way to change it.
+   */
+  onReason?: (row: AttendanceRow) => void;
   emptyMessage?: string;
 }) {
   if (rows.length === 0) {
@@ -78,6 +205,31 @@ export function AttendanceTable({
       </div>
     );
   }
+
+  /*
+   * The column earns its place or it is not drawn.
+   *
+   * The Live board renders this same table to answer "who is in right now" and passes
+   * no editor — there, a Reason column would be a header over a column of dashes,
+   * taking width from the times that ARE the question. It appears where reasons can be
+   * written, and anywhere one already has been.
+   */
+  const showReason = Boolean(onReason) || rows.some((row) => row.reason);
+
+  /*
+   * One unlabelled section when nothing is grouped. `label: ""` is what suppresses the
+   * heading, so the ungrouped table renders exactly as it always did.
+   */
+  const sections: AttendanceGroup<AttendanceRow>[] = groups ?? [
+    { key: "all", label: "", meta: "", rows: [...rows] },
+  ];
+
+  /*
+   * Counted, not written down: Date, ID, Name, In, Out, Day, Hrs, then the optional
+   * Reason, then Actions. A group heading spans the table, and a colSpan that has
+   * drifted from the header row leaves a ragged edge nobody thinks to check.
+   */
+  const columnCount = showReason ? 9 : 8;
 
   return (
     <>
@@ -109,120 +261,234 @@ export function AttendanceTable({
               <th scope="col" className="px-4 py-3 text-right font-medium">
                 Hrs
               </th>
+              {showReason && (
+                <th scope="col" className="px-4 py-3 font-medium">
+                  Reason
+                </th>
+              )}
               <th scope="col" className="px-4 py-3">
                 <span className="sr-only">Actions</span>
               </th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-line">
-            {rows.map((row) => (
-              <tr
-                key={row.id}
-                // A corrected row is tinted, not badged: the owner is scanning for the
-                // ones somebody touched, and a tint reads down a column faster.
-                className={`transition-colors duration-micro hover:bg-raised ${
-                  row.edited ? "bg-absent-soft/12" : ""
-                }`}
-              >
-                <td className="tnum whitespace-nowrap px-4 py-3 text-ink2">
-                  {formatDate(row.workDate)}
-                  {/* The weekday under the date. An owner reading a month of rows is
-                      usually looking for a pattern — the late Mondays, who works
-                      Saturdays — and that is unreadable from the number alone. */}
-                  <span className="block font-sans text-label text-ink3">
-                    {weekdayName(row.workDate)}
-                  </span>
-                </td>
-                <td className="px-4 py-3 font-mono text-mono text-ink3">
-                  {row.employeeCode ?? "—"}
-                </td>
-                <td className="px-4 py-3">
-                  <span className="font-medium text-ink">{row.name}</span>
-                  {row.edited && (
-                    <span
-                      className="block text-label text-ink3"
-                      title={row.edited.reason}
-                    >
-                      corrected by {row.edited.by}
+          {sections.map((section) => (
+            <tbody key={section.key} className="divide-y divide-line">
+              {section.label && (
+                <tr className="bg-raised/70">
+                  <th
+                    scope="colgroup"
+                    colSpan={columnCount}
+                    className="px-4 py-2 text-left"
+                  >
+                    <span className="text-body font-semibold text-ink">
+                      {section.label}
                     </span>
+                    <span className="ml-2 text-label font-normal text-ink3">
+                      {section.meta}
+                    </span>
+                  </th>
+                </tr>
+              )}
+              {section.rows.map((row) => (
+                <tr
+                  key={row.id}
+                  // A corrected row is tinted, not badged: the owner is scanning for the
+                  // ones somebody touched, and a tint reads down a column faster.
+                  className={`transition-colors duration-micro hover:bg-raised ${
+                    row.edited ? "bg-absent-soft/12" : ""
+                  }`}
+                >
+                  <td className="tnum whitespace-nowrap px-4 py-3 text-ink2">
+                    {formatDate(row.workDate)}
+                    {/* The weekday under the date. An owner reading a month of rows is
+                        usually looking for a pattern — the late Mondays, who works
+                        Saturdays — and that is unreadable from the number alone. */}
+                    <span className="block font-sans text-label text-ink3">
+                      {weekdayName(row.workDate)}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 font-mono text-mono text-ink3">
+                    {row.employeeCode ?? "—"}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className="font-medium text-ink">{row.name}</span>
+                    {/* Each part on its own line: the author, what moved, and why. They
+                        each want the column's full width, and no `title` any more — the
+                        text is on the row, so a tooltip would only say it twice. */}
+                    {row.edited && (
+                      <span className="block text-label text-ink3">
+                        corrected by {row.edited.by}
+                        <CorrectionChange
+                          edited={row.edited}
+                          formatTime={formatTime}
+                        />
+                        <CorrectionReason reason={row.edited.reason} />
+                      </span>
+                    )}
+                  </td>
+                  <td className="tnum px-4 py-3 text-ink2">
+                    {formatTime(row.firstIn)}
+                  </td>
+                  <td className="tnum px-4 py-3 text-ink2">
+                    {formatTime(row.lastOut)}
+                  </td>
+                  <td className="px-4 py-3">
+                    {isDayStatus(row.dayStatus) ? (
+                      <StatusChip status={row.dayStatus} />
+                    ) : (
+                      <span className="text-ink3">{row.dayStatus}</span>
+                    )}
+                  </td>
+                  <td className="tnum px-4 py-3 text-right text-ink">
+                    {hours(row.workedMinutes)}
+                  </td>
+                  {showReason && (
+                    <td className="max-w-[16rem] px-4 py-3">
+                      <ReasonCell row={row} onReason={onReason} />
+                    </td>
                   )}
-                </td>
-                <td className="tnum px-4 py-3 text-ink2">
-                  {formatTime(row.firstIn)}
-                </td>
-                <td className="tnum px-4 py-3 text-ink2">
-                  {formatTime(row.lastOut)}
-                </td>
-                <td className="px-4 py-3">
-                  {isDayStatus(row.dayStatus) ? (
-                    <StatusChip status={row.dayStatus} />
-                  ) : (
-                    <span className="text-ink3">{row.dayStatus}</span>
-                  )}
-                </td>
-                <td className="tnum px-4 py-3 text-right text-ink">
-                  {hours(row.workedMinutes)}
-                </td>
-                <td className="px-4 py-3 text-right">
-                  <RowActions
-                    row={row}
-                    onCorrect={onCorrect}
-                    onInspect={onInspect}
-                  />
-                </td>
-              </tr>
-            ))}
-          </tbody>
+                  <td className="px-4 py-3 text-right">
+                    <RowActions
+                      row={row}
+                      onCorrect={onCorrect}
+                      onInspect={onInspect}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          ))}
         </table>
       </div>
 
       {/* ── Mobile: the same rows, stacked ── */}
-      <ul className="space-y-3 md:hidden">
-        {rows.map((row) => (
-          <li
-            key={row.id}
-            className={`border border-line/60 bg-surface p-4 ${
-              row.edited ? "bg-absent-soft/12" : ""
-            }`}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="truncate text-body font-medium text-ink">
-                  {row.name}
-                </p>
-                <p className="tnum text-label text-ink3">
-                  {formatDate(row.workDate)} · {weekdayName(row.workDate).slice(0, 3)}
-                  {row.employeeCode ? ` · ${row.employeeCode}` : ""}
-                </p>
-              </div>
-              {isDayStatus(row.dayStatus) && (
-                <StatusChip status={row.dayStatus} showLabel={false} />
-              )}
-            </div>
-
-            <dl className="mt-3 grid grid-cols-3 gap-2">
-              <Cell label="In" value={formatTime(row.firstIn)} />
-              <Cell label="Out" value={formatTime(row.lastOut)} />
-              <Cell label="Hours" value={hours(row.workedMinutes)} />
-            </dl>
-
-            {row.edited && (
-              <p className="mt-2 text-label text-ink3">
-                Corrected by {row.edited.by} — {row.edited.reason}
-              </p>
+      {/*
+        A <div> per group wrapping its own <ul>, not one <ul> with headings loose inside
+        it: a heading is not a list item, and a <div> as a direct child of <ul> is
+        invalid markup that a screen reader resolves however it likes.
+      */}
+      <div className="space-y-5 md:hidden">
+        {sections.map((section) => (
+          <div key={section.key}>
+            {section.label && (
+              <GroupHeading label={section.label} meta={section.meta} />
             )}
+            <ul className="mt-3 space-y-3">
+              {section.rows.map((row) => (
+            <li
+              key={row.id}
+              className={`border border-line/60 bg-surface p-4 ${
+                row.edited ? "bg-absent-soft/12" : ""
+              }`}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="truncate text-body font-medium text-ink">
+                    {row.name}
+                  </p>
+                  <p className="tnum text-label text-ink3">
+                    {formatDate(row.workDate)} · {weekdayName(row.workDate).slice(0, 3)}
+                    {row.employeeCode ? ` · ${row.employeeCode}` : ""}
+                  </p>
+                </div>
+                {isDayStatus(row.dayStatus) && (
+                  <StatusChip status={row.dayStatus} showLabel={false} />
+                )}
+              </div>
 
-            <div className="mt-3 flex justify-end gap-2">
-              <RowActions
-                row={row}
-                onCorrect={onCorrect}
-                onInspect={onInspect}
-              />
-            </div>
-          </li>
+              <dl className="mt-3 grid grid-cols-3 gap-2">
+                <Cell label="In" value={formatTime(row.firstIn)} />
+                <Cell label="Out" value={formatTime(row.lastOut)} />
+                <Cell label="Hours" value={hours(row.workedMinutes)} />
+              </dl>
+
+              {row.edited && (
+                <p className="mt-2 text-label text-ink3">
+                  Corrected by {row.edited.by}
+                  <CorrectionChange edited={row.edited} formatTime={formatTime} />
+                  <CorrectionReason reason={row.edited.reason} />
+                </p>
+              )}
+
+              {/* On a phone the reason is a line of its own rather than a column: it is
+                  prose, and prose is the one thing that will not survive being squeezed
+                  into a third of a 360px row. */}
+              {showReason && (
+                <div className="mt-3">
+                  <ReasonCell row={row} onReason={onReason} />
+                </div>
+              )}
+
+              <div className="mt-3 flex justify-end gap-2">
+                <RowActions
+                  row={row}
+                  onCorrect={onCorrect}
+                  onInspect={onInspect}
+                />
+              </div>
+            </li>
+              ))}
+            </ul>
+          </div>
         ))}
-      </ul>
+      </div>
     </>
+  );
+}
+
+/**
+ * The reason column — the text if somebody wrote one, the way to write one if not.
+ *
+ * ONE CONTROL, TWO STATES, rather than a button in one column and the text in another.
+ * The reason IS the button: pressing what is written is how you change it, which is the
+ * behaviour a table cell full of editable prose already implies.
+ *
+ * IT IS OFFERED ON EVERY DAY, not only on half days and absences. The obvious version
+ * of this feature shows the control only where a deduction happened — and then there is
+ * no way to record that Tuesday's late start was a client visit, which is exactly the
+ * kind of thing that gets queried at the end of the month. What the register PRINTS is
+ * still only the days that cost money; what an owner may annotate is any day at all.
+ */
+function ReasonCell({
+  row,
+  onReason,
+}: {
+  row: AttendanceRow;
+  onReason?: ((row: AttendanceRow) => void) | undefined;
+}) {
+  if (!onReason) {
+    return row.reason ? (
+      <span className="text-body text-ink2">{row.reason.text}</span>
+    ) : (
+      <span className="text-label text-ink3">—</span>
+    );
+  }
+
+  if (row.reason) {
+    return (
+      <button
+        type="button"
+        onClick={() => onReason(row)}
+        className="w-full text-left text-body text-ink2 underline-offset-2 hover:text-ink hover:underline"
+        title={`Written by ${row.reason.by}. Press to change it.`}
+      >
+        {row.reason.text}
+        <span className="block text-label text-ink3">— {row.reason.by}</span>
+      </button>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onReason(row)}
+      className="btn btn-ghost btn-sm"
+      // The row alone does not say which day or whose it is once a screen reader has
+      // left the first two cells, so the accessible name carries both.
+      aria-label={`Add a reason for ${row.name} on ${formatDate(row.workDate)}`}
+    >
+      Reason
+    </button>
   );
 }
 

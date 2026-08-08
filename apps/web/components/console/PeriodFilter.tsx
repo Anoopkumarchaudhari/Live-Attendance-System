@@ -48,6 +48,34 @@ export function yearPeriod(year: string): Period {
   return { mode: "year", from: `${year}-01-01`, to: `${year}-12-31` };
 }
 
+/**
+ * Which mode a from/to pair IS — the inverse of the four constructors above.
+ *
+ * The server decides the default span (today for the owner's table, the current month
+ * for an employee's own), and the control has to come up showing the mode that span
+ * actually is. Hard-coding the client's guess instead means the two drift the moment
+ * either default changes: an employee handed a whole month would see "Custom" and two
+ * date boxes, which reads as somebody having fiddled with the filter.
+ *
+ * Reconstruct-and-compare rather than parsing: whatever `monthPeriod` says August is,
+ * is what gets recognised as August, so the two can never disagree about February.
+ */
+export function periodOf(from: string, to: string, today: string): Period {
+  // A single day is only "Today" when it IS today; any other one is a custom range
+  // that happens to be one day long, and the Today segment would misname it.
+  if (from === to) {
+    return from === today ? todayPeriod(today) : { mode: "custom", from, to };
+  }
+
+  const month = monthPeriod(from.slice(0, 7));
+  if (month.from === from && month.to === to) return month;
+
+  const year = yearPeriod(from.slice(0, 4));
+  if (year.from === from && year.to === to) return year;
+
+  return { mode: "custom", from, to };
+}
+
 const MODES = [
   { value: "today" as const, label: "Today" },
   { value: "month" as const, label: "Month" },

@@ -142,6 +142,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
        * pin the whole app to `surface`, which is the CARD colour — every card would
        * then be invisible against the page behind it.
        */}
+      {/* The print stylesheet flattens this — see the `html, body` rule in globals.css.
+          `min-h-screen` here would otherwise reserve a full viewport on paper. */}
       <body className="min-h-screen text-ink antialiased">
         {children}
         {/*

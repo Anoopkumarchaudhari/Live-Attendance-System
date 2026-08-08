@@ -13,6 +13,10 @@ import type { SalaryPayload } from "./SalaryBreakdown";
  * It costs one extra step in the print dialog and buys a document that always matches
  * what the person just read.
  *
+ * ONE PERSON PER INSTANCE, and it carries no id — <PayrollRegisterDocument> renders one
+ * of these per employee into a single download, so anything unique-by-definition here
+ * would be duplicated thirty times over. The print rules key off `.payslip` instead.
+ *
  * THE WATERMARK is the company's own name, repeated diagonally across the page and
  * printed rather than screened out — `print-color-adjust: exact` is what stops a
  * browser helpfully dropping backgrounds. It marks the sheet as this company's record
@@ -41,7 +45,7 @@ export function PayslipDocument({ data }: { data: SalaryPayload }) {
       : `${formatDate(data.from)} to ${formatDate(data.to)}`;
 
   return (
-    <div id="payslip" className="payslip relative overflow-hidden bg-white p-10 text-[#101920]">
+    <div className="payslip relative overflow-hidden bg-white p-10 text-[#101920]">
       {/*
        * The diagonal watermark. aria-hidden and pointer-events-none: it is decoration
        * on a document whose content is already fully readable without it.
