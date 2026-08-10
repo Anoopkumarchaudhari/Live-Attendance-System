@@ -30,6 +30,10 @@ const TENANT_TABLES = [
   'compensation',
   'attendance',
   'attendance_notes',
+  'late_reasons',
+  'announcements',
+  'announcement_recipients',
+  'announcement_reads',
   'punches',
   'leave_requests',
   'attendance_rules',
@@ -540,6 +544,432 @@ describe('the reason on a day', () => {
           .rowCount,
     );
     expect(n).toBe(0);
+  });
+});
+
+/**
+ * late_reasons — the employee's own account of arriving late.
+ *
+ * The mirror image of the table above, and the pair only works if each keeps to its own
+ * side: attendance_notes is written by the owner about any day, this is written by the
+ * employee about today. Every assertion here is one half of "these two sentences can
+ * never be mistaken for each other".
+ */
+describe('the reason an employee gives for being late', () => {
+  const dayOf = async (userId: string, workDate: string): Promise<string> => {
+    const { rows } = await superuser.query(
+      `SELECT id FROM attendance
+        WHERE company_id = $1 AND user_id = $2 AND work_date = $3`,
+      [companyA.id, userId, workDate],
+    );
+    return rows[0].id as string;
+  };
+
+  const write = (
+    ctx: Ctx,
+    attendanceId: string,
+    userId: string,
+    workDate: string,
+    reason = 'Held up in traffic',
+  ) =>
+    withContext(
+      ctx,
+      async (c) =>
+        (
+          await c.query(
+            `INSERT INTO late_reasons (company_id, attendance_id, user_id, work_date, reason)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [companyA.id, attendanceId, userId, workDate, reason],
+          )
+        ).rowCount,
+    );
+
+  it('lets somebody explain their own arrival TODAY', async () => {
+    const id = await dayOf(companyA.employee1, '2026-07-29');
+    expect(await write(asEmployeeA(), id, companyA.employee1, '2026-07-29')).toBe(1);
+  });
+
+  it('refuses one written about a colleague', async () => {
+    // The reason the policy names app_user_id() rather than trusting the route: an
+    // explanation somebody else typed against your day is not your account of it.
+    const id = await dayOf(companyA.employee2, '2026-07-29');
+    const code = await expectRejected(
+      asEmployeeA(),
+      `INSERT INTO late_reasons (company_id, attendance_id, user_id, work_date, reason)
+       VALUES ($1, $2, $3, '2026-07-29', 'They were with me')`,
+      [companyA.id, id, companyA.employee2],
+    );
+    expect(code).toBe('42501');
+  });
+
+  it('refuses one backdated to yesterday', async () => {
+    /*
+     * THE WINDOW, and the whole reason this table has a work_date column. A reason
+     * typed a day later is a reconstruction — and one that could be written weeks after
+     * a payroll dispute started is worth nothing as evidence of anything.
+     */
+    const id = await dayOf(companyA.employee1, '2026-07-28');
+    const code = await expectRejected(
+      asEmployeeA(),
+      `INSERT INTO late_reasons (company_id, attendance_id, user_id, work_date, reason)
+       VALUES ($1, $2, $3, '2026-07-28', 'Remembered a week later')`,
+      [companyA.id, id, companyA.employee1],
+    );
+    expect(code).toBe('42501');
+  });
+
+  it('lets the author fix the wording today, and only today', async () => {
+    const today = await withContext(
+      asEmployeeA(),
+      async (c) =>
+        (
+          await c.query(
+            `UPDATE late_reasons SET reason = 'Held up in traffic on the bypass'
+              WHERE work_date = '2026-07-29'`,
+          )
+        ).rowCount,
+    );
+    expect(today).toBe(1);
+
+    // Yesterday's, seeded past the policy so the UPDATE has something to fail against.
+    const id = await dayOf(companyA.employee1, '2026-07-28');
+    await superuser.query(
+      `INSERT INTO late_reasons (company_id, attendance_id, user_id, work_date, reason)
+       VALUES ($1, $2, $3, '2026-07-28', 'What they said yesterday')`,
+      [companyA.id, id, companyA.employee1],
+    );
+
+    const older = await withContext(
+      asEmployeeA(),
+      async (c) =>
+        (
+          await c.query(
+            `UPDATE late_reasons SET reason = 'A better story' WHERE work_date = '2026-07-28'`,
+          )
+        ).rowCount,
+    );
+    expect(older, "yesterday's account is not revisable").toBe(0);
+  });
+
+  it('lets the drain write one for a punch that queued yesterday', async () => {
+    /*
+     * INVARIANT 3. A punch is durable in SQLite before its response returns and reaches
+     * PostgreSQL when the drain runs, which may be the next day — so the system branch
+     * cannot be held to app.today. Without this, an outage would silently drop the
+     * explanation and keep the half day.
+     */
+    const id = await dayOf(companyA.employee2, '2026-07-28');
+    const n = await write(
+      { companyId: companyA.id, role: 'system' },
+      id,
+      companyA.employee2,
+      '2026-07-28',
+      'Queued in a basement, drained the next morning',
+    );
+    expect(n).toBe(1);
+  });
+
+  it('is readable by the employer — that is the point of collecting it', async () => {
+    const seen = await withContext(
+      asOwnerA(),
+      async (c) => (await c.query('SELECT user_id FROM late_reasons')).rows,
+    );
+    // Everybody's, because the owner is who acts on them.
+    expect(seen.length).toBeGreaterThan(1);
+  });
+
+  it('cannot be rewritten or removed by the employer', async () => {
+    /*
+     * The guarantee that makes the attribution worth printing. An employer who could
+     * edit these could put words in somebody's mouth and sign them with their name;
+     * one who could delete them could make an inconvenient explanation disappear before
+     * payroll. Their own answer goes in attendance_notes, beside it and signed.
+     */
+    const edited = await withContext(
+      asOwnerA(),
+      async (c) =>
+        (await c.query(`UPDATE late_reasons SET reason = 'Overslept'`)).rowCount,
+    );
+    expect(edited).toBe(0);
+
+    expect(await expectRejected(asOwnerA(), 'DELETE FROM late_reasons')).toBe('42501');
+  });
+
+  /**
+   * THE SAME REFUSAL, WITH THE PRIVILEGE PRESENT — and this is the test that has to
+   * exist rather than the one above.
+   *
+   * This harness applies migrations as its own superuser, so the DEFAULT PRIVILEGES
+   * 0002 attached to liveattendance_owner never fire and the app role genuinely has no
+   * DELETE here. Production creates these tables AS that owner, so it gets all four
+   * privileges the moment the table exists. 0016 mistook "I did not grant DELETE" for
+   * "DELETE is not granted", the assertion above passed on the harness's grant state,
+   * and an employee could delete their own reason on every real database.
+   *
+   * So the grant is put back for the length of this test, which is the shape production
+   * actually has, and what is asserted is the layer that holds either way: the
+   * `no_delete` policy added in 0017. Restored in `finally` — leaving the app role
+   * holding DELETE would quietly weaken every test after this one.
+   */
+  it('still refuses when the privilege IS granted, the way production has it', async () => {
+    await superuser.query('GRANT DELETE ON late_reasons TO liveattendance_app');
+    try {
+      const removed = await withContext(
+        asEmployeeA(),
+        async (c) => (await c.query(`DELETE FROM late_reasons`)).rowCount,
+      );
+      // No error now — the privilege is there. USING (false) matches no row, so the
+      // statement succeeds and takes nothing with it.
+      expect(removed, 'no_delete must match zero rows for anybody').toBe(0);
+
+      const asOwner = await withContext(
+        asOwnerA(),
+        async (c) => (await c.query(`DELETE FROM late_reasons`)).rowCount,
+      );
+      expect(asOwner).toBe(0);
+
+      // Including the drain's context, which writes these and has never removed one.
+      const asSystem = await withContext(
+        { companyId: companyA.id, role: 'system' },
+        async (c) => (await c.query(`DELETE FROM late_reasons`)).rowCount,
+      );
+      expect(asSystem).toBe(0);
+    } finally {
+      await superuser.query('REVOKE DELETE ON late_reasons FROM liveattendance_app');
+    }
+  });
+
+  it('shows an employee their own and nobody else’s', async () => {
+    const mine = await withContext(
+      asEmployeeA(),
+      async (c) => (await c.query('SELECT user_id FROM late_reasons')).rows,
+    );
+    expect(mine.every((row) => row.user_id === companyA.employee1)).toBe(true);
+  });
+
+  it('does not leak across companies', async () => {
+    const seen = await withContext(
+      { companyId: companyB.id, role: 'owner', today: '2026-07-29' },
+      async (c) =>
+        Number((await c.query('SELECT count(*) AS count FROM late_reasons')).rows[0].count),
+    );
+    expect(seen).toBe(0);
+  });
+});
+
+/**
+ * The noticeboard — and the one policy the whole feature rests on.
+ *
+ * A read receipt persuades the OWNER. So the interesting question is not whether an
+ * employee can forge one about themselves — that is harmless, they are asserting a thing
+ * about their own reading — but whether the person who benefits can write it for them.
+ * `self_marks` says no, and if it ever stops saying no, "seen by 12 of 12" becomes a
+ * sentence an owner can type.
+ */
+describe('announcements and their receipts', () => {
+  let toEveryone = '';
+  let toEmployeeTwo = '';
+
+  beforeAll(async () => {
+    const { rows: all } = await superuser.query(
+      `INSERT INTO announcements (company_id, title, body, audience, starts_on, ends_on, written_by)
+       VALUES ($1, 'Everyone', 'Body', 'everyone', '2026-07-28', '2026-08-30', $2)
+       RETURNING id`,
+      [companyA.id, companyA.owner],
+    );
+    toEveryone = all[0].id as string;
+
+    const { rows: some } = await superuser.query(
+      `INSERT INTO announcements (company_id, title, body, audience, starts_on, ends_on, written_by)
+       VALUES ($1, 'For employee two', 'Body', 'chosen', '2026-07-28', '2026-08-30', $2)
+       RETURNING id`,
+      [companyA.id, companyA.owner],
+    );
+    toEmployeeTwo = some[0].id as string;
+
+    await superuser.query(
+      `INSERT INTO announcement_recipients (company_id, announcement_id, user_id)
+       VALUES ($1, $2, $3)`,
+      [companyA.id, toEmployeeTwo, companyA.employee2],
+    );
+
+    // Company B gets one too, so "does not leak" has something to leak.
+    await superuser.query(
+      `INSERT INTO announcements (company_id, title, body, audience, starts_on, ends_on, written_by)
+       VALUES ($1, 'Beta only', 'Body', 'everyone', '2026-07-28', '2026-08-30', $2)`,
+      [companyB.id, companyB.owner],
+    );
+  });
+
+  it('shows a company-wide notice to an employee', async () => {
+    const seen = await withContext(
+      asEmployeeA(),
+      async (c) => (await c.query('SELECT id FROM announcements')).rows,
+    );
+    expect(seen.map((r) => r.id)).toContain(toEveryone);
+  });
+
+  it('HIDES one addressed to somebody else', async () => {
+    /*
+     * The `visible_to_me` policy, which is the whole of "pick individual people". A
+     * notice naming three people is usually ABOUT those three people, so this is not a
+     * tidiness rule — it is the difference between a targeted notice and a public one.
+     */
+    const seen = await withContext(
+      asEmployeeA(),
+      async (c) => (await c.query('SELECT id FROM announcements')).rows,
+    );
+    expect(seen.map((r) => r.id)).not.toContain(toEmployeeTwo);
+  });
+
+  it('shows it to the person it names', async () => {
+    const seen = await withContext(
+      {
+        companyId: companyA.id,
+        userId: companyA.employee2,
+        role: 'employee',
+        today: '2026-07-29',
+      },
+      async (c) => (await c.query('SELECT id FROM announcements')).rows,
+    );
+    expect(seen.map((r) => r.id)).toContain(toEmployeeTwo);
+  });
+
+  it('does not let an employee post one', async () => {
+    const code = await expectRejected(
+      asEmployeeA(),
+      `INSERT INTO announcements (company_id, title, body, audience, starts_on, ends_on, written_by)
+       VALUES ($1, 'A day off for everyone', 'Signed, management.', 'everyone',
+               '2026-07-29', '2026-07-30', $2)`,
+      [companyA.id, companyA.employee1],
+    );
+    expect(code).toBe('42501');
+  });
+
+  it('does not let an employee edit or withdraw one', async () => {
+    /*
+     * ZERO ROWS, NOT AN ERROR — and the difference is worth stating, because both
+     * shapes appear in this file and picking the wrong assertion writes a test that
+     * passes for the wrong reason.
+     *
+     * A RESTRICTIVE policy's USING clause FILTERS: the statement runs, matches nothing,
+     * and reports success having changed nothing. A missing PRIVILEGE raises 42501
+     * before any row is considered — which is what `late_reasons` does, because 0017
+     * revoked DELETE outright there.
+     *
+     * Here the guarantee is the policy, so the honest assertion is that nothing moved.
+     */
+    const edited = await withContext(
+      asEmployeeA(),
+      async (c) => (await c.query(`UPDATE announcements SET title = 'Cancelled'`)).rowCount,
+    );
+    expect(edited).toBe(0);
+
+    const withdrawn = await withContext(
+      asEmployeeA(),
+      async (c) => (await c.query('DELETE FROM announcements')).rowCount,
+    );
+    expect(withdrawn, 'an employee must not be able to take a notice down').toBe(0);
+
+    // And the notices are still there afterwards — a rowCount of 0 would also be what a
+    // DELETE against an empty table reports.
+    const survivors = await withContext(
+      asOwnerA(),
+      async (c) => Number((await c.query('SELECT count(*) AS count FROM announcements')).rows[0].count),
+    );
+    expect(survivors).toBeGreaterThan(0);
+  });
+
+  it('lets a reader record their OWN receipt', async () => {
+    const n = await withContext(
+      asEmployeeA(),
+      async (c) =>
+        (
+          await c.query(
+            `INSERT INTO announcement_reads (company_id, announcement_id, user_id)
+             VALUES ($1, $2, $3)`,
+            [companyA.id, toEveryone, companyA.employee1],
+          )
+        ).rowCount,
+    );
+    expect(n).toBe(1);
+  });
+
+  /**
+   * THE ONE THAT MATTERS.
+   *
+   * An owner who could insert here could produce "seen by 12 of 12" for a notice nobody
+   * opened, and then use it in the argument the receipts exist to settle. Everything
+   * else in this feature is a convenience; this is the reason the number is worth
+   * printing at all.
+   */
+  it('REFUSES AN OWNER WRITING A RECEIPT FOR SOMEBODY ELSE', async () => {
+    const code = await expectRejected(
+      asOwnerA(),
+      `INSERT INTO announcement_reads (company_id, announcement_id, user_id)
+       VALUES ($1, $2, $3)`,
+      [companyA.id, toEveryone, companyA.employee2],
+    );
+    expect(code).toBe('42501');
+  });
+
+  it('refuses an employee writing one for a colleague', async () => {
+    // The same rule from the other side: a receipt is a statement about the person
+    // named on it, and only that person may make it.
+    const code = await expectRejected(
+      asEmployeeA(),
+      `INSERT INTO announcement_reads (company_id, announcement_id, user_id)
+       VALUES ($1, $2, $3)`,
+      [companyA.id, toEveryone, companyA.employee2],
+    );
+    expect(code).toBe('42501');
+  });
+
+  it('lets the owner READ the receipts — that is what they are for', async () => {
+    const seen = await withContext(
+      asOwnerA(),
+      async (c) => (await c.query('SELECT user_id FROM announcement_reads')).rows,
+    );
+    expect(seen.length).toBeGreaterThan(0);
+  });
+
+  it('shows an employee only their own receipts', async () => {
+    const mine = await withContext(
+      asEmployeeA(),
+      async (c) => (await c.query('SELECT user_id FROM announcement_reads')).rows,
+    );
+    expect(mine.every((row) => row.user_id === companyA.employee1)).toBe(true);
+  });
+
+  it('lets the owner clear them — that is what an edit does', async () => {
+    /*
+     * The reset behind "editing resets the receipts". Owner-only: an employee who could
+     * delete their own would be able to un-read a notice, and a receipt its subject can
+     * withdraw is not evidence of anything.
+     */
+    const byEmployee = await withContext(
+      asEmployeeA(),
+      async (c) => (await c.query('DELETE FROM announcement_reads')).rowCount,
+    );
+    expect(byEmployee).toBe(0);
+
+    const byOwner = await withContext(
+      asOwnerA(),
+      async (c) =>
+        (await c.query('DELETE FROM announcement_reads WHERE announcement_id = $1', [toEveryone]))
+          .rowCount,
+    );
+    expect(byOwner).toBeGreaterThan(0);
+  });
+
+  it('does not leak across companies', async () => {
+    const seen = await withContext(
+      { companyId: companyB.id, role: 'owner', today: '2026-07-29' },
+      async (c) =>
+        Number((await c.query('SELECT count(*) AS count FROM announcements')).rows[0].count),
+    );
+    // Company B has exactly its own one, and cannot see either of A's.
+    expect(seen).toBe(1);
   });
 });
 

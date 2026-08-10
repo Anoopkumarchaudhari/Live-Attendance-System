@@ -17,7 +17,12 @@ import type { PoolClient } from 'pg';
 export interface AuditEntry {
   actorId: string | null;
   actorName: string | null;
-  actorRole: 'owner' | 'employee' | null;
+  /**
+   * 'viewer' is a delegate. They cannot write anything, so nothing they do reaches this
+   * table today — but the type says what an actor CAN be, and a session role missing
+   * from it would have to be cast away at every call site the day one does.
+   */
+  actorRole: 'owner' | 'employee' | 'viewer' | null;
   /** Dotted and past-tense-ish: 'company.create', 'employee.approve', 'rules.update'. */
   action: string;
   entity: string;

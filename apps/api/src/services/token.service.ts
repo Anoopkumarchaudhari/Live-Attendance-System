@@ -24,9 +24,17 @@ const ISSUER = 'liveattendance';
 
 export interface AccessPayload {
   sub: string;
-  role: 'owner' | 'employee';
+  /**
+   * 'viewer' is a delegate — an account that can read a company's console and write
+   * nothing. The DATABASE enum still has two values, which is what keeps 'system'
+   * unforgeable from a token (0006); this is the SESSION role, and the two lists were
+   * never the same thing. See SESSION_ROLE in the shared enums.
+   */
+  role: 'owner' | 'employee' | 'viewer';
   companyId: string;
   employeeCode: string | null;
+  /** Console areas a delegate may read. Absent for a real user. */
+  permissions?: readonly string[];
 }
 
 export interface RefreshPayload {
@@ -106,6 +114,13 @@ export function verifyAccessToken(secret: string, token: string): AccessPayload 
     role: parsed.data.role,
     companyId: parsed.data.companyId,
     employeeCode: parsed.data.employeeCode,
+    /*
+     * Carried through explicitly. This function rebuilds the payload field by field
+     * rather than returning the parsed object, which is the right instinct — but it
+     * means a new claim is silently dropped unless it is named here, and a delegate
+     * whose permissions vanished in transit is refused every screen they were granted.
+     */
+    ...(parsed.data.permissions ? { permissions: parsed.data.permissions } : {}),
   };
 }
 

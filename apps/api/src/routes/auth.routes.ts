@@ -2,20 +2,33 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import {
   ACCESS_TOKEN_TTL_SECONDS,
+  ChangePasswordRequest,
+  DelegateLoginRequest,
+  DelegateLoginVerifyRequest,
   EmployeeLoginRequest,
+  ForgotPasswordRequest,
   MAX_FAILED_LOGINS,
   OtpRequestBody,
   OtpVerifyBody,
   OwnerLoginRequest,
+  ResetPasswordRequest,
   type OtpPurpose,
 } from '@liveattendance/shared';
 
 import type { Env } from '../env.js';
 import { AppError } from '../plugins/errorHandler.plugin.js';
 import { LOGIN_LIMIT, OTP_LIMIT } from '../plugins/rateLimit.plugin.js';
-import { burnPasswordVerification, verifyPassword } from '../services/crypto.service.js';
+import {
+  burnPasswordVerification,
+  hashPassword,
+  verifyPassword,
+} from '../services/crypto.service.js';
 import { issueOtp, verifyOtp } from '../services/otp.service.js';
-import { otpMessage, type Mailer } from '../services/mail.service.js';
+import {
+  delegateSignInMessage,
+  otpMessage,
+  type Mailer,
+} from '../services/mail.service.js';
 import { normaliseCompanyCode } from '../services/idgen.service.js';
 import type { Storage } from '../services/storage.service.js';
 import {
@@ -591,16 +604,55 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       throw new AppError(403, 'COMPANY_INACTIVE', 'This company account is not active.');
     }
 
-    const user = await fastify.withCompany(claims.companyId, async (client) => {
+    /**
+     * A DELEGATE SESSION RESTORES FROM `delegates`, not `users`.
+     *
+     * Told apart by which column the session row names — the CHECK constraint added in
+     * 0019 guarantees exactly one of the two is set, so this is a fact about the row
+     * rather than a guess from the token. The token is not trusted for it either way:
+     * everything below is re-read from the database, which is what makes a disabled
+     * account stop working at the next refresh rather than at the next sign-in.
+     */
+    const subject = await fastify.withCompany(claims.companyId, async (client) => {
+      const { rows: owned } = await client.query<{ delegate_id: string | null }>(
+        `SELECT delegate_id FROM refresh_sessions WHERE jti = $1`,
+        [claims.jti],
+      );
+
+      if (owned[0]?.delegate_id) {
+        const { rows } = await client.query<{
+          permissions: string[];
+          is_active: boolean;
+        }>(`SELECT permissions, is_active FROM delegates WHERE id = $1`, [claims.sub]);
+
+        const row = rows[0];
+        return row && row.is_active
+          ? ({
+              kind: 'delegate' as const,
+              role: 'viewer' as const,
+              employeeCode: null,
+              permissions: row.permissions,
+            })
+          : null;
+      }
+
       const { rows } = await client.query<{
         role: 'owner' | 'employee';
         employee_code: string | null;
         status: string;
       }>(`SELECT role, employee_code, status FROM users WHERE id = $1`, [claims.sub]);
-      return rows[0] ?? null;
+
+      const row = rows[0];
+      if (!row || row.status === 'inactive' || row.status === 'rejected') return null;
+      return {
+        kind: 'user' as const,
+        role: row.role,
+        employeeCode: row.employee_code,
+        permissions: undefined,
+      };
     });
 
-    if (!user || user.status === 'inactive' || user.status === 'rejected') {
+    if (!subject) {
       clearSessionHint(reply);
       throw new AppError(403, 'ACCOUNT_NOT_ACTIVE', 'This account is no longer active.');
     }
@@ -613,14 +665,20 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
      * The role is re-read from the row above, so an account changed from employee to
      * owner starts being routed to the owner console at the next refresh.
      */
-    setSessionHint(reply, user.role);
+    setSessionHint(reply, subject.role === 'employee' ? 'employee' : 'owner');
 
     return {
       accessToken: signAccessToken(env.JWT_SECRET, {
         sub: claims.sub,
-        role: user.role,
+        role: subject.role,
         companyId: claims.companyId,
-        employeeCode: user.employee_code,
+        employeeCode: subject.employeeCode,
+        /*
+         * Re-read from the row on every refresh, so a permission taken away lands
+         * within fifteen minutes rather than at the delegate's next sign-in. Absent
+         * for a real user, whose access is decided by their role.
+         */
+        ...(subject.permissions ? { permissions: subject.permissions } : {}),
       }),
       expiresIn: ACCESS_TOKEN_TTL_SECONDS,
     };
@@ -676,6 +734,562 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       clearSessionHint(reply);
 
       return { revoked };
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Delegate sign-in: username + password + a code to their own email
+  //
+  // The same two-leg shape as the owner's, and for the same reason: a password alone
+  // is one leak away from an account, and this one can read a company's whole
+  // attendance history. What it adds is a note to the OWNER that a sign-in happened —
+  // they asked for visibility without having to relay a code every morning.
+  // -------------------------------------------------------------------------
+
+  interface DelegateRow {
+    id: string;
+    company_id: string;
+    username: string;
+    name: string;
+    email: string;
+    password_hash: string;
+    permissions: string[];
+    is_active: boolean;
+    failed_logins: number;
+    locked_until: Date | null;
+  }
+
+  /**
+   * Resolves a username to its company, then reads the row inside a proper context.
+   *
+   * The directory sits outside RLS precisely so this first step is possible — see 0019,
+   * and 0004 before it. It holds no credentials, so everything that decides the login is
+   * still read under a tenant transaction.
+   */
+  async function findDelegate(username: string): Promise<DelegateRow | null> {
+    const { rows: directory } = await pool.query<{ company_id: string }>(
+      `SELECT company_id FROM delegate_directory WHERE username = $1`,
+      [username],
+    );
+    const companyId = directory[0]?.company_id;
+    if (!companyId) return null;
+
+    return fastify.withCompany(companyId, async (client) => {
+      const { rows } = await client.query<DelegateRow>(
+        `SELECT id, company_id, username, name, email, password_hash, permissions,
+                is_active, failed_logins, locked_until
+           FROM delegates WHERE username = $1`,
+        [username],
+      );
+      return rows[0] ?? null;
+    });
+  }
+
+  /** The same 5-failure, doubling lockout `users` gets. A password is a password. */
+  async function recordDelegateFailure(row: DelegateRow): Promise<void> {
+    const failures = row.failed_logins + 1;
+    const lockMinutes =
+      failures < MAX_FAILED_LOGINS ? 0 : Math.min(2 ** (failures - MAX_FAILED_LOGINS), 60);
+
+    await fastify.withCompany(row.company_id, async (client) => {
+      await client.query(
+        `UPDATE delegates
+            SET failed_logins = $1,
+                locked_until = CASE WHEN $2 > 0
+                                    THEN now() + make_interval(mins => $2)
+                                    ELSE locked_until END
+          WHERE id = $3`,
+        [failures, lockMinutes, row.id],
+      );
+    });
+  }
+
+  fastify.post('/auth/login/delegate', { config: { rateLimit: LOGIN_LIMIT } }, async (req) => {
+    const body = DelegateLoginRequest.parse(req.body);
+    const row = await findDelegate(body.username);
+
+    /*
+     * An unknown username costs the same as a wrong password — the burn is what stops
+     * this route answering "does this account exist" through a stopwatch.
+     */
+    if (!row || !row.is_active) {
+      await burnPasswordVerification();
+      throw invalidCredentials();
+    }
+
+    if (row.locked_until && row.locked_until > new Date()) {
+      throw new AppError(
+        423,
+        'ACCOUNT_LOCKED',
+        'Too many failed attempts. Try again shortly, or ask the owner to reset this account.',
+      );
+    }
+
+    if (!(await verifyPassword(row.password_hash, body.password))) {
+      await recordDelegateFailure(row);
+      throw invalidCredentials();
+    }
+
+    const company = await loadCompany(pool, companyCache, row.company_id, { skipCache: true });
+    if (!company || company.status !== 'active') {
+      throw new AppError(403, 'COMPANY_INACTIVE', 'This company account is not active.');
+    }
+
+    // Password correct; now the second factor. Nothing is issued yet.
+    const otp = await issueOtp(pool, env.OTP_PEPPER, row.email, 'login');
+    if (!otp.ok) {
+      throw new AppError(
+        429,
+        otp.reason === 'cooldown' ? 'RESEND_TOO_SOON' : 'TOO_MANY_CODES',
+        otp.reason === 'cooldown'
+          ? `A code was sent less than a minute ago — check your inbox, or try again in ${otp.retryAfterSeconds} seconds.`
+          : 'Too many codes were requested. Wait about 15 minutes, then sign in again.',
+      );
+    }
+
+    try {
+      const message = otpMessage(otp.code, 'login', 'LiveAttendance');
+      await mailer.send({ to: row.email, ...message });
+    } catch (err) {
+      await pool
+        .query(
+          `UPDATE otp_challenges SET consumed_at = now()
+            WHERE email = $1 AND purpose = 'login' AND consumed_at IS NULL`,
+          [row.email],
+        )
+        .catch(() => {});
+      req.log.error({ err }, 'could not send the delegate login code');
+      throw new AppError(
+        502,
+        'EMAIL_SEND_FAILED',
+        'We could not send the verification email just now. Try again in a moment.',
+      );
+    }
+
+    return { mfaRequired: true, expiresIn: otp.expiresIn, resendAfter: otp.resendAfter };
+  });
+
+  fastify.post(
+    '/auth/login/delegate/verify',
+    { config: { rateLimit: LOGIN_LIMIT } },
+    async (req, reply) => {
+      const body = DelegateLoginVerifyRequest.parse(req.body);
+      const row = await findDelegate(body.username);
+      if (!row || !row.is_active) throw invalidCredentials();
+
+      const company = await loadCompany(pool, companyCache, row.company_id, {
+        skipCache: true,
+      });
+      if (!company || company.status !== 'active') {
+        throw new AppError(403, 'COMPANY_INACTIVE', 'This company account is not active.');
+      }
+
+      const result = await verifyOtp(pool, env.OTP_PEPPER, row.email, 'login', body.code);
+      if (!result.ok) {
+        throw new AppError(
+          result.reason === 'exhausted' ? 429 : 400,
+          result.reason === 'exhausted' ? 'OTP_ATTEMPTS_EXHAUSTED' : 'OTP_INCORRECT',
+          result.reason === 'exhausted'
+            ? 'Too many incorrect codes. Sign in again to get a new one.'
+            : `That code is not correct. ${result.attemptsLeft} attempt${result.attemptsLeft === 1 ? '' : 's'} left.`,
+        );
+      }
+
+      /**
+       * PERMISSIONS ARE READ FROM THE ROW, HERE, and then travel in the token.
+       *
+       * That is what makes revoking one take effect at the delegate's next sign-in
+       * rather than whenever a fifteen-minute token happens to lapse — and it is why
+       * turning an account OFF is checked live on every request instead (see
+       * requireApproved). Removing a screen is a change of scope; disabling an account
+       * is an emergency, and the two deserve different latencies.
+       */
+      const accessToken = signAccessToken(env.JWT_SECRET, {
+        sub: row.id,
+        role: 'viewer',
+        companyId: row.company_id,
+        employeeCode: null,
+        permissions: row.permissions,
+      });
+
+      const refresh = signRefreshToken(env.JWT_SECRET, {
+        sub: row.id,
+        companyId: row.company_id,
+      });
+
+      /*
+       * `withCompany`, not `withTenant`. A delegate's own transactions are opened READ
+       * ONLY, so the one write their session needs — the session row itself — cannot
+       * happen inside one. This is the system context the sync drain uses; the row it
+       * writes still names the delegate, so `self_only` matches it on every later read.
+       */
+      await fastify.withCompany(row.company_id, async (client) => {
+        await client.query(
+          `INSERT INTO refresh_sessions
+             (jti, company_id, delegate_id, expires_at, user_agent, ip, last_seen_at)
+           VALUES ($1, $2, $3, $4, $5, $6, now())`,
+          [
+            refresh.jti,
+            row.company_id,
+            row.id,
+            refresh.expiresAt,
+            String(req.headers['user-agent'] ?? ''),
+            req.ip,
+          ],
+        );
+        await client.query(
+          `UPDATE delegates
+              SET failed_logins = 0, locked_until = NULL, last_login_at = now()
+            WHERE id = $1`,
+          [row.id],
+        );
+      });
+
+      reply.setCookie(REFRESH_COOKIE_NAME, refresh.token, refreshCookieOptions(isProduction));
+      setSessionHint(reply, 'owner');
+
+      /**
+       * THE OWNER IS TOLD, and this is the visibility half of the feature.
+       *
+       * Fire and forget: a mail server having a bad minute must not stop a supervisor
+       * signing in to look at a rota. The sign-in is already recorded on the delegate
+       * row and in refresh_sessions, so the email is a courtesy rather than the record.
+       */
+      void (async () => {
+        try {
+          const { rows: owner } = await pool.query<{ email: string }>(
+            `SELECT email FROM owner_directory WHERE company_id = $1`,
+            [row.company_id],
+          );
+          if (!owner[0]) return;
+          await mailer.send({
+            to: owner[0].email,
+            ...delegateSignInMessage(
+              row.name,
+              row.username,
+              String(req.headers['user-agent'] ?? 'an unknown device'),
+            ),
+          });
+        } catch (err) {
+          req.log.warn({ err }, 'could not notify the owner of a delegate sign-in');
+        }
+      })();
+
+      return {
+        accessToken,
+        expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+        user: {
+          id: row.id,
+          name: row.name,
+          email: row.email,
+          role: 'viewer' as const,
+          permissions: row.permissions,
+          companyId: row.company_id,
+          companyName: company.name,
+        },
+      };
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Forgotten passwords
+  //
+  // THE SHAPE OF THE ANSWER IS THE SECURITY PROPERTY. Both routes below reply the
+  // same way whether or not the account exists — same status, same body, same rough
+  // timing — because a "no such account" here is a free membership oracle: anyone
+  // could learn which of a leaked email list works at this company, and for the owner
+  // route, whether a given business uses the product at all.
+  //
+  // That is also why the work is done even when there is nobody to do it for: the
+  // password verification burn on the login routes exists for the same reason, and a
+  // reset that returned instantly for unknown emails and slowly for real ones would
+  // hand the same answer back through a stopwatch.
+  // -------------------------------------------------------------------------
+
+  /**
+   * Which account is being reset, if any.
+   *
+   * An owner is resolved by email alone — `owner_directory` makes that unique across
+   * companies, which is the same lookup the owner sign-in uses. An employee needs the
+   * company code, because their email is only unique within a company; without one the
+   * same address at two employers would be ambiguous, and picking either would let a
+   * reset land on the wrong person's account.
+   */
+  async function findAccountForReset(
+    email: string,
+    companyCode: string | undefined,
+  ): Promise<{ companyId: string; user: LoginRow } | null> {
+    if (companyCode) {
+      const company = await loadCompanyByCode(
+        pool,
+        companyCache,
+        normaliseCompanyCode(companyCode),
+      );
+      if (!company) return null;
+      const user = await findUser(company.id, email);
+      return user ? { companyId: company.id, user } : null;
+    }
+
+    const { rows } = await pool.query<{ company_id: string }>(
+      `SELECT company_id FROM owner_directory WHERE email = $1`,
+      [email],
+    );
+    const companyId = rows[0]?.company_id;
+    if (!companyId) return null;
+
+    const user = await findUser(companyId, email, 'owner');
+    return user ? { companyId, user } : null;
+  }
+
+  fastify.post('/auth/password/forgot', { config: { rateLimit: OTP_LIMIT } }, async (req) => {
+    const body = ForgotPasswordRequest.parse(req.body);
+    const found = await findAccountForReset(body.email, body.companyCode);
+
+    /*
+     * A code is only ever issued to an address that has an account — but the CALLER is
+     * not told which case they are in. The early return is deliberately below the
+     * lookup, so the database work happens either way.
+     */
+    if (found) {
+      const otp = await issueOtp(pool, env.OTP_PEPPER, body.email, 'password_change');
+
+      if (otp.ok) {
+        try {
+          const message = otpMessage(otp.code, 'password_change', 'LiveAttendance');
+          await mailer.send({ to: body.email, ...message });
+        } catch (err) {
+          /*
+           * Consumed before failing, exactly as the login route does: a dead challenge
+           * would hold the 60-second cooldown against the retry, so the person would be
+           * told to wait for a code that was never sent.
+           */
+          await pool
+            .query(
+              `UPDATE otp_challenges SET consumed_at = now()
+                WHERE email = $1 AND purpose = 'password_change' AND consumed_at IS NULL`,
+              [body.email],
+            )
+            .catch(() => {});
+          req.log.error({ err }, 'could not send the password reset email');
+        }
+      }
+      /*
+       * A THROTTLED ISSUANCE IS NOT REPORTED HERE, which differs from the login route
+       * on purpose. There, the person has already proved the password and a loud 429 is
+       * useful. Here, "you asked too recently" for one address and a bland 200 for
+       * another is the enumeration oracle this route is built to avoid.
+       */
+    }
+
+    return {
+      ok: true,
+      /*
+       * The same sentence in both cases, and it is careful to promise nothing: "if that
+       * account exists". Anything warmer — "check your inbox" — asserts a code was sent
+       * and quietly confirms the address.
+       */
+      message:
+        'If that account exists, we have emailed a six-digit code. It expires in ten ' +
+        'minutes and can be used once.',
+    };
+  });
+
+  fastify.post('/auth/password/reset', { config: { rateLimit: LOGIN_LIMIT } }, async (req) => {
+    const body = ResetPasswordRequest.parse(req.body);
+    const found = await findAccountForReset(body.email, body.companyCode);
+
+    /*
+     * The code is verified BEFORE the account is known to exist, so an unknown email
+     * and a wrong code cost the same work and give the same answer. Verification is
+     * attempt-limited by the challenge itself, so this cannot be used to grind codes.
+     */
+    const result = await verifyOtp(pool, env.OTP_PEPPER, body.email, 'password_change', body.code);
+
+    if (!result.ok || !found) {
+      /*
+       * ONE ANSWER FOR THREE CASES: a wrong code, an expired code, and a code that was
+       * right for an email with no account behind it. Only the attempt-exhausted case
+       * is distinguished, because that is a fact about the caller's own attempts rather
+       * than about whether the account exists.
+       *
+       * `!result.ok &&` is load-bearing rather than defensive: `reason` exists only on
+       * the failure branch of VerifyResult, so reading it off the union would be a type
+       * error — and reaching it means the code was fine but the account was not, which
+       * must answer exactly like a wrong code.
+       */
+      const exhausted = !result.ok && result.reason === 'exhausted';
+      throw new AppError(
+        exhausted ? 429 : 400,
+        exhausted ? 'OTP_ATTEMPTS_EXHAUSTED' : 'OTP_INCORRECT',
+        exhausted
+          ? 'Too many incorrect codes. Start again to get a new one.'
+          : 'That code is not correct, or it has expired. Start again to get a new one.',
+      );
+    }
+
+    const hash = await hashPassword(body.newPassword);
+
+    /**
+     * AS THE USER, NOT AS THE SYSTEM — and this was a real bug, caught by the test that
+     * asserts the sessions actually die.
+     *
+     * `refresh_sessions` carries `self_only`, a RESTRICTIVE policy FOR ALL requiring
+     * `user_id = app_user_id()`. `withCompany` sets a company and `app.role = 'system'`
+     * and NO user id, so the revocation below matched zero rows — and RLS filters
+     * rather than raising, so it reported success having revoked nothing. A reset that
+     * leaves every session alive protects nobody from the one case it exists for, and
+     * nothing about it looked wrong.
+     *
+     * `withTenant` with the account's own id satisfies the policy. The role passed is
+     * the account's real one; `today` is not consulted by anything on this path.
+     */
+    await fastify.withTenant(
+      {
+        companyId: found.companyId,
+        userId: found.user.id,
+        role: found.user.role,
+        today: localDateFor('UTC'),
+      },
+      async (client) => {
+        await client.query(
+          /*
+           * The lockout is cleared with the password. Somebody who was locked out by
+           * failed attempts and then proved control of the mailbox has answered the
+           * question the lockout was asking — leaving it in place would tell them to
+           * try again in an hour with the password they just set.
+           */
+          `UPDATE users
+              SET password_hash = $1, failed_logins = 0, locked_until = NULL,
+                  updated_at = now()
+            WHERE id = $2`,
+          [hash, found.user.id],
+        );
+
+        /**
+         * EVERY SESSION GOES, INCLUDING ONES THIS PERSON IS HAPPILY USING.
+         *
+         * A reset exists for the case where somebody else has the password. Leaving the
+         * refresh tokens alive would mean the intruder keeps their session for its full
+         * lifetime. The cost is signing in again on your other devices, which is the
+         * correct price and is what the screen says will happen.
+         */
+        const { rowCount } = await client.query(
+          `UPDATE refresh_sessions SET revoked_at = now()
+            WHERE user_id = $1 AND revoked_at IS NULL`,
+          [found.user.id],
+        );
+        req.log.info(
+          { userId: found.user.id, revoked: rowCount ?? 0 },
+          'password reset: sessions revoked',
+        );
+      },
+    );
+
+    return {
+      ok: true,
+      message: 'Your password has been changed. Sign in with it — other devices have been signed out.',
+    };
+  });
+
+  /**
+   * Changing a password you still know — the signed-in path, from the sidebar.
+   *
+   * THE CURRENT PASSWORD IS REQUIRED, which the reset flow deliberately does not ask
+   * for. The difference is what each one proves: a reset proves control of the mailbox
+   * and is the recovery route; this proves the person at the keyboard is the account
+   * holder rather than somebody who found a screen left unlocked. Without it, an
+   * unattended laptop is a permanent account takeover.
+   */
+  fastify.post(
+    '/auth/password/change',
+    { preHandler: fastify.requireAuth, config: { rateLimit: LOGIN_LIMIT } },
+    async (req) => {
+      const tenant = req.tenant;
+      if (!tenant) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+      const body = ChangePasswordRequest.parse(req.body);
+
+      const current = await fastify.withTenant(tenant, async (client) => {
+        const { rows } = await client.query<{ password_hash: string; email: string }>(
+          `SELECT password_hash, email FROM users WHERE id = $1`,
+          [tenant.userId],
+        );
+        return rows[0] ?? null;
+      });
+      if (!current) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+
+      if (!(await verifyPassword(current.password_hash, body.currentPassword))) {
+        throw new AppError(
+          400,
+          'PASSWORD_INCORRECT',
+          'That is not your current password. Use "Forgot password" if you cannot remember it.',
+        );
+      }
+
+      /*
+       * A code as well as the current password — the second factor this account already
+       * uses to sign in, applied to the one change that would let somebody keep the
+       * account. `ChangePasswordRequest` has always required it; nothing implemented it
+       * until now.
+       */
+      const result = await verifyOtp(
+        pool,
+        env.OTP_PEPPER,
+        current.email,
+        'password_change',
+        body.code,
+      );
+      if (!result.ok) {
+        throw new AppError(
+          result.reason === 'exhausted' ? 429 : 400,
+          result.reason === 'exhausted' ? 'OTP_ATTEMPTS_EXHAUSTED' : 'OTP_INCORRECT',
+          result.reason === 'exhausted'
+            ? 'Too many incorrect codes. Request another and try again.'
+            : `That code is not correct. ${result.attemptsLeft} attempt${result.attemptsLeft === 1 ? '' : 's'} left.`,
+        );
+      }
+
+      const hash = await hashPassword(body.newPassword);
+
+      /*
+       * WHICH SESSION IS THIS ONE — read from the refresh cookie rather than tracked on
+       * the request. The access token carries no jti; the refresh token does, and its
+       * declaration says why: "stored so logout and password change can revoke it".
+       * This is that use, finally implemented.
+       *
+       * A cookie that will not verify leaves `keep` null, and then everything is
+       * revoked — including this browser. That is the safe direction: an unverifiable
+       * session is not one to spare.
+       */
+      let keep: string | null = null;
+      const cookie = req.cookies[REFRESH_COOKIE_NAME];
+      if (cookie) {
+        try {
+          keep = verifyRefreshToken(env.JWT_SECRET, cookie).jti;
+        } catch {
+          keep = null;
+        }
+      }
+
+      await fastify.withTenant(tenant, async (client) => {
+        await client.query(
+          `UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2`,
+          [hash, tenant.userId],
+        );
+        /*
+         * OTHER sessions only — this one keeps working. The person is standing here and
+         * has proved both factors; signing them out of the screen they are looking at
+         * teaches them that changing a password is disruptive, which is how people stop
+         * doing it. Every other device goes, which is the part that matters.
+         */
+        await client.query(
+          `UPDATE refresh_sessions SET revoked_at = now()
+            WHERE user_id = $1 AND revoked_at IS NULL
+              AND ($2::uuid IS NULL OR jti <> $2::uuid)`,
+          [tenant.userId, keep],
+        );
+      });
+
+      return { ok: true, message: 'Password changed. Your other devices have been signed out.' };
     },
   );
 

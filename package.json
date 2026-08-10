@@ -9,7 +9,8 @@
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
-    "typecheck": "turbo run typecheck",
+    "typecheck": "turbo run typecheck && npm run typecheck:scripts",
+    "typecheck:scripts": "tsc -p scripts/tsconfig.json",
     "lint": "eslint .",
     "test": "turbo run test",
     "format": "prettier --write \"**/*.{ts,tsx,md,json,yaml}\"",
@@ -20,6 +21,8 @@
   "devDependencies": {
     "@eslint/js": "^9.39.1",
     "@liveattendance/config": "workspace:*",
+    "@types/node": "^22.18.11",
+    "@types/pg": "^8.15.6",
     "eslint": "^9.39.1",
     "pg": "^8.22.0",
     "prettier": "^3.6.2",

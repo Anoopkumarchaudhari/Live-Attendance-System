@@ -78,6 +78,15 @@ export default function EmployeeLoginPage() {
       </form>
 
       <p className="text-body text-ink3">
+        <Link
+          href="/forgot-password"
+          className="underline underline-offset-2 hover:text-brand-ink"
+        >
+          Forgot your password?
+        </Link>
+      </p>
+
+      <p className="text-body text-ink3">
         Not joined yet?{' '}
         <Link
           href="/employee/signup"

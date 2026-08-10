@@ -69,6 +69,15 @@ export const preset = {
         half: channel('half'),
         weekoff: channel('weekoff'),
         holiday: channel('holiday'),
+        /**
+         * The gold a festival's name is written in — see globals.css for why it is not
+         * `absent` or `half`, which are the same hue and mean something else entirely.
+         * `holiday` above remains the violet FILL behind a calendar cell.
+         */
+        gold: channel('gold'),
+        /* Second and third place. See globals.css for why they are not more gold. */
+        silver: channel('silver'),
+        bronze: channel('bronze'),
 
         // ── Punch actions ──
         checkin: channel('checkin'),

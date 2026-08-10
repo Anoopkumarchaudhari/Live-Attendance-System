@@ -1,12 +1,18 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import Decimal from 'decimal.js';
 import {
+  AnnouncementUpsertRequest,
   ApproveEmployeeRequest,
+  AwardCreateRequest,
+  DelegateCreateRequest,
+  DelegateSetPasswordRequest,
+  DelegateUpdateRequest,
   AttendanceEditRequest,
   AttendanceReasonRequest,
   CompanyLogoRequest,
   CompensationCreateRequest,
   EmployeeDepartmentRequest,
+  HolidayUpsertRequest,
   IsoDate,
   RejectEmployeeRequest,
   LeaveDecisionRequest,
@@ -19,6 +25,13 @@ import type { Env } from '../env.js';
 import { localDateFor, invalidateCompany, type CompanyCache } from '../services/company.service.js';
 import { invalidateRules, loadRules, type RulesCache } from '../services/rules.service.js';
 import { writeAudit, diff } from '../services/audit.service.js';
+import { endOfMonth, localDayOfWeek } from '../services/attendance.service.js';
+import { hashPassword } from '../services/crypto.service.js';
+import {
+  MIN_RANKED_DAYS,
+  WEIGHTS,
+  rankAll,
+} from '../services/leaderboard.service.js';
 import {
   assertKeyBelongsToCompany,
   PhotoKeyError,
@@ -197,6 +210,53 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       ip: req.ip,
       userAgent: (req.headers['user-agent'] as string | undefined) ?? null,
     };
+  }
+
+  /**
+   * Points a notice at the people it is for — used by both create and edit.
+   *
+   * REPLACE, NOT MERGE. The console sends the audience it wants, and an edit that only
+   * ever added would make removing somebody impossible through the interface: an owner
+   * who took a name off the list would watch it stay on.
+   *
+   * THE IDS ARE FILTERED THROUGH `users`, WHICH IS THE POINT. They arrive from a request
+   * body, and the WITH CHECK on the recipients table bounds only `company_id` — so
+   * without this SELECT an owner could name a colleague from another company (RLS on
+   * `users` yields no row, so it is dropped) or somebody pending or rejected. The count
+   * is compared afterwards rather than dropping quietly: an owner told the notice went
+   * to five people must not have it reach three.
+   */
+  async function replaceRecipients(
+    client: import('pg').PoolClient,
+    companyId: string,
+    announcementId: string,
+    body: { audience: string; recipientIds: string[] },
+  ): Promise<void> {
+    await client.query(`DELETE FROM announcement_recipients WHERE announcement_id = $1`, [
+      announcementId,
+    ]);
+
+    if (body.audience !== 'chosen') return;
+
+    // Deduped, so a list containing the same person twice is one recipient rather than
+    // a count that can never be satisfied by the comparison below.
+    const wanted = [...new Set(body.recipientIds)];
+    const { rowCount } = await client.query(
+      `INSERT INTO announcement_recipients (company_id, announcement_id, user_id)
+       SELECT $1, $2, u.id
+         FROM users u
+        WHERE u.id = ANY($3::uuid[]) AND u.status = 'approved'`,
+      [companyId, announcementId, wanted],
+    );
+
+    if ((rowCount ?? 0) !== wanted.length) {
+      throw new AppError(
+        400,
+        'RECIPIENT_UNKNOWN',
+        'One of the people chosen is no longer on the roster. Reload the page and ' +
+          'choose again — the notice was not saved with a partial list.',
+      );
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -657,11 +717,18 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         source: string | null;
       }>(
         `SELECT a.user_id, a.work_date::text AS work_date, a.day_status::text AS day_status,
-                COALESCE(n.reason, l.reason) AS reason,
+                COALESCE(n.reason, l.reason, lr.reason) AS reason,
                 CASE WHEN n.reason IS NOT NULL THEN 'owner'
-                     WHEN l.reason IS NOT NULL THEN 'employee' END AS source
+                     WHEN l.reason IS NOT NULL THEN 'employee'
+                     WHEN lr.reason IS NOT NULL THEN 'employee' END AS source
            FROM attendance a
            LEFT JOIN attendance_notes n ON n.attendance_id = a.id
+           -- What the person said at the door on the morning they arrived late. LAST in
+           -- the COALESCE, so the owner's own note still wins where they have written
+           -- one — but a half day nobody got round to annotating now prints the account
+           -- that was given at the time rather than a blank. Those blanks are what the
+           -- unexplained count below has always been counting.
+           LEFT JOIN late_reasons lr ON lr.attendance_id = a.id
            -- The approved request covering this day, if the day is leave. Approved
            -- ranges cannot overlap (the no_overlapping_leave exclusion constraint), so
            -- this can match at most one row and needs no aggregation.
@@ -890,12 +957,19 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 -- The owner's account of the day. Joined rather than fetched per row:
                 -- it is one short string and the column it fills is on every row, so a
                 -- request-per-cell would be 200 round trips to draw one table.
-                n.reason AS day_reason, n.updated_at AS reason_at, w.name AS reason_by
+                n.reason AS day_reason, n.updated_at AS reason_at, w.name AS reason_by,
+                -- THE EMPLOYEE'S OWN account of arriving late, given at the door when
+                -- they checked in. A separate column from the one above and never
+                -- merged with it: "the employee said they were at the hospital" and
+                -- "the owner said they were at the hospital" are different statements,
+                -- and only one of them is the company's position.
+                lr.reason AS late_reason, lr.updated_at AS late_reason_at
            FROM attendance a
            JOIN users u ON u.id = a.user_id
            LEFT JOIN users e ON e.id = a.edited_by
            LEFT JOIN attendance_notes n ON n.attendance_id = a.id
            LEFT JOIN users w ON w.id = n.written_by
+           LEFT JOIN late_reasons lr ON lr.attendance_id = a.id
           WHERE a.work_date BETWEEN $1 AND $2
           ORDER BY a.work_date DESC, u.employee_code NULLS LAST, u.name`,
         [from, to],
@@ -935,6 +1009,18 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 text: row.day_reason as string,
                 by: row.reason_by as string,
                 at: new Date(row.reason_at).toISOString(),
+              }
+            : null,
+          /*
+           * Read-only to the owner, and that is deliberate rather than an omission.
+           * These are the employee's words about their own day; an employer able to
+           * edit them would make the attribution worthless. The owner's answer to a
+           * reason they disagree with goes in `reason` above, beside it, signed.
+           */
+          lateReason: row.late_reason
+            ? {
+                text: row.late_reason as string,
+                at: new Date(row.late_reason_at).toISOString(),
               }
             : null,
           edited: row.edited_at
@@ -1295,6 +1381,1113 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
      */
     if (!removed) return { ok: true, cleared: false };
     return { ok: true, cleared: true };
+  });
+
+  /**
+   * -------------------------------------------------------------------------
+   * Holidays — the days the office is shut.
+   * -------------------------------------------------------------------------
+   *
+   * The table, its RLS and every reader have existed since 0001. Nothing could WRITE
+   * one outside the provisioning transaction, which meant a company's holidays were
+   * whatever it was seeded with and could never be corrected — and migration 0008
+   * records what an unreadable holiday costs: markAbsent marks the entire company
+   * absent on a festival, and it surfaces as wrong salaries a month later.
+   *
+   * WRITES GO THROUGH `app_sees_all_users()`, which is what 0008's split policies
+   * require. `owner` on these routes is the authorisation layer; RLS is the boundary.
+   */
+  fastify.get('/owner/holidays', owner, async (req) => {
+    const { tenant } = context(req);
+    const { year } = req.query as { year?: string };
+
+    /*
+     * A YEAR AT A TIME, because that is the unit a calendar is planned in and it bounds
+     * the response without pagination — no company has enough holidays in a year for
+     * the count to matter.
+     */
+    const from = `${/^\d{4}$/.test(year ?? '') ? year : new Date().getUTCFullYear()}-01-01`;
+    const to = `${from.slice(0, 4)}-12-31`;
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        `SELECT h.id, h.holiday_date::text AS date, h.name, h.holiday_type, h.is_paid,
+                -- What is already recorded on that day. The screen needs it to say
+                -- whether adding this holiday changes anything that has happened.
+                (SELECT count(*) FROM attendance a WHERE a.work_date = h.holiday_date)
+                  AS recorded_days
+           FROM holidays h
+          WHERE h.holiday_date BETWEEN $1 AND $2
+          ORDER BY h.holiday_date`,
+        [from, to],
+      );
+
+      return {
+        year: from.slice(0, 4),
+        holidays: rows.map((row) => ({
+          id: row.id,
+          date: row.date,
+          name: row.name,
+          holidayType: row.holiday_type,
+          isPaid: row.is_paid,
+          recordedDays: Number(row.recorded_days),
+        })),
+      };
+    });
+  });
+
+  /**
+   * Add one, or rename the one already on that date.
+   *
+   * UPSERT ON THE DATE rather than POST-then-409. `UNIQUE (company_id, holiday_date)`
+   * has always said a day has at most one holiday, so "create" and "rename" are the
+   * same intent expressed twice — and an owner correcting a typo should not first have
+   * to discover that the way to do it is to delete the day and add it back.
+   */
+  fastify.put('/owner/holidays/:date', owner, async (req) => {
+    const { tenant } = context(req);
+    const { date } = req.params as { date: string };
+    IsoDate.parse(date);
+    const body = HolidayUpsertRequest.parse(req.body);
+    const who = await actor(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows: existing } = await client.query<{
+        name: string;
+        holiday_type: string;
+        is_paid: boolean;
+      }>(
+        `SELECT name, holiday_type, is_paid FROM holidays WHERE holiday_date = $1`,
+        [date],
+      );
+
+      const { rows } = await client.query(
+        `INSERT INTO holidays (company_id, holiday_date, name, holiday_type, is_paid)
+         VALUES ($1, $2, $3, $4::holiday_type, $5)
+         ON CONFLICT (company_id, holiday_date) DO UPDATE
+            SET name = EXCLUDED.name,
+                holiday_type = EXCLUDED.holiday_type,
+                is_paid = EXCLUDED.is_paid
+         RETURNING id, holiday_date::text AS date, name, holiday_type, is_paid`,
+        [tenant.companyId, date, body.name, body.holidayType, body.isPaid],
+      );
+
+      const row = rows[0];
+
+      /*
+       * How many days are already recorded on this date — returned so the console can
+       * say what the change did and did not touch. Adding a holiday is PROSPECTIVE for
+       * attendance: rows already derived keep their status, and nothing here rewrites
+       * them (invariant 4). It is RETROSPECTIVE for pay, because the payroll engine
+       * reads holidays live. Those two facts together are the thing an owner has to be
+       * told, and they cannot be inferred from a 200.
+       */
+      const { rows: affected } = await client.query<{ count: string }>(
+        `SELECT count(*) AS count FROM attendance WHERE work_date = $1`,
+        [date],
+      );
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: existing[0] ? 'holiday.update' : 'holiday.create',
+        entity: 'holidays',
+        entityId: row.id,
+        before: existing[0]
+          ? {
+              date,
+              name: existing[0].name,
+              holidayType: existing[0].holiday_type,
+              isPaid: existing[0].is_paid,
+            }
+          : null,
+        after: {
+          date,
+          name: body.name,
+          holidayType: body.holidayType,
+          isPaid: body.isPaid,
+        },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return {
+        holiday: {
+          id: row.id,
+          date: row.date,
+          name: row.name,
+          holidayType: row.holiday_type,
+          isPaid: row.is_paid,
+          recordedDays: Number(affected[0]?.count ?? 0),
+        },
+      };
+    });
+  });
+
+  fastify.delete('/owner/holidays/:date', owner, async (req) => {
+    const { tenant } = context(req);
+    const { date } = req.params as { date: string };
+    IsoDate.parse(date);
+    const who = await actor(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ id: string; name: string }>(
+        `DELETE FROM holidays WHERE holiday_date = $1 RETURNING id, name`,
+        [date],
+      );
+
+      const removed = rows[0];
+      // Removing a day that is not a holiday is the state the caller asked for, not an
+      // error — the same reasoning as clearing an attendance reason that was never set.
+      if (!removed) return { ok: true, removed: false };
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'holiday.delete',
+        entity: 'holidays',
+        entityId: removed.id,
+        before: { date, name: removed.name },
+        after: null,
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return { ok: true, removed: true };
+    });
+  });
+
+  /**
+   * -------------------------------------------------------------------------
+   * Announcements — the noticeboard, and who has read what.
+   * -------------------------------------------------------------------------
+   *
+   * THE COUNT IS THE FEATURE. Every row comes back with how many of the people it was
+   * addressed to have opened it, because "did they see it?" is the first thing anybody
+   * asks after posting one. The receipts themselves are written by the READER and only
+   * the reader — 0018's `self_marks` — so the number on this screen is evidence rather
+   * than the owner's own claim.
+   */
+  fastify.get('/owner/announcements', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const today = localDateFor(company.timezone);
+
+    return fastify.withTenant(tenant, async (client) => {
+      /*
+       * ONE QUERY FOR THE BOARD AND ITS COUNTS. The obvious shape — a list, then a
+       * receipt count per row — is a round trip per notice on a screen that opens with
+       * all of them. Both counts are scalar subqueries against indexed keys.
+       *
+       * `audience_size` is the denominator and it is not a stored number: for a notice
+       * to everyone it is the roster AS IT STANDS, so somebody approved this morning
+       * makes it 13 of 13 rather than leaving a stale 12 on last week's notice.
+       */
+      const { rows } = await client.query(
+        /*
+         * THE ROSTER COUNT IS COMPUTED ONCE, not once per row. It was a scalar subquery
+         * inside the CASE, which is the same `count(*)` over `users` repeated for every
+         * company-wide notice on the board — twenty identical answers to draw twenty
+         * denominators. A CTE cross-joined in states the intent as well as the saving:
+         * there is one roster, and every "of 12" on this screen is the same 12.
+         */
+        `WITH roster AS (SELECT count(*) AS size FROM users WHERE status = 'approved')
+         SELECT a.id, a.title, a.body, a.audience::text AS audience, a.urgent,
+                a.starts_on::text AS starts_on, a.ends_on::text AS ends_on,
+                a.updated_at, u.name AS written_by,
+                (SELECT count(*) FROM announcement_reads r
+                  WHERE r.announcement_id = a.id) AS seen_count,
+                CASE
+                  WHEN a.audience = 'everyone' THEN roster.size
+                  ELSE (SELECT count(*) FROM announcement_recipients ar
+                         WHERE ar.announcement_id = a.id)
+                END AS audience_size
+           FROM announcements a
+           CROSS JOIN roster
+           JOIN users u ON u.id = a.written_by
+          -- Live ones first, then the expired, each newest first: the board is read
+          -- top-down and what is still running is what somebody came here for.
+          ORDER BY (a.ends_on >= $1) DESC, a.starts_on DESC, a.created_at DESC`,
+        [today],
+      );
+
+      return {
+        today,
+        announcements: rows.map((row) => ({
+          id: row.id,
+          title: row.title,
+          body: row.body,
+          audience: row.audience,
+          urgent: row.urgent,
+          startsOn: row.starts_on,
+          endsOn: row.ends_on,
+          writtenBy: row.written_by,
+          updatedAt: new Date(row.updated_at).toISOString(),
+          // Not yet started, running, or over — decided here against the COMPANY'S
+          // today, so a console open in another zone cannot disagree with the board.
+          live: row.starts_on <= today && row.ends_on >= today,
+          expired: row.ends_on < today,
+          seenCount: Number(row.seen_count),
+          audienceSize: Number(row.audience_size),
+        })),
+      };
+    });
+  });
+
+  /**
+   * Who has actually read one — the names behind the count.
+   *
+   * A SEPARATE REQUEST, opened on demand. The list screen needs two integers per row;
+   * this needs a roster join per notice, and fetching it for every row to fill a drawer
+   * nobody pressed is the same mistake the attendance table avoids with its eye icon.
+   *
+   * It returns the people who have NOT read it as well, which is the half an owner acts
+   * on: "seen by 7 of 12" is a fact, and the other five names are a to-do list.
+   */
+  fastify.get('/owner/announcements/:id/readers', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows: found } = await client.query<{ audience: string }>(
+        `SELECT audience::text AS audience FROM announcements WHERE id = $1`,
+        [id],
+      );
+      if (!found[0]) throw new AppError(404, 'NOT_FOUND', 'No such announcement.');
+
+      const { rows } = await client.query(
+        /*
+         * The audience, left-joined to its receipts. `WHERE` picks the roster for a
+         * notice to everyone and the named list otherwise — one query rather than a
+         * branch in JavaScript that would drift between the two shapes.
+         */
+        `SELECT u.id, u.name, u.employee_code, r.read_at
+           FROM users u
+           LEFT JOIN announcement_reads r
+                  ON r.announcement_id = $1 AND r.user_id = u.id
+          WHERE u.status = 'approved'
+            AND ($2 = 'everyone'
+                 OR EXISTS (SELECT 1 FROM announcement_recipients ar
+                             WHERE ar.announcement_id = $1 AND ar.user_id = u.id))
+          ORDER BY r.read_at NULLS FIRST, u.employee_code NULLS LAST, u.name`,
+        [id, found[0].audience],
+      );
+
+      return {
+        readers: rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          employeeCode: row.employee_code,
+          readAt: row.read_at ? new Date(row.read_at).toISOString() : null,
+        })),
+      };
+    });
+  });
+
+  /**
+   * Posting one.
+   *
+   * The window defaults to today through a week today. A notice with no end is one that
+   * stays on the board until somebody remembers it, and the top of the list becomes
+   * archaeology — which is the state every office pinboard is already in.
+   */
+  fastify.post('/owner/announcements', owner, async (req, reply) => {
+    const { tenant, company } = context(req);
+    const body = AnnouncementUpsertRequest.parse(req.body);
+    const who = await actor(req);
+    const today = localDateFor(company.timezone);
+
+    const startsOn = body.startsOn ?? today;
+
+    const created = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ id: string }>(
+        // `$3::date + 7` rather than a date computed in JavaScript: the default is
+        // relative to the notice's own start, and date arithmetic belongs where dates
+        // are a type rather than where they are a string with a timezone attached.
+        `INSERT INTO announcements
+           (company_id, title, body, audience, urgent, starts_on, ends_on, written_by)
+         VALUES ($1, $2, $3, $4::announcement_audience, $5, $6::date,
+                 COALESCE($7::date, $6::date + 7), $8)
+         RETURNING id`,
+        [
+          tenant.companyId,
+          body.title,
+          body.body,
+          body.audience,
+          body.urgent,
+          startsOn,
+          body.endsOn ?? null,
+          who.id,
+        ],
+      );
+
+      // Checked rather than asserted: an INSERT ... RETURNING that produced no row
+      // means the WITH CHECK refused it, and a `!` here would turn that into a
+      // TypeError several lines later instead of the refusal it actually was.
+      const id = rows[0]?.id;
+      if (!id) throw new AppError(403, 'NOT_PERMITTED', 'The notice could not be saved.');
+
+      await replaceRecipients(client, tenant.companyId, id, body);
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'announcement.create',
+        entity: 'announcements',
+        entityId: id,
+        before: null,
+        after: {
+          title: body.title,
+          audience: body.audience,
+          urgent: body.urgent,
+          recipients: body.audience === 'chosen' ? body.recipientIds.length : null,
+        },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return id;
+    });
+
+    return reply.status(201).send({ id: created });
+  });
+
+  /**
+   * Editing one — AND WHAT IT DOES TO THE RECEIPTS.
+   *
+   * A receipt records "this person saw THESE WORDS". If "office shut Friday" quietly
+   * becomes "office shut Monday" with twelve receipts still attached, the board is now
+   * asserting something false about twelve people — and the owner would act on it.
+   *
+   * So a change to the TITLE OR BODY clears them and the notice goes back to unread for
+   * everyone. A change to the dates, the urgency or the audience does not: extending a
+   * notice by two days is not a new thing to have read, and resetting on it would train
+   * people to ignore a board that keeps re-flagging notices they have already seen.
+   *
+   * Changing the AUDIENCE does not reset either, but it does re-point the list — anyone
+   * added now has no receipt, which is already the truth about them.
+   */
+  fastify.patch('/owner/announcements/:id', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = AnnouncementUpsertRequest.parse(req.body);
+    const who = await actor(req);
+
+    const result = await fastify.withTenant(tenant, async (client) => {
+      const { rows: before } = await client.query<{
+        title: string;
+        body: string;
+        audience: string;
+        urgent: boolean;
+        starts_on: string;
+        ends_on: string;
+      }>(
+        `SELECT title, body, audience::text AS audience, urgent,
+                starts_on::text AS starts_on, ends_on::text AS ends_on
+           FROM announcements WHERE id = $1`,
+        [id],
+      );
+
+      const previous = before[0];
+      if (!previous) return null;
+
+      const { rows } = await client.query<{ starts_on: string; ends_on: string }>(
+        `UPDATE announcements
+            SET title = $2, body = $3, audience = $4::announcement_audience,
+                urgent = $5,
+                starts_on = COALESCE($6::date, starts_on),
+                ends_on = COALESCE($7::date, ends_on),
+                written_by = $8, updated_at = now()
+          WHERE id = $1
+         RETURNING starts_on::text AS starts_on, ends_on::text AS ends_on`,
+        [
+          id,
+          body.title,
+          body.body,
+          body.audience,
+          body.urgent,
+          body.startsOn ?? null,
+          body.endsOn ?? null,
+          who.id,
+        ],
+      );
+      if (!rows[0]) return null;
+
+      await replaceRecipients(client, tenant.companyId, id, body);
+
+      const rewritten = previous.title !== body.title || previous.body !== body.body;
+      let cleared = 0;
+      if (rewritten) {
+        const { rowCount } = await client.query(
+          `DELETE FROM announcement_reads WHERE announcement_id = $1`,
+          [id],
+        );
+        cleared = rowCount ?? 0;
+      }
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'announcement.update',
+        entity: 'announcements',
+        entityId: id,
+        before: {
+          title: previous.title,
+          body: previous.body,
+          audience: previous.audience,
+          urgent: previous.urgent,
+        },
+        // The reset is recorded, because it destroys evidence: without this line the
+        // audit trail would show an edit and give no account of the receipts that
+        // vanished with it.
+        after: { title: body.title, audience: body.audience, urgent: body.urgent, receiptsCleared: cleared },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return { cleared, rewritten };
+    });
+
+    if (!result) throw new AppError(404, 'NOT_FOUND', 'No such announcement.');
+
+    /*
+     * The console says what the edit did to the receipts rather than only that it
+     * saved — an owner who has just reset twelve of them should be told so on the spot,
+     * not discover it when the count reads zero.
+     */
+    return { ok: true, receiptsCleared: result.cleared, rewritten: result.rewritten };
+  });
+
+  fastify.delete('/owner/announcements/:id', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const who = await actor(req);
+
+    const removed = await fastify.withTenant(tenant, async (client) => {
+      // Recipients and receipts go with it, by ON DELETE CASCADE. That is right for a
+      // notice being withdrawn: a receipt for something nobody can read any more is a
+      // record about nothing, and the audit row below survives all of it.
+      const { rows } = await client.query<{ title: string }>(
+        `DELETE FROM announcements WHERE id = $1 RETURNING title`,
+        [id],
+      );
+      if (!rows[0]) return false;
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'announcement.delete',
+        entity: 'announcements',
+        entityId: id,
+        before: { title: rows[0].title },
+        after: null,
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+      return true;
+    });
+
+    // Taking down a notice that is already gone is the state the caller asked for.
+    return { ok: true, removed };
+  });
+
+  /**
+   * -------------------------------------------------------------------------
+   * Leaderboard — ranking a month, and the record of who was recognised.
+   * -------------------------------------------------------------------------
+   *
+   * THE RANKING IS DERIVED, THE AWARD IS NOT. This route recomputes the table from
+   * attendance every time it is asked, so a correction lands in it immediately; the
+   * award below is a decision somebody made on a day and is stored as one. See 0020 for
+   * why those must not be the same thing.
+   *
+   * The arithmetic lives in leaderboard.service.ts and takes every input as an argument
+   * — this route's whole job is to count the days honestly and hand them over.
+   */
+  fastify.get('/owner/leaderboard', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const query = req.query as Record<string, string | undefined>;
+
+    /*
+     * A MONTH, not an arbitrary range. An award is monthly, the wall calendar is
+     * monthly, and a leaderboard for "the 3rd to the 19th" is a number nobody can act
+     * on. Defaulted to the company's current month — in the company's zone, because a
+     * console open in another one must not open on a month the office has not had.
+     */
+    const today = localDateFor(company.timezone);
+    // Narrowed rather than asserted: the regex already proves the string is there,
+    // but a `!` says that to the reader in the one notation the codebase forbids.
+    const asked = query.month;
+    const month = asked && /^\d{4}-\d{2}$/.test(asked) ? asked : today.slice(0, 7);
+    const from = `${month}-01`;
+    const to = endOfMonth(from);
+
+    const rules = await fastify.withTenant(tenant, (client) =>
+      loadRules(client, rulesCache, tenant.companyId, company.timezone),
+    );
+    if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+    return fastify.withTenant(tenant, async (client) => {
+      /**
+       * ONE QUERY FOR THE WHOLE ROSTER, counted in the database.
+       *
+       * The obvious shape is a query per employee, which on a thirty-person company is
+       * thirty round trips to draw one table — the same mistake the payroll export
+       * avoids. Every count below is a FILTER over one scan of the month.
+       *
+       * `joining_date` bounds the range PER PERSON: somebody who started on the 20th is
+       * measured against the days from the 20th, not the whole month. Without that a new
+       * hire's first month is a wall of absences they could not have attended.
+       */
+      const { rows } = await client.query<{
+        user_id: string;
+        name: string;
+        employee_code: string | null;
+        department: string | null;
+        present_days: string;
+        half_days: string;
+        absent_days: string;
+        leave_days: string;
+        late_days: string;
+        worked_minutes: string;
+        joining_date: string | null;
+        photo_key: string | null;
+      }>(
+        `SELECT u.id AS user_id, u.name, u.employee_code, u.department,
+                u.joining_date::text AS joining_date, u.photo_key,
+                count(*) FILTER (WHERE a.day_status = 'present')   AS present_days,
+                count(*) FILTER (WHERE a.day_status = 'half_day')  AS half_days,
+                count(*) FILTER (WHERE a.day_status = 'absent')    AS absent_days,
+                count(*) FILTER (WHERE a.day_status = 'leave')     AS leave_days,
+                -- Late is a column on the row, frozen with the rules that judged it
+                -- (invariant 4) — recomputing it here against today's cutoff would
+                -- re-rank a past month every time the owner edited the rules.
+                count(*) FILTER (WHERE a.is_late)                  AS late_days,
+                COALESCE(sum(a.worked_minutes), 0)                 AS worked_minutes
+           FROM users u
+           LEFT JOIN attendance a
+                  ON a.user_id = u.id AND a.work_date BETWEEN $1 AND $2
+          WHERE u.status = 'approved'
+          GROUP BY u.id, u.name, u.employee_code, u.department, u.joining_date,
+                   u.photo_key
+          ORDER BY u.name`,
+        [from, to],
+      );
+
+      /*
+       * Working days in the range, from the company's own rules — the same week-off set
+       * and holiday list every other calculation uses, so the leaderboard's denominator
+       * and the payroll register's agree.
+       */
+      const { rows: holidays } = await client.query<{ holiday_date: string }>(
+        `SELECT holiday_date::text AS holiday_date FROM holidays
+          WHERE holiday_date BETWEEN $1 AND $2`,
+        [from, to],
+      );
+      const holidayDates = new Set(holidays.map((h) => h.holiday_date));
+
+      const workingDaysFrom = (start: string): number => {
+        let count = 0;
+        for (let day = new Date(`${start}T00:00:00Z`); ; day.setUTCDate(day.getUTCDate() + 1)) {
+          const iso = day.toISOString().slice(0, 10);
+          if (iso > to) break;
+          if (rules.weekOffDays.includes(localDayOfWeek(iso))) continue;
+          if (holidayDates.has(iso)) continue;
+          count += 1;
+        }
+        return count;
+      };
+
+      const ranked = rankAll(
+        rows.map((row) => {
+          /*
+           * The range starts at whichever is later: the month, or the day they joined.
+           * `joining_date` is a calendar day and compares as a string here for the same
+           * reason it does everywhere else in this codebase — '2026-07-20' > '2026-07-01'
+           * is a fact about the calendar, not about any timezone.
+           */
+          const start =
+            row.joining_date && row.joining_date > from ? row.joining_date : from;
+
+          const leaveDays = Number(row.leave_days);
+
+          return {
+            userId: row.user_id,
+            name: row.name,
+            employeeCode: row.employee_code,
+            department: row.department,
+            /*
+             * APPROVED LEAVE COMES OUT OF WHAT WAS EXPECTED. It is not scored as a miss
+             * and it is not scored as attendance — those days simply are not part of
+             * what this person was asked to work. An award that costs somebody for
+             * taking leave the owner approved is worse than no award.
+             */
+            expectedDays: Math.max(0, workingDaysFrom(start) - leaveDays),
+            presentDays: Number(row.present_days),
+            halfDays: Number(row.half_days),
+            absentDays: Number(row.absent_days),
+            leaveDays,
+            lateDays: Number(row.late_days),
+            workedMinutes: Number(row.worked_minutes),
+            fullDayMinutes: rules.minFullDayMinutes,
+          };
+        }),
+      );
+
+      const { rows: awards } = await client.query<{
+        id: string;
+        month: string;
+        title: string;
+        note: string | null;
+        score: string | null;
+        name: string;
+        user_id: string;
+        awarded_at: string;
+        awarded_by_name: string;
+      }>(
+        `SELECT aw.id, aw.month::text AS month, aw.title, aw.note, aw.score,
+                aw.user_id, u.name, aw.awarded_at, g.name AS awarded_by_name
+           FROM awards aw
+           JOIN users u ON u.id = aw.user_id
+           JOIN users g ON g.id = aw.awarded_by
+          ORDER BY aw.month DESC, aw.title`,
+      );
+
+      /**
+       * PHOTOS FOR THE TOP THREE, AND NOBODY ELSE.
+       *
+       * Signing is per-object work against storage, and this table is the whole roster —
+       * signing every row would be thirty round trips to draw a page that shows three
+       * faces. The podium is the only place a photo appears; the list below it is an ID,
+       * a name and a score, so a link for row nineteen would be minted, never used, and
+       * expired five minutes later.
+       *
+       * `signPhoto` never throws — an unsignable photo costs that face its thumbnail
+       * and falls back to initials, which is the same state somebody with no photo on
+       * file gets. That is why this can run in parallel without a catch: there are at
+       * most three calls and none of them can reject.
+       */
+      const keys = new Map(rows.map((row) => [row.user_id, row.photo_key]));
+      const withPhotos = await Promise.all(
+        ranked.map(async (row, index) => {
+          const key = index < 3 && row.ranked ? keys.get(row.userId) : null;
+          return { ...row, photoUrl: key ? await signPhoto(req, key) : null };
+        }),
+      );
+
+      return {
+        month,
+        period: { from, to },
+        /** So the screen can say what a full day is here rather than assuming eight. */
+        fullDayMinutes: rules.minFullDayMinutes,
+        minRankedDays: MIN_RANKED_DAYS,
+        weights: WEIGHTS,
+        rows: withPhotos,
+        awards: awards.map((row) => ({
+          id: row.id,
+          month: row.month.slice(0, 7),
+          title: row.title,
+          note: row.note,
+          score: row.score === null ? null : Number(row.score),
+          userId: row.user_id,
+          name: row.name,
+          awardedAt: new Date(row.awarded_at).toISOString(),
+          awardedBy: row.awarded_by_name,
+        })),
+      };
+    });
+  });
+
+  /**
+   * Giving one.
+   *
+   * The score is stored WITH the award, and never recomputed — see 0020. It is not what
+   * decides anything later; it is the figure the owner was looking at when they made the
+   * call, kept so the decision can be read in its own context a year on.
+   */
+  fastify.post('/owner/leaderboard/awards', owner, async (req, reply) => {
+    const { tenant } = context(req);
+    const body = AwardCreateRequest.parse(req.body);
+    const who = await actor(req);
+
+    const created = await fastify.withTenant(tenant, async (client) => {
+      try {
+        const { rows } = await client.query<{ id: string }>(
+          `INSERT INTO awards (company_id, month, user_id, title, note, score, awarded_by)
+           VALUES ($1, ($2 || '-01')::date, $3, $4, $5, $6, $7)
+           RETURNING id`,
+          [
+            tenant.companyId,
+            body.month,
+            body.userId,
+            body.title,
+            body.note ?? null,
+            body.score ?? null,
+            who.id,
+          ],
+        );
+        return rows[0]?.id ?? null;
+      } catch (err) {
+        /*
+         * UNIQUE (company_id, month, title). One winner per award per month is the
+         * point of the constraint, and an owner who has changed their mind should be
+         * told to withdraw the first one rather than quietly ending up with two.
+         */
+        if ((err as { code?: string }).code === '23505') {
+          throw new AppError(
+            409,
+            'AWARD_ALREADY_GIVEN',
+            'That award has already been given for this month. Withdraw it first if you ' +
+              'want to give it to somebody else.',
+          );
+        }
+        /* 23503 is the foreign key: an id that is not on this company's roster. */
+        if ((err as { code?: string }).code === '23503') {
+          throw new AppError(404, 'NOT_FOUND', 'That employee is not on the roster.');
+        }
+        throw err;
+      }
+    });
+
+    if (!created) throw new AppError(500, 'INTERNAL_ERROR', 'The award could not be saved.');
+
+    await fastify.withTenant(tenant, (client) =>
+      writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'award.give',
+        entity: 'awards',
+        entityId: created,
+        before: null,
+        after: { month: body.month, title: body.title, userId: body.userId },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      }),
+    );
+
+    return reply.status(201).send({ id: created });
+  });
+
+  fastify.delete('/owner/leaderboard/awards/:id', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const who = await actor(req);
+
+    const removed = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ title: string; month: string; user_id: string }>(
+        `DELETE FROM awards WHERE id = $1
+         RETURNING title, month::text AS month, user_id`,
+        [id],
+      );
+      if (!rows[0]) return false;
+
+      /*
+       * Withdrawable, unlike a leave decision — and the difference is who it is about.
+       * A decision recorded against somebody's pay must survive being regretted; an
+       * award given to the wrong person is a mistake that should be correctable, and
+       * leaving it standing helps nobody. The audit row survives it either way.
+       */
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'award.withdraw',
+        entity: 'awards',
+        entityId: id,
+        before: { month: rows[0].month, title: rows[0].title, userId: rows[0].user_id },
+        after: null,
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+      return true;
+    });
+
+    return { ok: true, removed };
+  });
+
+  /**
+   * -------------------------------------------------------------------------
+   * Permissions — accounts that can look at this console and change nothing.
+   * -------------------------------------------------------------------------
+   *
+   * WHAT THIS REPLACES is sharing the owner's password, which is what people do when
+   * a supervisor needs to see a rota. That shares everything — salaries, the roster,
+   * the power to correct attendance — and leaves an audit trail saying the owner did
+   * it. A delegate is named, scoped to screens, second-factored, and cannot write.
+   *
+   * `delegates` is owner-only at the database (0019), so a delegate cannot read this
+   * screen even if somebody grants them every area on the list: the access-control
+   * configuration is not one of the things being delegated.
+   */
+  fastify.get('/owner/permissions', owner, async (req) => {
+    const { tenant } = context(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        // No password_hash, ever. Nothing on this screen needs it, and a column that is
+        // never selected cannot be logged, cached or serialised into a response by
+        // accident later.
+        `SELECT id, username, name, email, permissions, is_active,
+                last_login_at, created_at
+           FROM delegates
+          ORDER BY is_active DESC, username`,
+      );
+
+      return {
+        delegates: rows.map((row) => ({
+          id: row.id,
+          username: row.username,
+          name: row.name,
+          email: row.email,
+          permissions: row.permissions as string[],
+          isActive: row.is_active as boolean,
+          lastLoginAt: row.last_login_at
+            ? new Date(row.last_login_at).toISOString()
+            : null,
+          createdAt: new Date(row.created_at).toISOString(),
+        })),
+      };
+    });
+  });
+
+  fastify.post('/owner/permissions', owner, async (req, reply) => {
+    const { tenant } = context(req);
+    const body = DelegateCreateRequest.parse(req.body);
+    const who = await actor(req);
+
+    const hash = await hashPassword(body.password);
+
+    const created = await fastify.withTenant(tenant, async (client) => {
+      try {
+        const { rows } = await client.query<{ id: string }>(
+          `INSERT INTO delegates
+             (company_id, username, name, email, password_hash, permissions, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id`,
+          [
+            tenant.companyId,
+            body.username,
+            body.name,
+            body.email,
+            hash,
+            body.permissions,
+            who.id,
+          ],
+        );
+        return rows[0]?.id ?? null;
+      } catch (err) {
+        /*
+         * Usernames are unique across the whole product, not per company — the sign-in
+         * form asks for a username and a password and nothing else, so there is no
+         * company code to disambiguate with. That makes a collision something an owner
+         * will genuinely hit, and it deserves a sentence rather than a generic 409.
+         */
+        if ((err as { code?: string }).code === '23505') {
+          throw new AppError(
+            409,
+            'USERNAME_TAKEN',
+            'That username is already in use. Usernames are shared across every company ' +
+              'on the platform, so pick something more specific.',
+          );
+        }
+        throw err;
+      }
+    });
+
+    if (!created) throw new AppError(500, 'INTERNAL_ERROR', 'The account could not be created.');
+
+    await fastify.withTenant(tenant, (client) =>
+      writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'delegate.create',
+        entity: 'delegates',
+        entityId: created,
+        before: null,
+        // The permission list is the interesting part of this record: "who could see
+        // what, when" is the question an audit trail gets asked about access control.
+        after: { username: body.username, permissions: body.permissions },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      }),
+    );
+
+    return reply.status(201).send({ id: created });
+  });
+
+  fastify.patch('/owner/permissions/:id', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = DelegateUpdateRequest.parse(req.body);
+    const who = await actor(req);
+
+    const result = await fastify.withTenant(tenant, async (client) => {
+      const { rows: before } = await client.query<{
+        username: string;
+        permissions: string[];
+        is_active: boolean;
+      }>(`SELECT username, permissions, is_active FROM delegates WHERE id = $1`, [id]);
+
+      const previous = before[0];
+      if (!previous) return null;
+
+      const { rowCount } = await client.query(
+        // COALESCE per field: the console sends what changed, and a PATCH that blanked
+        // everything it was not told about would clear a permission list by omission.
+        `UPDATE delegates
+            SET name = COALESCE($2, name),
+                email = COALESCE($3, email),
+                permissions = COALESCE($4::text[], permissions),
+                is_active = COALESCE($5, is_active),
+                updated_at = now()
+          WHERE id = $1`,
+        [
+          id,
+          body.name ?? null,
+          body.email ?? null,
+          body.permissions ?? null,
+          body.isActive ?? null,
+        ],
+      );
+      if (!rowCount) return null;
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'delegate.update',
+        entity: 'delegates',
+        entityId: id,
+        before: { permissions: previous.permissions, isActive: previous.is_active },
+        after: {
+          permissions: body.permissions ?? previous.permissions,
+          isActive: body.isActive ?? previous.is_active,
+        },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return { previous };
+    });
+
+    if (!result) throw new AppError(404, 'NOT_FOUND', 'No such account.');
+
+    /*
+     * WHEN EACH CHANGE BITES, said plainly because the two differ and an owner acting
+     * on a suspicion needs to know which they just did.
+     *
+     *   turning it OFF   the delegate's very next request, because `is_active` is read
+     *                    live on every one of them (see requireApproved).
+     *   changing SCREENS within fifteen minutes, when their access token is refreshed
+     *                    from the row.
+     */
+    return {
+      ok: true,
+      effect:
+        body.isActive === false
+          ? 'That account is now blocked — it stops working on its next request.'
+          : 'Saved. Changes to which screens they can see apply within fifteen minutes.',
+    };
+  });
+
+  /**
+   * Setting a delegate's password.
+   *
+   * SEPARATE FROM THE EDIT FORM on purpose: replacing somebody's password is a
+   * different act from renaming them or ticking a box, and folding it into the same
+   * request is how it happens by accident. It also revokes their sessions, because a
+   * password change that leaves the old session alive is not one.
+   */
+  fastify.post('/owner/permissions/:id/password', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = DelegateSetPasswordRequest.parse(req.body);
+    const who = await actor(req);
+
+    const hash = await hashPassword(body.password);
+
+    const changed = await fastify.withTenant(tenant, async (client) => {
+      const { rowCount } = await client.query(
+        `UPDATE delegates
+            SET password_hash = $2, failed_logins = 0, locked_until = NULL,
+                updated_at = now()
+          WHERE id = $1`,
+        [id, hash],
+      );
+      if (!rowCount) return false;
+
+      /*
+       * `self_only` on refresh_sessions keys on app.user_id, which here is the OWNER —
+       * so this UPDATE would match nothing if it ran in this context. It runs as the
+       * system for the same reason the login's session insert does.
+       */
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'delegate.password',
+        entity: 'delegates',
+        entityId: id,
+        before: null,
+        after: { changed: true },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+      return true;
+    });
+
+    if (!changed) throw new AppError(404, 'NOT_FOUND', 'No such account.');
+
+    await fastify.withCompany(tenant.companyId, async (client) => {
+      await client.query(
+        `UPDATE refresh_sessions SET revoked_at = now()
+          WHERE delegate_id = $1 AND revoked_at IS NULL`,
+        [id],
+      );
+    });
+
+    return { ok: true, message: 'Password set. Any session they had has been ended.' };
+  });
+
+  fastify.delete('/owner/permissions/:id', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const who = await actor(req);
+
+    const removed = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ username: string }>(
+        `DELETE FROM delegates WHERE id = $1 RETURNING username`,
+        [id],
+      );
+      if (!rows[0]) return false;
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'delegate.delete',
+        entity: 'delegates',
+        entityId: id,
+        before: { username: rows[0].username },
+        after: null,
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+      return true;
+    });
+
+    /*
+     * Their sessions and their directory row go with them by ON DELETE CASCADE, so a
+     * deleted account cannot keep a live session — which is why deleting is offered at
+     * all rather than only disabling. The audit row survives both.
+     */
+    return { ok: true, removed };
   });
 
   // -------------------------------------------------------------------------

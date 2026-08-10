@@ -29,6 +29,49 @@ export const PUNCH_TYPE = ['in', 'out'] as const;
 export const LEAVE_TYPE = ['paid', 'unpaid', 'sick'] as const;
 export const LEAVE_STATUS = ['pending', 'approved', 'rejected'] as const;
 export const HOLIDAY_TYPE = ['national', 'regional', 'company'] as const;
+/**
+ * Who a notice is for. 'everyone' carries no recipient rows at all — see 0018, where
+ * that is what keeps the common case one insert and stops a new hire being invisible
+ * to every notice posted before they joined.
+ */
+export const ANNOUNCEMENT_AUDIENCE = ['everyone', 'chosen'] as const;
+
+/**
+ * The role a SESSION carries, which is not the same list as `user_role`.
+ *
+ * `USER_ROLE` mirrors the PostgreSQL enum and stays at two values — that is what makes
+ * 'system' unforgeable from a token (0006). A session can additionally be a 'viewer':
+ * a delegate account, which has no row in `users` at all and exists only to read.
+ *
+ * 'system' is deliberately absent here too. Nothing that arrives over the wire may ever
+ * name it; it is set only by `withCompany`, which a route has to choose deliberately.
+ */
+export const SESSION_ROLE = ['owner', 'employee', 'viewer'] as const;
+
+/**
+ * The console areas a delegate can be granted, and the whole of what a permission is.
+ *
+ * Deliberately COARSE — one entry per screen, not per action, because a delegate cannot
+ * act at all. "Can this person open Attendance" is a question an owner can answer while
+ * setting the account up; "can this person read row 4 but not row 5" is one nobody can
+ * maintain, and it is the shape that turns a permission list into a second, weaker copy
+ * of the RLS policies.
+ *
+ * The strings are URL segments, because the guard maps a request path straight to one:
+ * /owner/attendance/... -> 'attendance'. A new screen appears here and nowhere else.
+ */
+export const DELEGATE_AREAS = [
+  'dashboard',
+  'employees',
+  'attendance',
+  'live',
+  'salary',
+  'requests',
+  'holidays',
+  'announcements',
+  'leaderboard',
+  'rules',
+] as const;
 export const OTP_PURPOSE = [
   'signup',
   'login',
@@ -45,6 +88,9 @@ export const PunchType = z.enum(PUNCH_TYPE);
 export const LeaveType = z.enum(LEAVE_TYPE);
 export const LeaveStatus = z.enum(LEAVE_STATUS);
 export const HolidayType = z.enum(HOLIDAY_TYPE);
+export const AnnouncementAudience = z.enum(ANNOUNCEMENT_AUDIENCE);
+export const SessionRole = z.enum(SESSION_ROLE);
+export const DelegateArea = z.enum(DELEGATE_AREAS);
 export const OtpPurpose = z.enum(OTP_PURPOSE);
 
 export type CompanyStatus = z.infer<typeof CompanyStatus>;
@@ -56,6 +102,9 @@ export type PunchType = z.infer<typeof PunchType>;
 export type LeaveType = z.infer<typeof LeaveType>;
 export type LeaveStatus = z.infer<typeof LeaveStatus>;
 export type HolidayType = z.infer<typeof HolidayType>;
+export type AnnouncementAudience = z.infer<typeof AnnouncementAudience>;
+export type SessionRole = z.infer<typeof SessionRole>;
+export type DelegateArea = z.infer<typeof DelegateArea>;
 export type OtpPurpose = z.infer<typeof OtpPurpose>;
 
 /**

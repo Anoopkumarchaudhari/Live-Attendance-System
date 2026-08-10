@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRulesCache, loadRules, invalidateRules } from '../src/services/rules.service.js';
 import { markAbsentForCompany, runMarkAbsent } from '../src/jobs/markAbsent.job.js';
+import { drainOnce } from '../src/offline/syncWorker.js';
 import type { DerivationRules } from '../src/services/attendance.service.js';
 import { latestOtpFor, startHarness, type Harness } from './helpers/harness.js';
 
@@ -457,6 +458,15 @@ describe('§6.6 the photo pipeline', () => {
         coords: { lat: 15.4909, lng: 73.8278, accuracy: 10 },
         clientEventId: randomUUID(),
         punchedAt: new Date().toISOString(),
+        /*
+         * SENT ON EVERY CHECK-IN IN THIS FILE, and not because these tests are about
+         * lateness. They stamp the punch with the clock the suite runs on, alpha's
+         * cutoff is 09:15, and a late check-in with no reason is refused before the
+         * photo key is ever examined — so without this the file would assert
+         * PHOTO_KEY_REJECTED in the morning and LATE_REASON_REQUIRED in the afternoon.
+         * The route discards it when the punch turns out to be punctual.
+         */
+        lateReason: 'Fixture punch, whatever the clock says when this suite runs.',
       },
     });
 
@@ -489,6 +499,9 @@ describe('§6.3 the punch route enforces the geofence', () => {
         coords: { ...office, accuracy: 8 },
         clientEventId: randomUUID(),
         punchedAt: new Date().toISOString(),
+        // See the note above: every check-in here carries one, so the file does not
+        // depend on the hour it runs at.
+        lateReason: 'Fixture punch, whatever the clock says when this suite runs.',
       },
     });
 
@@ -598,6 +611,9 @@ describe('§6.3 the punch route enforces the geofence', () => {
           coords: { ...office, accuracy: 8 },
           clientEventId: eventId,
           punchedAt: new Date().toISOString(),
+          // See the note above — the reason gate runs before the face one, so this
+          // assertion would otherwise depend on the time of day.
+          lateReason: 'Fixture punch, whatever the clock says when this suite runs.',
           // Sending a face changes nothing: with no enrolled template there is
           // nothing to compare it against, so the answer is still "set your photo".
           face: { similarity: 0.91, liveness: 0.88, antispoof: 0.95 },
@@ -651,5 +667,175 @@ describe('§6.3 the punch route enforces the geofence', () => {
     );
     expect(rows[0].rules_snapshot.halfDayAfter).toBe('09:15');
     expect(rows[0].rules_snapshot.timezone).toBe('Asia/Kolkata');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// A late arrival explains itself, at the door
+// ---------------------------------------------------------------------------
+
+/**
+ * The gate that turns "the app asks" into "the record requires".
+ *
+ * A check-in after the half-day cutoff costs the person half a day's pay, and the only
+ * moment anybody can say why accurately is that one. The prompt lives in the client;
+ * this is what makes it a rule — a stale build, a modified one, or a script hitting the
+ * endpoint directly all get the same answer.
+ *
+ * BETA, not alpha. Every other punch in this file belongs to alpha's owner, and a day
+ * already carrying a reason would make "was this one stored" unanswerable — one reason
+ * per day is the whole design. Beta's owner has punched nothing, and its cutoff is
+ * 10:45, so the two instants below are unambiguously either side of it.
+ */
+describe('a late check-in has to say why', () => {
+  const office = { lat: 28.6139, lng: 77.209, accuracy: 8 };
+
+  /*
+   * Today, IN THE COMPANY'S ZONE, at a chosen wall-clock time. Both instants are inside
+   * the same Indian day as the moment this runs, so they clear the 24-hour clock-skew
+   * check whatever hour the suite starts at — and neither depends on it, which is the
+   * failure mode a `new Date()` fixture has here.
+   */
+  const todayInIndia = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+  }).format(new Date());
+  const at = (hhmm: string) => new Date(`${todayInIndia}T${hhmm}:00+05:30`).toISOString();
+
+  const checkIn = (payload: Record<string, unknown>) =>
+    h.inject({
+      method: 'POST',
+      url: '/api/attendance/check-in',
+      headers: { authorization: `Bearer ${beta.token}` },
+      payload: {
+        photoKey: null,
+        coords: office,
+        clientEventId: randomUUID(),
+        ...payload,
+      },
+    });
+
+  it('REFUSES ONE THAT DOES NOT, and says what the cutoff was', async () => {
+    const res = await checkIn({ punchedAt: at('12:00') });
+
+    expect(res.statusCode, res.body).toBe(428);
+    expect(res.json().error.code).toBe('LATE_REASON_REQUIRED');
+    // The numbers, not just the refusal: the app puts "after 10:45" in front of the
+    // person, and a message that only says "late" cannot.
+    expect(res.json().error.details.halfDayAfter).toBe('10:45');
+    expect(res.json().error.details.lateByMinutes).toBe(75);
+  });
+
+  it('refuses a blank one, and one too short to explain anything', async () => {
+    // The box being required in the browser is not the control — `required` on a
+    // textarea is a suggestion to anything that is not a browser.
+    for (const lateReason of ['', '   ', 'x']) {
+      const res = await checkIn({ punchedAt: at('12:00'), lateReason });
+      expect(res.statusCode, res.body).toBe(400);
+    }
+  });
+
+  it('records the punch AND the reason when one is given', async () => {
+    const res = await checkIn({
+      punchedAt: at('12:05'),
+      lateReason: 'Held up behind an accident on the ring road',
+    });
+    expect(res.statusCode, res.body).toBe(201);
+
+    // The reason travels ON the punch, so it lands when the punch does — not before,
+    // and not in a second request that a dead connection could lose.
+    await drainOnce({ db: h.outbox, pool: h.pool });
+
+    const { rows } = await h.superuser.query(
+      `SELECT lr.reason, a.day_status
+         FROM late_reasons lr JOIN attendance a ON a.id = lr.attendance_id
+        WHERE lr.company_id = $1 AND lr.user_id = $2 AND lr.work_date = $3`,
+      [beta.companyId, beta.ownerId, todayInIndia],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].reason).toBe('Held up behind an accident on the ring road');
+    // The day it explains, derived independently by the same rules that demanded it.
+    expect(rows[0].day_status).toBe('half_day');
+  });
+
+  it('shows it to the owner on the attendance table', async () => {
+    // Point 2 of the feature. A reason collected at the door and visible only to the
+    // person who gave it would have been collected for nothing.
+    const table = await h.inject({
+      method: 'GET',
+      url: `/api/owner/attendance?from=${todayInIndia}&to=${todayInIndia}`,
+      headers: { authorization: `Bearer ${beta.token}` },
+    });
+    expect(table.statusCode, table.body).toBe(200);
+
+    const row = (
+      table.json().rows as { userId: string; lateReason: { text: string } | null }[]
+    ).find((r) => r.userId === beta.ownerId);
+    expect(row?.lateReason?.text).toBe('Held up behind an accident on the ring road');
+  });
+
+  it('lets the person who wrote it fix the wording today', async () => {
+    const mine = await h.inject({
+      method: 'GET',
+      url: '/api/me/attendance',
+      headers: { authorization: `Bearer ${beta.token}` },
+    });
+    const today = (
+      mine.json().rows as {
+        id: string;
+        workDate: string;
+        lateReason: { text: string; editable: boolean } | null;
+      }[]
+    ).find((row) => row.workDate === todayInIndia);
+
+    expect(today?.lateReason?.editable, 'today is editable').toBe(true);
+
+    const saved = await h.inject({
+      method: 'PUT',
+      url: `/api/me/attendance/${today?.id}/late-reason`,
+      headers: { authorization: `Bearer ${beta.token}` },
+      payload: { reason: 'Held up behind an accident on the ring road — police diversion' },
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(saved.json().lateReason.text).toContain('police diversion');
+
+    // One row per day, replaced rather than accumulated: a day has an account of
+    // itself, not a thread of them.
+    const { rows } = await h.superuser.query(
+      `SELECT reason FROM late_reasons WHERE user_id = $1 AND work_date = $2`,
+      [beta.ownerId, todayInIndia],
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].reason).toContain('police diversion');
+  });
+
+  it('REFUSES to rewrite an older day, which is the point of the window', async () => {
+    /*
+     * A reason revisable next week is a reason written with the argument already
+     * underway. The refusal is the database's — self_edits on late_reasons — and this
+     * asserts the route reports it as something a person can understand rather than
+     * letting a bare 42501 through as "you do not have permission".
+     */
+    const { rows } = await h.superuser.query(
+      `INSERT INTO attendance (company_id, user_id, work_date, day_status, rules_snapshot)
+       VALUES ($1, $2, '2026-07-20', 'half_day', '{}'::jsonb) RETURNING id`,
+      [beta.companyId, beta.ownerId],
+    );
+
+    const res = await h.inject({
+      method: 'PUT',
+      url: `/api/me/attendance/${rows[0].id}/late-reason`,
+      headers: { authorization: `Bearer ${beta.token}` },
+      payload: { reason: 'Remembered in time for the payroll meeting' },
+    });
+
+    expect(res.statusCode, res.body).toBe(403);
+    expect(res.json().error.code).toBe('LATE_REASON_WINDOW_CLOSED');
+  });
+
+  it('asks nothing of somebody who arrived on time', async () => {
+    // The gate is the cutoff, not the button. An 09:00 arrival at a company whose
+    // half day starts at 10:45 must not be interrogated about it.
+    const res = await checkIn({ punchedAt: at('09:00') });
+    expect(res.statusCode, res.body).toBe(201);
   });
 });

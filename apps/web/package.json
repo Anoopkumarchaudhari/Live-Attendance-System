@@ -6,7 +6,7 @@
     "dev": "next dev --port 3000",
     "build": "next build",
     "start": "next start --port 3000",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.sw.json",
     "test": "vitest run",
     "verify:landing": "node --env-file-if-exists=../../.env scripts/verify-landing.mjs",
     "verify:pwa": "node scripts/verify-pwa.mjs",

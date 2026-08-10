@@ -6,7 +6,7 @@ import { AppError } from '../plugins/errorHandler.plugin.js';
 import { byUser } from '../plugins/rateLimit.plugin.js';
 import { localDateFor } from '../services/company.service.js';
 import { geofenceMessage, verifyPunch } from '../services/geo.service.js';
-import { toRulesSnapshot } from '../services/attendance.service.js';
+import { localMinutes, parseHhMm, toRulesSnapshot } from '../services/attendance.service.js';
 import { loadRules, staleRules, type RulesCache } from '../services/rules.service.js';
 import {
   PhotoKeyError,
@@ -42,6 +42,25 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
    * fifteen minutes of the day this endpoint has to work.
    */
   const PUNCH_LIMIT = byUser(10, 60_000);
+
+  /**
+   * '09:15' → '9:15 AM'.
+   *
+   * Rule times are stored and sent as 24-hour, and every time this product SHOWS a
+   * person is 12-hour — the console has a formatter for exactly this, and the reason
+   * given there applies here: staff read "after 16:15" as a quarter past four in the
+   * morning, or stop reading. This message goes straight onto a phone, so it gets the
+   * same treatment. The raw value still travels in `details` for the client.
+   */
+  function asClockTime(hhmm: string): string {
+    const parts = /^(\d{1,2}):(\d{2})/.exec(hhmm);
+    if (!parts) return hhmm;
+    const hour = Number(parts[1]);
+    if (!Number.isFinite(hour) || hour > 23) return hhmm;
+    // Midnight and noon both land on 0 under a naive `hour % 12`, and "0:00 AM" is not
+    // a time anybody writes.
+    return `${hour % 12 === 0 ? 12 : hour % 12}:${parts[2]} ${hour < 12 ? 'AM' : 'PM'}`;
+  }
 
   function requireContext(req: FastifyRequest) {
     const tenant = req.tenant;
@@ -175,6 +194,57 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
         accuracy: Math.round(verdict.accuracy),
         radius: verdict.radius,
       });
+    }
+
+    /**
+     * A LATE ARRIVAL SAYS WHY, AND SAYS IT NOW.
+     *
+     * Arriving after the half-day cutoff costs the person half a day's pay. The one
+     * moment somebody can explain that accurately is this one — the app puts a box in
+     * front of them before the check-in goes through, and this is what makes that box a
+     * rule rather than a suggestion a modified client can skip.
+     *
+     * THE CUTOFF, NOT THE STATUS. `deriveDayStatus` reads the same comparison to decide
+     * half_day, and anything later than `absentAfter` derives to `absent` instead — but
+     * a day so late it does not count at all is the day MOST worth an explanation, so
+     * the gate is the one cutoff rather than the resulting status.
+     *
+     * IT RUNS OFFLINE, which is why it can be a refusal at all. Everything it consults
+     * is already here: the punch time from the request, the cutoff and the zone from the
+     * rules the punch is about to be judged by — cached ones during an outage, which are
+     * the same ones the derivation will use. No read is added to the punch path, so this
+     * cannot become a way for a database outage to stop people clocking in (invariant 3).
+     *
+     * Placed BEFORE the face machinery deliberately. A stale client that did not know to
+     * ask should be told before somebody holds still for a camera, not after.
+     */
+    let lateReason: string | null = null;
+    if (punchType === 'in') {
+      const arrivalMinutes = localMinutes(punchedAt, rules.timezone);
+      const cutoff = parseHhMm(rules.halfDayAfter);
+
+      if (arrivalMinutes > cutoff) {
+        if (!body.lateReason) {
+          throw new AppError(
+            428,
+            'LATE_REASON_REQUIRED',
+            `Checking in after ${asClockTime(rules.halfDayAfter)} counts as a half day, ` +
+              'so it needs a reason. Open the app and check in again — it will ask you ' +
+              'for one.',
+            {
+              halfDayAfter: rules.halfDayAfter,
+              lateByMinutes: arrivalMinutes - cutoff,
+            },
+          );
+        }
+        lateReason = body.lateReason;
+      }
+      /*
+       * A REASON ON A PUNCTUAL PUNCH IS DISCARDED, not stored. It can only arrive from
+       * a client whose cutoff is older than the company's, and recording it would make
+       * the day say somebody explained a lateness that never happened — a sentence
+       * nobody can account for later, attached to a row that needed no accounting.
+       */
     }
 
     // The client returns the key it was issued. Verifying the prefix is what stops
@@ -523,6 +593,9 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
       // because they need the video, and the server has no way to recompute them.
       faceLiveness: body.face?.liveness ?? null,
       faceAntispoof: body.face?.antispoof ?? null,
+      // Travels with the punch so the explanation is as durable as the thing it
+      // explains. The drain writes it against the day; the edit route owns it after.
+      lateReason,
       source: 'web',
       clientEventId: body.clientEventId,
       // Invariant 4: the rules that applied on THIS date, frozen now. A cutoff change

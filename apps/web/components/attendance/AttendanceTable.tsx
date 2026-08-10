@@ -2,7 +2,7 @@
 
 import type { DayStatus } from "@liveattendance/shared";
 import { StatusChip } from "../ui/primitives";
-import { formatDate, weekdayName } from "../../lib/dates";
+import { formatDate, formatWorkedHours, weekdayName } from "../../lib/dates";
 import type { AttendanceGroup } from "../../lib/attendanceGroups";
 
 /**
@@ -64,6 +64,16 @@ export interface AttendanceRow {
    * it is what the payroll register prints beside each deduction.
    */
   reason?: { text: string; by: string; at: string } | null;
+  /**
+   * WHAT THE EMPLOYEE SAID, at the moment they checked in late.
+   *
+   * The third reason a row can carry, and the only one written by the person the row is
+   * about. It is read-only here however the table is rendered: an employer who could
+   * edit it would be able to put words in somebody's mouth, and the whole worth of a
+   * sentence given at the door is that it is theirs. Disagreeing with it is what
+   * `reason` above is for — beside it, signed, and clearly the company's.
+   */
+  lateReason?: { text: string; at: string } | null;
 }
 
 function isDayStatus(v: string): v is DayStatus {
@@ -77,8 +87,16 @@ function isDayStatus(v: string): v is DayStatus {
   ].includes(v);
 }
 
+/**
+ * The HRS column, as hours and minutes.
+ *
+ * It printed one decimal place — 8.7 — which is a number nobody works. The reader has
+ * to divide by ten and multiply by six to find out it means 8:42, and the two people
+ * this column exists for (somebody checking their own day, somebody checking a month of
+ * everybody's) both think in minutes.
+ */
 function hours(minutes: number): string {
-  return (minutes / 60).toFixed(1);
+  return formatWorkedHours(minutes);
 }
 
 /**
@@ -213,8 +231,13 @@ export function AttendanceTable({
    * no editor — there, a Reason column would be a header over a column of dashes,
    * taking width from the times that ARE the question. It appears where reasons can be
    * written, and anywhere one already has been.
+   *
+   * `lateReason` counts too, and on the Live board it is the case that matters most:
+   * that table is read at 09:40 while people are still arriving, which is the exact
+   * moment "why is Anoop late" has an answer worth having on screen.
    */
-  const showReason = Boolean(onReason) || rows.some((row) => row.reason);
+  const showReason =
+    Boolean(onReason) || rows.some((row) => row.reason || row.lateReason);
 
   /*
    * One unlabelled section when nothing is grouped. `label: ""` is what suppresses the
@@ -256,10 +279,11 @@ export function AttendanceTable({
               <th scope="col" className="px-4 py-3 font-medium">
                 Day
               </th>
-              {/* Numbers are right-aligned so the decimal points line up down the
-                  column — with .tnum that makes 8.0 and 11.5 comparable at a glance. */}
+              {/* Right-aligned so the colons line up down the column — with .tnum and
+                  zero-padded hours that makes 08:05 and 11:30 comparable at a glance. */}
               <th scope="col" className="px-4 py-3 text-right font-medium">
-                Hrs
+                {/* HH:MM in the heading, so nobody reads 08:30 as half past eight. */}
+                Hrs (h:m)
               </th>
               {showReason && (
                 <th scope="col" className="px-4 py-3 font-medium">
@@ -399,7 +423,7 @@ export function AttendanceTable({
               <dl className="mt-3 grid grid-cols-3 gap-2">
                 <Cell label="In" value={formatTime(row.firstIn)} />
                 <Cell label="Out" value={formatTime(row.lastOut)} />
-                <Cell label="Hours" value={hours(row.workedMinutes)} />
+                <Cell label="Hours (h:m)" value={hours(row.workedMinutes)} />
               </dl>
 
               {row.edited && (
@@ -456,12 +480,56 @@ function ReasonCell({
   row: AttendanceRow;
   onReason?: ((row: AttendanceRow) => void) | undefined;
 }) {
+  const said = row.lateReason ? <EmployeeLateReason text={row.lateReason.text} /> : null;
+  const note = <OwnerNote row={row} onReason={onReason} hasOther={said !== null} />;
+
+  // Stacked, employee first, because that is the order the day happened in: they
+  // explained it at the door, and the company answered later if it answered at all.
+  return said ? (
+    <div className="space-y-1.5">
+      {said}
+      {note}
+    </div>
+  ) : (
+    note
+  );
+}
+
+/**
+ * The employee's own words, LABELLED AS THEIRS.
+ *
+ * The label is not decoration. Two sentences in one cell with no attribution is how
+ * "stuck behind an accident on the bypass" ends up read as the company's finding rather
+ * than as the account it was given — and this one is unverified by construction. Saying
+ * who said it, every time, is what keeps the column honest.
+ */
+function EmployeeLateReason({ text }: { text: string }) {
+  return (
+    <p className="text-body text-ink2">
+      <span className="mr-1 inline-block rounded-pill bg-raised px-1.5 py-0.5 align-middle text-label uppercase tracking-[0.04em] text-ink3">
+        Said at check-in
+      </span>
+      <span className="italic">&ldquo;{text}&rdquo;</span>
+    </p>
+  );
+}
+
+/** The owner's own note, and the control for writing one. */
+function OwnerNote({
+  row,
+  onReason,
+  hasOther,
+}: {
+  row: AttendanceRow;
+  onReason?: ((row: AttendanceRow) => void) | undefined;
+  /** True when the employee's reason is already filling this cell. */
+  hasOther: boolean;
+}) {
   if (!onReason) {
-    return row.reason ? (
-      <span className="text-body text-ink2">{row.reason.text}</span>
-    ) : (
-      <span className="text-label text-ink3">—</span>
-    );
+    if (row.reason) return <span className="text-body text-ink2">{row.reason.text}</span>;
+    // The em dash means "nothing here". With the employee's sentence directly above it
+    // that is not true, and printing one anyway reads as a second, empty reason.
+    return hasOther ? null : <span className="text-label text-ink3">—</span>;
   }
 
   if (row.reason) {

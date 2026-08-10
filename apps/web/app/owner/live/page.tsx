@@ -9,6 +9,7 @@ import {
 import { Card, KpiTile } from "../../../components/ui/primitives";
 import { authedFetch, formatTime, useApi } from "../../../lib/useApi";
 import { uploadPunchPhoto } from "../../../lib/punchPhoto";
+import { currentPosition } from "../../../lib/geolocate";
 import { useFaceGate } from "../../../components/attendance/useFaceGate";
 
 /**
@@ -67,7 +68,12 @@ export default function LivePage() {
    * The owner punches with the same card their staff use, so they pass the same face
    * gate — a rule an owner exempts themselves from is one nobody else will trust.
    */
-  const rules = useApi<{ requireFacePunch?: boolean }>("/owner/rules");
+  const rules = useApi<{
+    requireFacePunch?: boolean;
+    /** The cutoff and the zone, so the owner's own late check-in is asked why too. */
+    halfDayAfter?: string;
+    timezone?: string;
+  }>("/owner/rules");
   const face = useFaceGate({
     // Undefined until the rules land — see the employee Live page for why that is not
     // flattened to false.
@@ -81,20 +87,10 @@ export default function LivePage() {
     return () => clearInterval(timer);
   }, [reload]);
 
-  async function punch(direction: "in" | "out") {
-    if (!("geolocation" in navigator)) {
-      throw new Error(
-        "This device cannot report its location, so attendance cannot be recorded here.",
-      );
-    }
-
-    const position = await new Promise<GeolocationPosition>((resolve, reject) =>
-      navigator.geolocation.getCurrentPosition(resolve, reject, {
-        // The geofence is metres wide, so a coarse fix is worse than useless.
-        enableHighAccuracy: true,
-        timeout: 15_000,
-      }),
-    );
+  async function punch(direction: "in" | "out", lateReason?: string) {
+    // Same helper the employee console punches through — see the note there. A geofence
+    // refusal an owner cannot read is the same dead end for them as for their staff.
+    const position = await currentPosition();
 
     await face.guard(direction, async ({ face: verdict, photo }) => {
       // Never throws, and never hangs — see uploadPunchPhoto. A failure returns null
@@ -116,6 +112,9 @@ export default function LivePage() {
           },
           clientEventId: crypto.randomUUID(),
           punchedAt: new Date().toISOString(),
+          // The owner explains a late arrival on the same terms their staff do. A rule
+          // the person who wrote it is exempt from is one nobody else will respect.
+          ...(lateReason ? { lateReason } : {}),
           ...(verdict
             ? {
                 face: {
@@ -180,6 +179,9 @@ export default function LivePage() {
         firstIn={mine?.firstIn ? new Date(mine.firstIn) : null}
         lastOut={mine?.lastOut ? new Date(mine.lastOut) : null}
         workedMinutes={mine?.workedMinutes ?? 0}
+        halfDayAfter={rules.data?.halfDayAfter ?? null}
+        timezone={rules.data?.timezone ?? data?.timezone ?? null}
+        lateReason={mine?.lateReason?.text ?? null}
         onPunch={punch}
       />
 

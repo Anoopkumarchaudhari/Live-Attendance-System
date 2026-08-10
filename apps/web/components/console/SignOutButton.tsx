@@ -4,6 +4,7 @@ import { useState } from "react";
 import { apiFetch } from "../../lib/api";
 import { forgetSessionHint, setAccessToken } from "../../lib/useApi";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { RAIL_ICON, RAIL_ROW } from "./railRow";
 
 /**
  * Sign out.
@@ -33,12 +34,15 @@ export function SignOutButton({
   /**
    * Overrides the colour only.
    *
-   * FILLED RED. This was a ghost pill in red text for a long time, on the argument that
-   * a filled chip made the least-used control the loudest thing on screen — which was
-   * true while it sat in the header, inches from the person's own name. It no longer
-   * does: it lives at the foot of the sidebar rail on desktop and in the More sheet on
-   * a phone, where nothing competes with it and being findable at a glance on a shared
-   * device is the case that actually matters.
+   * FILLED RED, WHERE IT STANDS ALONE. This was a ghost pill in red text for a long
+   * time, on the argument that a filled chip made the least-used control the loudest
+   * thing on screen — which was true while it sat in the header, inches from the
+   * person's own name. In the More sheet's footer and the phone band it is not: nothing
+   * competes with it there, and being findable at a glance on a shared device is the
+   * case that actually matters.
+   *
+   * The sidebar rail turned out to be the header case all over again — see `row` below,
+   * which is where that argument is answered rather than by changing this default.
    *
    * The other half of that old objection — that red implies signing out destroys
    * something — is answered by the confirmation below rather than by muting the button.
@@ -53,11 +57,28 @@ export function SignOutButton({
    * the same trade the nav items make when the rail collapses.
    */
   compact = false,
+  /**
+   * The expanded rail foot: a row in the rail's list, in red INK on a red hover rather
+   * than a filled red pill.
+   *
+   * THIS NARROWS THE `tone` DECISION ABOVE RATHER THAN REVERSING IT. Filled is still
+   * right in the More sheet and the phone band, where this button stands alone in a
+   * footer with nothing around it to be consistent with. In the rail it does not stand
+   * alone — it is the last of three rows under a nav list of nine more, and a saturated
+   * pill among them was the loudest element in the entire sidebar while being its
+   * least-used control.
+   *
+   * "Findable at a glance on a shared device" is what the fill was for, and red ink and
+   * a door glyph at the foot of the rail still deliver it: this is the only coloured
+   * thing in the block. What it stops doing is shouting.
+   */
+  row = false,
 }: {
   loginHref?: string;
   /** A `.btn` variant class, not free-form colours. */
   tone?: string;
   compact?: boolean;
+  row?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   /** True while the confirmation is up. Nothing has been revoked yet at this point. */
@@ -79,28 +100,36 @@ export function SignOutButton({
         className={
           compact
             ? `btn btn-icon shrink-0 ${tone}`
-            : `btn btn-sm shrink-0 font-mono uppercase tracking-[0.08em] ${tone}`
+            : row
+              ? `${RAIL_ROW} text-leave hover:bg-leave-soft/10`
+              : `btn btn-sm shrink-0 font-mono uppercase tracking-[0.08em] ${tone}`
         }
       >
-        {compact ? (
+        {/*
+         * The door travels with the row and the collapsed rail; the filled pill keeps
+         * its bare label, which is what it has always been in the sheet and the band.
+         */}
+        {compact || row ? (
           <>
             {/* A door with an arrow leaving it — the one logout glyph that is not also
                 a power symbol, which on a shared device reads as "turn the tablet
                 off". */}
-            <svg
-              viewBox="0 0 20 20"
-              className="h-5 w-5"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.6}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M12 6V4.5A1.5 1.5 0 0 0 10.5 3h-5A1.5 1.5 0 0 0 4 4.5v11A1.5 1.5 0 0 0 5.5 17h5a1.5 1.5 0 0 0 1.5-1.5V14" />
-              <path d="M9 10h8m0 0-2.5-2.5M17 10l-2.5 2.5" />
-            </svg>
-            <span className="sr-only">{label}</span>
+            <span className={row ? RAIL_ICON : undefined}>
+              <svg
+                viewBox="0 0 20 20"
+                className="h-5 w-5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={1.6}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 6V4.5A1.5 1.5 0 0 0 10.5 3h-5A1.5 1.5 0 0 0 4 4.5v11A1.5 1.5 0 0 0 5.5 17h5a1.5 1.5 0 0 0 1.5-1.5V14" />
+                <path d="M9 10h8m0 0-2.5-2.5M17 10l-2.5 2.5" />
+              </svg>
+            </span>
+            {row ? label : <span className="sr-only">{label}</span>}
           </>
         ) : (
           label

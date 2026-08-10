@@ -1,4 +1,5 @@
 import type { DayStatus } from "@liveattendance/shared";
+import { timeInZone } from "../../lib/dates";
 
 /**
  * DESIGN_PROMPT.md §3.4–3.5 — the punch state machine.
@@ -134,6 +135,44 @@ export function enabledAction(state: PunchState): "in" | "out" | null {
   // spec exists to keep the slot the same size while the countdown runs.
   if (!spec || state.kind === "cooldown") return null;
   return spec.action;
+}
+
+/** 'HH:MM' as minutes since local midnight. Returns null for anything else. */
+function minutesOfDay(hhmm: string): number | null {
+  const parts = /^(\d{1,2}):(\d{2})/.exec(hhmm);
+  if (!parts) return null;
+  return Number(parts[1]) * 60 + Number(parts[2]);
+}
+
+/**
+ * Is checking in RIGHT NOW a late arrival?
+ *
+ * The same comparison `deriveDayStatus` makes on the server — arrival against
+ * `half_day_after` — done here so the app can ask for a reason BEFORE the punch rather
+ * than refusing one after it. Both sides read the same cutoff from the same rules, and
+ * both judge the same instant, because the punch carries the time the device stamped.
+ *
+ * IN THE COMPANY'S ZONE, never the browser's. A phone travelling, or one with the wrong
+ * region set, must not decide whether somebody's morning was late.
+ *
+ * FALSE WHEN THE RULES HAVE NOT ARRIVED, which is a deliberate choice about who is the
+ * authority here. Guessing "late" would put a box in front of somebody who is on time;
+ * guessing "not late" costs a round trip in the rare case — the server refuses the
+ * punch with LATE_REASON_REQUIRED and the card opens the box then. Being wrong in the
+ * recoverable direction is the whole of it.
+ */
+export function isLateArrival(
+  now: Date,
+  halfDayAfter: string | null | undefined,
+  timezone: string | null | undefined,
+): boolean {
+  if (!halfDayAfter || !timezone) return false;
+
+  const cutoff = minutesOfDay(halfDayAfter);
+  const arrived = minutesOfDay(timeInZone(now.toISOString(), timezone));
+  if (cutoff === null || arrived === null) return false;
+
+  return arrived > cutoff;
 }
 
 /** 0:47 — never a bare number, which reads as a count rather than a duration. */

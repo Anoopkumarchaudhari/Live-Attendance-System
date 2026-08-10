@@ -97,12 +97,13 @@ describe('groupAttendance', () => {
       'employee',
     );
 
-    expect(groups?.[0]?.meta).toBe('2 days · 8.0 hrs · 1 absent');
+    // hh:mm, matching the column the heading sits over — see formatWorkedHours.
+    expect(groups?.[0]?.meta).toBe('2 days · 08:00 hrs · 1 absent');
   });
 
   it('leaves the absence clause off a clean group', () => {
     const groups = groupAttendance([row()], 'employee');
-    expect(groups?.[0]?.meta).toBe('1 day · 8.0 hrs');
+    expect(groups?.[0]?.meta).toBe('1 day · 08:00 hrs');
   });
 
   it('loses no rows, whichever way it groups', () => {

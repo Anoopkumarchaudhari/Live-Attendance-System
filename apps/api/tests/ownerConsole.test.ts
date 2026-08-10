@@ -1916,3 +1916,194 @@ describe('a correction re-runs the rules over the day', () => {
     expect((await rowOf(id)).day_status).toBe('present');
   });
 });
+
+// ---------------------------------------------------------------------------
+
+/**
+ * Holidays — the days the office is shut.
+ *
+ * The table and its readers have existed since 0001; nothing could WRITE one outside
+ * the provisioning transaction. What makes this worth testing hard is what reads it:
+ * `deriveDayStatus` checks holidays before every other rule, the markAbsent job checks
+ * for one before writing a single absence, and payroll counts them as paid non-working
+ * days. Migration 0008 was written after they were briefly unreadable — the symptom was
+ * the whole company marked absent on a festival and docked a day's pay.
+ */
+describe('the holiday calendar', () => {
+  const DATE = '2026-11-14';
+
+  /**
+   * `Record<string, unknown>`, NOT `unknown`.
+   *
+   * `unknown` is not assignable to light-my-request's `InjectPayload`, and the way that
+   * fails is worth knowing: `inject` is overloaded, so one unassignable argument makes
+   * TypeScript give up on picking an overload and fall back to the union of all of them
+   * — `void & Promise<Response> & Chain`. The reported errors are then nine complaints
+   * that `.statusCode` and `.json()` do not exist, spread across the whole block, none
+   * of them anywhere near the line that actually caused it.
+   *
+   * Every call here passes an object literal, which is what this says.
+   */
+  const put = (date: string, body: Record<string, unknown>) =>
+    h.inject({
+      method: 'PUT',
+      url: `/api/owner/holidays/${date}`,
+      headers: auth(),
+      payload: body,
+    });
+
+  it('adds one, and lists it for its year', async () => {
+    const created = await put(DATE, { name: 'Diwali', holidayType: 'national' });
+    expect(created.statusCode, created.body).toBe(200);
+    expect(created.json().holiday.name).toBe('Diwali');
+    // Defaulted rather than required: almost every holiday is paid.
+    expect(created.json().holiday.isPaid).toBe(true);
+
+    const listed = await h.inject({
+      method: 'GET',
+      url: '/api/owner/holidays?year=2026',
+      headers: auth(),
+    });
+    expect(listed.statusCode, listed.body).toBe(200);
+    const found = (listed.json().holidays as { date: string; name: string }[]).find(
+      (row) => row.date === DATE,
+    );
+    expect(found?.name).toBe('Diwali');
+  });
+
+  it('renames the day rather than refusing it as a duplicate', async () => {
+    /*
+     * UNIQUE (company_id, holiday_date) has always said a day has at most one holiday,
+     * so "create" and "rename" are one intent expressed twice. An owner fixing a typo
+     * should not have to discover that the way to do it is delete-then-add.
+     */
+    await put(DATE, { name: 'Diwali', holidayType: 'national' });
+    const again = await put(DATE, { name: 'Deepavali', holidayType: 'regional' });
+
+    expect(again.statusCode, again.body).toBe(200);
+    expect(again.json().holiday.name).toBe('Deepavali');
+
+    const { rows } = await h.superuser.query(
+      `SELECT count(*) AS n FROM holidays WHERE company_id = $1 AND holiday_date = $2`,
+      [companyId, DATE],
+    );
+    expect(Number(rows[0].n)).toBe(1);
+  });
+
+  it('records the change, and says whether it was a create or a rename', async () => {
+    await put('2026-11-15', { name: 'Bhai Dooj' });
+    await put('2026-11-15', { name: 'Bhai Duj' });
+
+    const audit = await h.inject({
+      method: 'GET',
+      url: '/api/owner/audit?action=holiday.update',
+      headers: auth(),
+    });
+    const entry = (audit.json().entries as { before: { name: string }; after: { name: string } }[])[0];
+    // The rename carries both halves, so the trail says what it was called before.
+    expect(entry?.before?.name).toBe('Bhai Dooj');
+    expect(entry?.after?.name).toBe('Bhai Duj');
+  });
+
+  it('refuses a name too short to mean anything', async () => {
+    const res = await put('2026-12-25', { name: 'X' });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('removes one, and treats removing a non-holiday as the state asked for', async () => {
+    await put('2026-12-25', { name: 'Christmas' });
+
+    const removed = await h.inject({
+      method: 'DELETE',
+      url: '/api/owner/holidays/2026-12-25',
+      headers: auth(),
+    });
+    expect(removed.statusCode, removed.body).toBe(200);
+    expect(removed.json().removed).toBe(true);
+
+    // Idempotent: the day is not a holiday, which is what the caller wanted.
+    const again = await h.inject({
+      method: 'DELETE',
+      url: '/api/owner/holidays/2026-12-25',
+      headers: auth(),
+    });
+    expect(again.statusCode).toBe(200);
+    expect(again.json().removed).toBe(false);
+  });
+
+  it('reports how many days are already recorded, so the console can warn', async () => {
+    const day = '2026-11-20';
+    await h.superuser.query(
+      `INSERT INTO attendance (company_id, user_id, work_date, day_status, rules_snapshot)
+       VALUES ($1, $2, $3, 'absent', '{}'::jsonb)
+       ON CONFLICT (company_id, user_id, work_date) DO NOTHING`,
+      [companyId, ownerId, day],
+    );
+
+    const res = await put(day, { name: 'Founders Day' });
+    /*
+     * The pair an owner cannot guess: adding a holiday is PROSPECTIVE for attendance —
+     * the row above keeps its 'absent' — and RETROSPECTIVE for pay, because the payroll
+     * engine reads holidays live. The count is what lets the screen say so.
+     */
+    expect(res.json().holiday.recordedDays).toBe(1);
+
+    const { rows } = await h.superuser.query(
+      `SELECT day_status FROM attendance WHERE company_id = $1 AND work_date = $2`,
+      [companyId, day],
+    );
+    // Invariant 4: nothing here rewrites a day that has already been derived.
+    expect(rows[0].day_status).toBe('absent');
+  });
+
+  it('is readable by an EMPLOYEE, which is the bug 0008 was written for', async () => {
+    /*
+     * 0003's `owner_writes ... FOR ALL` made holidays invisible to everyone else. That
+     * is not cosmetic: markAbsent runs as 'system' and, reading zero rows, marks the
+     * whole company absent on the festival. Asserted through the app role with an
+     * employee's context rather than through a route, because the route is not what
+     * broke.
+     */
+    await put('2026-10-02', { name: 'Gandhi Jayanti', holidayType: 'national' });
+
+    const client = await h.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `SELECT set_config('app.company_id', $1, true),
+                set_config('app.user_id', $2, true),
+                set_config('app.role', 'employee', true)`,
+        [companyId, ownerId],
+      );
+      const { rows } = await client.query(
+        `SELECT name FROM holidays WHERE holiday_date = '2026-10-02'`,
+      );
+      expect(rows).toHaveLength(1);
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+  });
+
+  it("does not leak one company's holidays to another", async () => {
+    await put('2026-08-15', { name: 'Independence Day', holidayType: 'national' });
+
+    const client = await h.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // A company id that is not this one. tenant_isolation is the boundary.
+      await client.query(
+        `SELECT set_config('app.company_id', $1, true),
+                set_config('app.role', 'owner', true)`,
+        ['00000000-0000-0000-0000-000000000000'],
+      );
+      const { rows } = await client.query(
+        `SELECT name FROM holidays WHERE holiday_date = '2026-08-15'`,
+      );
+      expect(rows).toHaveLength(0);
+      await client.query('COMMIT');
+    } finally {
+      client.release();
+    }
+  });
+});

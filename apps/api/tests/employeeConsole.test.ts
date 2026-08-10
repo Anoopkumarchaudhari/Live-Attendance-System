@@ -122,6 +122,7 @@ describe('THE DoD: a pending employee cannot reach any console route', () => {
     '/api/me/leave',
     '/api/me/rules',
     '/api/me/payroll',
+    '/api/me/announcements',
   ];
 
   it('refuses every one of them, from the SERVER', async () => {
@@ -751,5 +752,690 @@ describe('/me/attendance defaults to the current month', () => {
     });
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json().period).toEqual({ from: '2026-07-01', to: '2026-07-20' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Holidays, from the staff side
+// ---------------------------------------------------------------------------
+
+/**
+ * WHAT THIS IS REALLY GUARDING is migration 0008.
+ *
+ * 0003 wrote `owner_writes ON holidays AS RESTRICTIVE FOR ALL`, and FOR ALL includes
+ * SELECT — so holidays were invisible to everybody but the owner. Nothing raised. The
+ * symptom was markAbsent reading zero rows and marking the entire company absent on
+ * every festival, discovered as wrong salaries a month later.
+ *
+ * These routes are the first thing an employee reads that table through, so a
+ * regression that re-narrows the policy now fails here rather than at payroll.
+ */
+describe('the holidays an employee can see', () => {
+  /**
+   * A pending account of this block's own, and it has to be.
+   *
+   * `staff.pending` stops being pending partway through this file — "opens up the
+   * moment the owner approves" approves it, deliberately, to prove that status is read
+   * live rather than carried in the token. Anything later in the file that reuses it as
+   * a pending account is testing an approved one and passing for the wrong reason.
+   */
+  const waiting = { id: '', token: '' };
+
+  /** Today in the COMPANY'S zone, which is the only "today" a holiday can be judged by. */
+  const localDay = async (offsetDays: number): Promise<string> => {
+    const { rows } = await h.superuser.query<{ day: string }>(
+      // `$2::int` explicitly: an untyped parameter leaves `date + ?` ambiguous, and
+      // PostgreSQL answers "operator is not unique" rather than guessing.
+      `SELECT ((now() AT TIME ZONE (SELECT timezone FROM companies WHERE id = $1))::date
+               + $2::int)::text AS day`,
+      [companyId, offsetDays],
+    );
+    const day = rows[0]?.day;
+    // Checked rather than asserted: no row here means the company or its timezone has
+    // gone missing, and a fixture that broke should say so instead of failing three
+    // assertions later as an undefined date.
+    if (!day) throw new Error('no company timezone — the fixture is broken');
+    return day;
+  };
+
+  beforeAll(async () => {
+    const { rows: hash } = await h.superuser.query(
+      `SELECT password_hash FROM users WHERE company_id = $1 AND role = 'owner'`,
+      [companyId],
+    );
+    const { rows: created } = await h.superuser.query(
+      `INSERT INTO users (company_id, role, status, name, email, password_hash)
+       VALUES ($1, 'employee', 'pending', 'Still Waiting', 'stillwaiting@emp9.test', $2)
+       RETURNING id`,
+      [companyId, hash[0].password_hash],
+    );
+    waiting.id = created[0].id as string;
+
+    const login = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: { email: 'stillwaiting@emp9.test', password: PASSWORD, companyCode },
+    });
+    expect(login.statusCode, login.body).toBe(200);
+    waiting.token = login.json().accessToken;
+
+    // Three days, chosen to sit either side of the banner's two-day window: one today,
+    // one at the far edge of it, one just past it.
+    for (const [offset, name] of [
+      [0, 'Founders Day'],
+      [2, 'Diwali'],
+      [3, 'Too Far Away'],
+    ] as const) {
+      await h.superuser.query(
+        `INSERT INTO holidays (company_id, holiday_date, name, holiday_type)
+         VALUES ($1, $2, $3, 'company')
+         ON CONFLICT (company_id, holiday_date) DO UPDATE SET name = EXCLUDED.name`,
+        [companyId, await localDay(offset), name],
+      );
+    }
+  });
+
+  it('lists the year for an approved employee — the 0008 guarantee', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/holidays',
+      headers: { authorization: `Bearer ${staff.priya.token}` },
+    });
+
+    expect(res.statusCode, res.body).toBe(200);
+    const names = (res.json().holidays as { name: string }[]).map((h) => h.name);
+    expect(names).toContain('Diwali');
+    // The company's own today, so the screen can mark what is still to come without
+    // asking the browser what day it is.
+    expect(res.json().today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it('answers for a year with nothing in it rather than erroring', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/holidays?year=2019',
+      headers: { authorization: `Bearer ${staff.priya.token}` },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().holidays).toEqual([]);
+    expect(res.json().year).toBe('2019');
+  });
+
+  it('shows the banner two days ahead, and not three', async () => {
+    // Through /me/notices, which is the single strip both consoles read: it ranks an
+    // urgent unread announcement above a holiday, and returns the holidays either way.
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/notices',
+      headers: { authorization: `Bearer ${staff.arjun.token}` },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const found = res.json().holidays as { name: string; daysAway: number }[];
+    const names = found.map((h) => h.name);
+
+    // Today's is still in the window: a banner that vanished at midnight on the morning
+    // of the festival would be missing on the one day it is describing.
+    expect(names).toContain('Founders Day');
+    expect(names).toContain('Diwali');
+    expect(names).not.toContain('Too Far Away');
+
+    expect(found.find((h) => h.name === 'Founders Day')?.daysAway).toBe(0);
+    expect(found.find((h) => h.name === 'Diwali')?.daysAway).toBe(2);
+  });
+
+  it('refuses a pending employee, like every other console route', async () => {
+    for (const url of ['/api/me/holidays', '/api/me/notices']) {
+      const res = await h.inject({
+        method: 'GET',
+        url,
+        headers: { authorization: `Bearer ${waiting.token}` },
+      });
+      expect(res.statusCode, `${url}: ${res.body}`).toBe(403);
+      expect(res.json().error.code).toBe('APPROVAL_PENDING');
+    }
+  });
+
+  it('does NOT let an employee set one', async () => {
+    // Reading is for everybody; writing is the owner's, which is exactly the line 0008
+    // drew when it split the policy per command.
+    const res = await h.inject({
+      method: 'PUT',
+      url: `/api/owner/holidays/${await localDay(10)}`,
+      headers: { authorization: `Bearer ${staff.priya.token}` },
+      payload: { name: 'A day I have decided we get off' },
+    });
+    expect(res.statusCode, res.body).toBe(403);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The noticeboard
+// ---------------------------------------------------------------------------
+
+/**
+ * WHAT THESE TESTS ARE ACTUALLY DEFENDING.
+ *
+ * A read receipt is only worth printing if the person it persuades cannot write it. The
+ * owner reads "seen by 2 of 3" and acts on it — schedules around it, quotes it in an
+ * argument about whether somebody was told — so every case below is either "the right
+ * people can see this" or "the count cannot be manufactured".
+ */
+describe('announcements', () => {
+  const post = (payload: Record<string, unknown>) =>
+    h.inject({
+      method: 'POST',
+      url: '/api/owner/announcements',
+      headers: as(ownerToken),
+      payload,
+    });
+
+  const boardFor = async (token: string) => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/announcements',
+      headers: as(token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json().announcements as {
+      id: string;
+      title: string;
+      urgent: boolean;
+      readAt: string | null;
+      expired: boolean;
+    }[];
+  };
+
+  const ownerBoard = async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/announcements',
+      headers: as(ownerToken),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json().announcements as {
+      id: string;
+      title: string;
+      seenCount: number;
+      audienceSize: number;
+    }[];
+  };
+
+  let toEveryone = '';
+  let toPriyaOnly = '';
+
+  it('posts one to the whole company', async () => {
+    const res = await post({
+      title: 'Power shutdown on Friday',
+      body: 'The building is off from 09:00. Work from home and punch as usual.',
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    toEveryone = res.json().id;
+
+    // Both colleagues see it, and neither has read it.
+    for (const key of ['priya', 'arjun'] as const) {
+      const board = await boardFor(staff[key].token);
+      const found = board.find((n) => n.id === toEveryone);
+      expect(found?.title, key).toBe('Power shutdown on Friday');
+      expect(found?.readAt, key).toBeNull();
+    }
+  });
+
+  it('counts a receipt only when the reader writes one', async () => {
+    const before = (await ownerBoard()).find((n) => n.id === toEveryone);
+    expect(before?.seenCount).toBe(0);
+
+    const marked = await h.inject({
+      method: 'POST',
+      url: `/api/me/announcements/${toEveryone}/read`,
+      headers: as(staff.priya.token),
+    });
+    expect(marked.statusCode, marked.body).toBe(200);
+    expect(marked.json().readAt).toBeTruthy();
+
+    const after = (await ownerBoard()).find((n) => n.id === toEveryone);
+    expect(after?.seenCount).toBe(1);
+    // The denominator is the roster as it stands, not a number frozen at posting time.
+    expect(after?.audienceSize).toBeGreaterThan(1);
+
+    // And it is idempotent: pressing it twice is the same fact stated twice.
+    const again = await h.inject({
+      method: 'POST',
+      url: `/api/me/announcements/${toEveryone}/read`,
+      headers: as(staff.priya.token),
+    });
+    expect(again.statusCode, again.body).toBe(200);
+    expect((await ownerBoard()).find((n) => n.id === toEveryone)?.seenCount).toBe(1);
+  });
+
+  it('shows a targeted notice ONLY to the people named on it', async () => {
+    const res = await post({
+      title: 'About your shift next week',
+      body: 'Come in at 10:00 on Tuesday.',
+      audience: 'chosen',
+      recipientIds: [staff.priya.id],
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    toPriyaOnly = res.json().id;
+
+    expect((await boardFor(staff.priya.token)).some((n) => n.id === toPriyaOnly)).toBe(true);
+    /*
+     * The colleague cannot see it at all — enforced by `visible_to_me` on the table
+     * rather than by a WHERE clause here, so a route written later cannot forget it.
+     */
+    expect((await boardFor(staff.arjun.token)).some((n) => n.id === toPriyaOnly)).toBe(false);
+  });
+
+  it('will not let somebody acknowledge a notice they cannot see', async () => {
+    // Otherwise the endpoint doubles as a way to confirm which ids exist, and the count
+    // on the owner's screen could include a person the notice was never for.
+    const res = await h.inject({
+      method: 'POST',
+      url: `/api/me/announcements/${toPriyaOnly}/read`,
+      headers: as(staff.arjun.token),
+    });
+    expect(res.statusCode, res.body).toBe(404);
+  });
+
+  it('refuses a targeted notice addressed to nobody', async () => {
+    // A notice nobody can read is indistinguishable, on the owner's screen, from one
+    // nobody has got round to reading.
+    const res = await post({
+      title: 'Addressed to no one',
+      body: 'This should not be possible.',
+      audience: 'chosen',
+      recipientIds: [],
+    });
+    expect(res.statusCode, res.body).toBe(400);
+  });
+
+  it('refuses a recipient who is not on this roster', async () => {
+    const res = await post({
+      title: 'For a stranger',
+      body: 'This should not be possible either.',
+      audience: 'chosen',
+      // A well-formed id belonging to nobody. RLS on `users` filters it out, and the
+      // route refuses rather than saving a partial list.
+      recipientIds: ['00000000-0000-0000-0000-000000000000'],
+    });
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json().error.code).toBe('RECIPIENT_UNKNOWN');
+  });
+
+  it('CLEARS THE RECEIPTS when the wording changes', async () => {
+    expect((await ownerBoard()).find((n) => n.id === toEveryone)?.seenCount).toBe(1);
+
+    const edited = await h.inject({
+      method: 'PATCH',
+      url: `/api/owner/announcements/${toEveryone}`,
+      headers: as(ownerToken),
+      payload: {
+        title: 'Power shutdown MOVED to Monday',
+        body: 'The building is off from 09:00 on MONDAY, not Friday.',
+      },
+    });
+    expect(edited.statusCode, edited.body).toBe(200);
+    expect(edited.json().receiptsCleared).toBe(1);
+
+    /*
+     * THE POINT. A receipt says "this person saw THESE WORDS". Left attached to a
+     * different sentence it would tell the owner that Priya was told about Monday,
+     * which she was not — and that is the claim the board would be used to settle.
+     */
+    expect((await ownerBoard()).find((n) => n.id === toEveryone)?.seenCount).toBe(0);
+    expect(
+      (await boardFor(staff.priya.token)).find((n) => n.id === toEveryone)?.readAt,
+    ).toBeNull();
+  });
+
+  it('does NOT clear them for a change that is not a rewording', async () => {
+    await h.inject({
+      method: 'POST',
+      url: `/api/me/announcements/${toEveryone}/read`,
+      headers: as(staff.priya.token),
+    });
+    expect((await ownerBoard()).find((n) => n.id === toEveryone)?.seenCount).toBe(1);
+
+    const extended = await h.inject({
+      method: 'PATCH',
+      url: `/api/owner/announcements/${toEveryone}`,
+      headers: as(ownerToken),
+      payload: {
+        title: 'Power shutdown MOVED to Monday',
+        body: 'The building is off from 09:00 on MONDAY, not Friday.',
+        // Same words, later end date — extending a notice is not a new thing to read,
+        // and resetting on it would train people to ignore a board that keeps
+        // re-flagging what they have already seen.
+        endsOn: '2026-12-31',
+      },
+    });
+    expect(extended.statusCode, extended.body).toBe(200);
+    expect(extended.json().receiptsCleared).toBe(0);
+    expect((await ownerBoard()).find((n) => n.id === toEveryone)?.seenCount).toBe(1);
+  });
+
+  it('gives the strip to an urgent unread notice, ahead of a holiday', async () => {
+    // The holidays fixture above put one on today and one two days out, so this is the
+    // ranking under real competition rather than in isolation.
+    const posted = await post({
+      title: 'Burst pipe — do not come in',
+      body: 'The ground floor is flooded.',
+      urgent: true,
+    });
+    expect(posted.statusCode, posted.body).toBe(201);
+    const urgentId = posted.json().id;
+
+    const strip = await h.inject({
+      method: 'GET',
+      url: '/api/me/notices',
+      headers: as(staff.arjun.token),
+    });
+    expect(strip.statusCode, strip.body).toBe(200);
+    expect(strip.json().announcement?.id).toBe(urgentId);
+    // The holidays still travel, so the client needs no second request when the notice
+    // is dismissed.
+    expect((strip.json().holidays as unknown[]).length).toBeGreaterThan(0);
+
+    // Reading it hands the strip back to the holiday: a banner that stayed after being
+    // acknowledged is one people stop seeing, taking the next one with it.
+    await h.inject({
+      method: 'POST',
+      url: `/api/me/announcements/${urgentId}/read`,
+      headers: as(staff.arjun.token),
+    });
+
+    const after = await h.inject({
+      method: 'GET',
+      url: '/api/me/notices',
+      headers: as(staff.arjun.token),
+    });
+    expect(after.json().announcement).toBeNull();
+    expect((after.json().holidays as unknown[]).length).toBeGreaterThan(0);
+  });
+
+  it('lists who has read it, and who has not', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: `/api/owner/announcements/${toEveryone}/readers`,
+      headers: as(ownerToken),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const readers = res.json().readers as { name: string; readAt: string | null }[];
+    expect(readers.length).toBeGreaterThan(1);
+    // Unread first — that is the half an owner acts on.
+    expect(readers[0]?.readAt).toBeNull();
+    expect(readers.some((r) => r.readAt !== null)).toBe(true);
+  });
+
+  it('does not let an employee post one', async () => {
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/owner/announcements',
+      headers: as(staff.arjun.token),
+      payload: { title: 'A day off for everyone', body: 'Signed, management.' },
+    });
+    expect(res.statusCode, res.body).toBe(403);
+  });
+
+  /**
+   * THE NUMBER ON THE BELL.
+   *
+   * It rides on /me/notices, which the strip above every console page already fetches —
+   * so the badge costs no request of its own. What it must never do is count notices
+   * that are not this person's problem, because a bell that is permanently at 3 is one
+   * people stop looking at, and it takes the genuinely new notice with it.
+   */
+  describe('the unread count', () => {
+    const countFor = async (token: string) => {
+      const res = await h.inject({ method: 'GET', url: '/api/me/notices', headers: as(token) });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json().unread as number;
+    };
+
+    it('counts a live notice nobody has read, and drops when they read it', async () => {
+      const before = await countFor(staff.arjun.token);
+
+      const posted = await post({
+        title: 'Fire drill on Thursday',
+        body: 'Assemble in the car park.',
+      });
+      expect(posted.statusCode, posted.body).toBe(201);
+
+      expect(await countFor(staff.arjun.token)).toBe(before + 1);
+
+      await h.inject({
+        method: 'POST',
+        url: `/api/me/announcements/${posted.json().id}/read`,
+        headers: as(staff.arjun.token),
+      });
+
+      expect(await countFor(staff.arjun.token)).toBe(before);
+    });
+
+    it('does not count one addressed to somebody else', async () => {
+      const before = await countFor(staff.arjun.token);
+
+      const posted = await post({
+        title: 'A word about your timesheet',
+        body: 'Please see me.',
+        audience: 'chosen',
+        recipientIds: [staff.priya.id],
+      });
+      expect(posted.statusCode, posted.body).toBe(201);
+
+      expect(await countFor(staff.arjun.token)).toBe(before);
+      expect(await countFor(staff.priya.token)).toBeGreaterThan(0);
+    });
+
+    it('does not make the OWNER read their own notices', async () => {
+      /*
+       * The owner sees every notice in the company — `visible_to_me` says so — so
+       * without the `written_by` exclusion their bell would count everything they had
+       * just written, and would never reach zero. A badge that cannot be cleared is a
+       * badge people stop reading.
+       */
+      const before = await countFor(ownerToken);
+
+      const posted = await post({
+        title: 'Something the owner wrote',
+        body: 'Addressed to everyone, including themselves.',
+      });
+      expect(posted.statusCode, posted.body).toBe(201);
+
+      expect(await countFor(ownerToken)).toBe(before);
+      // And it still counts for everybody else.
+      expect(await countFor(staff.arjun.token)).toBeGreaterThan(0);
+    });
+
+    /**
+     * THE STRIP AND THE BELL AGREE, INCLUDING FOR THE OWNER.
+     *
+     * These two were separate queries once, and the strip's leaned on RLS to decide
+     * whose notice it was. `visible_to_me` grants an owner EVERY notice in the company,
+     * so the banner offered them notices addressed to three named people and notices
+     * they had written themselves — while the bell beside it counted neither. Merging
+     * them fixed it; these assertions are what stop the two drifting apart again.
+     */
+    it('does not put somebody else’s targeted notice on the OWNER’S strip', async () => {
+      const posted = await post({
+        title: 'For Priya alone, and urgent',
+        body: 'Please call me.',
+        audience: 'chosen',
+        recipientIds: [staff.priya.id],
+        urgent: true,
+      });
+      expect(posted.statusCode, posted.body).toBe(201);
+      const id = posted.json().id;
+
+      const ownerStrip = await h.inject({
+        method: 'GET',
+        url: '/api/me/notices',
+        headers: as(ownerToken),
+      });
+      expect(ownerStrip.statusCode, ownerStrip.body).toBe(200);
+      expect(ownerStrip.json().announcement?.id).not.toBe(id);
+
+      // The person it is for does get it.
+      const hers = await h.inject({
+        method: 'GET',
+        url: '/api/me/notices',
+        headers: as(staff.priya.token),
+      });
+      expect(hers.json().announcement?.id).toBe(id);
+
+      // And the colleague it is not for sees neither the strip nor a count for it.
+      const his = await h.inject({
+        method: 'GET',
+        url: '/api/me/notices',
+        headers: as(staff.arjun.token),
+      });
+      expect(his.json().announcement?.id).not.toBe(id);
+
+      await h.inject({
+        method: 'DELETE',
+        url: `/api/owner/announcements/${id}`,
+        headers: as(ownerToken),
+      });
+    });
+
+    it('does not hand an owner their own urgent notice', async () => {
+      const posted = await post({
+        title: 'Something urgent the owner wrote',
+        body: 'To everybody.',
+        urgent: true,
+      });
+      const id = posted.json().id;
+
+      const ownerStrip = await h.inject({
+        method: 'GET',
+        url: '/api/me/notices',
+        headers: as(ownerToken),
+      });
+      expect(ownerStrip.json().announcement?.id).not.toBe(id);
+      // Staff still get it — this is about authorship, not about the notice.
+      const theirs = await h.inject({
+        method: 'GET',
+        url: '/api/me/notices',
+        headers: as(staff.arjun.token),
+      });
+      expect(theirs.json().announcement?.id).toBe(id);
+
+      await h.inject({
+        method: 'DELETE',
+        url: `/api/owner/announcements/${id}`,
+        headers: as(ownerToken),
+      });
+    });
+
+    it('keeps the count and the strip in step', async () => {
+      // One query feeds both, so a notice that shows up in one has to show in the other.
+      const posted = await post({
+        title: 'Counted and shown',
+        body: 'Both surfaces, one query.',
+        urgent: true,
+      });
+      const id = posted.json().id;
+
+      const res = await h.inject({
+        method: 'GET',
+        url: '/api/me/notices',
+        headers: as(staff.arjun.token),
+      });
+      expect(res.json().announcement?.id).toBe(id);
+      expect(res.json().unread).toBeGreaterThan(0);
+
+      await h.inject({
+        method: 'POST',
+        url: `/api/me/announcements/${id}/read`,
+        headers: as(staff.arjun.token),
+      });
+
+      const after = await h.inject({
+        method: 'GET',
+        url: '/api/me/notices',
+        headers: as(staff.arjun.token),
+      });
+      expect(after.json().announcement).toBeNull();
+
+      await h.inject({
+        method: 'DELETE',
+        url: `/api/owner/announcements/${id}`,
+        headers: as(ownerToken),
+      });
+    });
+
+    it('never promotes an ordinary notice to the strip', async () => {
+      /*
+       * `ORDER BY urgent DESC` puts the strip's candidate first, and the route only
+       * uses that row if it IS urgent.
+       *
+       * Asserted as the INVARIANT rather than as "the strip is empty", which is what
+       * this test said first and why it failed: earlier cases leave urgent notices
+       * unread for this fixture, so an empty strip was never the right expectation. The
+       * property that must hold whatever else is on the board is that an ordinary
+       * notice is counted on the bell and never takes the banner.
+       */
+      const posted = await post({ title: 'Ordinary news', body: 'Not urgent.' });
+      const id = posted.json().id;
+
+      const res = await h.inject({
+        method: 'GET',
+        url: '/api/me/notices',
+        headers: as(staff.priya.token),
+      });
+
+      const strip = res.json().announcement as { id: string } | null;
+      expect(strip?.id).not.toBe(id);
+      // Whatever IS up there, it is urgent — the ordering and the guard agree.
+      if (strip) {
+        const board = await boardFor(staff.priya.token);
+        expect(board.find((n) => n.id === strip.id)?.urgent).toBe(true);
+      }
+      // And the ordinary one is on the bell, which is where it belongs.
+      expect(res.json().unread).toBeGreaterThan(0);
+
+      await h.inject({
+        method: 'DELETE',
+        url: `/api/owner/announcements/${id}`,
+        headers: as(ownerToken),
+      });
+    });
+
+    it('stops counting one whose window has closed', async () => {
+      const before = await countFor(staff.arjun.token);
+
+      const posted = await post({
+        title: 'Last month news',
+        body: 'Long over.',
+        startsOn: '2026-01-05',
+        endsOn: '2026-01-06',
+      });
+      expect(posted.statusCode, posted.body).toBe(201);
+
+      // Off the board, so off the bell: the count is what is waiting, not what exists.
+      expect(await countFor(staff.arjun.token)).toBe(before);
+    });
+  });
+
+  it('takes one down, receipts and all', async () => {
+    const res = await h.inject({
+      method: 'DELETE',
+      url: `/api/owner/announcements/${toPriyaOnly}`,
+      headers: as(ownerToken),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().removed).toBe(true);
+
+    expect((await boardFor(staff.priya.token)).some((n) => n.id === toPriyaOnly)).toBe(false);
+
+    // Taking down what is already gone is the state the caller asked for, not an error.
+    const again = await h.inject({
+      method: 'DELETE',
+      url: `/api/owner/announcements/${toPriyaOnly}`,
+      headers: as(ownerToken),
+    });
+    expect(again.statusCode).toBe(200);
+    expect(again.json().removed).toBe(false);
   });
 });

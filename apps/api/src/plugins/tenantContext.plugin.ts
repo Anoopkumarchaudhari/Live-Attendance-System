@@ -5,9 +5,17 @@ import type { Pool, PoolClient } from 'pg';
 export interface TenantContext {
   companyId: string;
   userId: string;
-  role: 'owner' | 'employee';
+  /**
+   * 'viewer' is a DELEGATE — an account with no row in `users` that exists only to
+   * read. It satisfies `app_sees_all_users()` so the company's rows are visible, and
+   * never `app_is_owner()`, so every owner-gated write policy in the schema refuses it
+   * without one of them being edited. See 0019.
+   */
+  role: 'owner' | 'employee' | 'viewer';
   /** The company's LOCAL date, derived from companies.timezone. Never hardcoded. */
   today: string;
+  /** Console areas a delegate may read. Absent for a real user. */
+  permissions?: readonly string[];
 }
 
 declare module 'fastify' {
@@ -52,6 +60,24 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+
+      /**
+       * A DELEGATE'S TRANSACTION CANNOT WRITE — enforced by PostgreSQL, not by us.
+       *
+       * This is the layer that holds when the other two are wrong. The route guard
+       * refuses any non-GET from a delegate, and `app_is_owner()` being false refuses
+       * them at every owner-gated policy; both are code and policy that a future edit
+       * could get wrong. `SET TRANSACTION READ ONLY` is neither: any INSERT, UPDATE or
+       * DELETE in this transaction fails with 25006 whatever the route intended.
+       *
+       * Issued immediately after BEGIN because it may only be set before the first
+       * statement that takes a snapshot. `set_config(..., true)` below is fine inside
+       * one — it changes a session variable, not data.
+       */
+      if (ctx.role === 'viewer') {
+        await client.query('SET TRANSACTION READ ONLY');
+      }
+
       await client.query(
         `SELECT set_config('app.company_id', $1, true),
                 set_config('app.user_id',    $2, true),

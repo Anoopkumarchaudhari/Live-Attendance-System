@@ -14,6 +14,15 @@ if (existsSync(OUT)) {
   process.exit(1);
 }
 
+/**
+ * Replaces one `KEY=...` line, wherever it sits in the file.
+ *
+ * @param {string} text  The .env.example contents as they stand.
+ * @param {string} key   The variable to rewrite. Interpolated into a RegExp, so it must
+ *                       be a plain name — every caller below passes a literal.
+ * @param {string} value
+ * @returns {string}
+ */
 const set = (text, key, value) =>
   text.replace(new RegExp(`^${key}=.*$`, 'm'), `${key}="${value}"`);
 

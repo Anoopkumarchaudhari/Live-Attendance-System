@@ -45,6 +45,16 @@ export const PunchRecordPayload = z.object({
    * for an identical answer; passing it keeps one definition of the hash.
    */
   faceDescriptorHash: z.string().nullable().optional(),
+  /**
+   * The employee's own account of arriving late, given at the door.
+   *
+   * On the payload rather than written by the route because the punch that needs
+   * explaining may not reach PostgreSQL for hours — invariant 3 — and an explanation
+   * that only survives when the database happens to be up is not one that can be
+   * required. Nullable and optional: most punches are not late, and a punch queued
+   * before this existed must still drain.
+   */
+  lateReason: z.string().nullable().optional(),
   source: z.string(),
   clientEventId: z.string().uuid(),
   /**
@@ -176,6 +186,27 @@ export async function applyPunchRecord(
   );
 
   const inserted = (rowCount ?? 0) > 0;
+
+  /**
+   * The reason the person gave for being late, landing with the punch that needs it.
+   *
+   * DO NOTHING, not DO UPDATE, and it is the same rule the UPDATE below obeys about
+   * edit_* columns: a sync never overwrites what a human wrote later. A punch can sit
+   * in the outbox for hours, and by the time it drains the employee may have corrected
+   * their wording through /me/attendance/:id/late-reason — replaying the queued text
+   * over the top of that would silently undo an edit they watched succeed.
+   *
+   * So the punch WRITES the first reason for a day and the edit route owns every one
+   * after it. One row per day either way, which is what UNIQUE(attendance_id) says.
+   */
+  if (payload.lateReason) {
+    await client.query(
+      `INSERT INTO late_reasons (company_id, attendance_id, user_id, work_date, reason)
+       VALUES (current_setting('app.company_id')::uuid, $1, $2, $3, $4)
+       ON CONFLICT (attendance_id) DO NOTHING`,
+      [attendanceId, payload.userId, payload.workDate, payload.lateReason],
+    );
+  }
 
   // Re-derive from every punch for that user and date, not just this one. Order of
   // arrival then stops mattering: a punch that drains out of sequence still lands the

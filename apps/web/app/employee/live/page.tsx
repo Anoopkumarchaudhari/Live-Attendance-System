@@ -3,12 +3,14 @@
 import { useEffect, useState } from "react";
 import { PunchCard } from "../../../components/attendance/PunchCard";
 import { GeofenceCard } from "../../../components/attendance/GeofenceCard";
+import { LateReasonSheet } from "../../../components/attendance/LateReasonSheet";
 import { Drawer } from "../../../components/ui/Drawer";
 import { Button, Card } from "../../../components/ui/primitives";
 import { useFaceGate } from "../../../components/attendance/useFaceGate";
 import { useAlert } from "../../../components/ui/AlertDialog";
 import { authedFetch, useApi } from "../../../lib/useApi";
 import { uploadPunchPhoto } from "../../../lib/punchPhoto";
+import { currentPosition } from "../../../lib/geolocate";
 
 /**
  * §9 Live — DESIGN_PROMPT §3.4.
@@ -34,11 +36,16 @@ interface Attendance {
     workedMinutes: number;
     dayStatus: string;
     liveStatus: string;
+    /** What they said about arriving late. `editable` is true for today only. */
+    lateReason: { text: string; at: string; editable: boolean } | null;
   }[];
 }
 
 interface Rules {
   requireFacePunch?: boolean;
+  /** The half-day cutoff and the company's zone — what makes an arrival "late". */
+  halfDayAfter?: string;
+  timezone?: string;
   geofence: {
     label: string;
     lat: number;
@@ -148,19 +155,18 @@ export default function EmployeeLivePage() {
 
   const today = (data?.rows ?? []).find((row) => row.workDate === data?.today);
 
-  async function punch(direction: "in" | "out") {
-    if (!("geolocation" in navigator)) {
-      throw new Error(
-        "This device cannot report its location, so attendance cannot be recorded here.",
-      );
-    }
-
-    const position = await new Promise<GeolocationPosition>((resolve, reject) =>
-      navigator.geolocation.getCurrentPosition(resolve, reject, {
-        enableHighAccuracy: true,
-        timeout: 15_000,
-      }),
-    );
+  async function punch(direction: "in" | "out", lateReason?: string) {
+    /*
+     * Through `currentPosition`, which is what makes a refusal readable.
+     *
+     * The raw call rejects with a GeolocationPositionError — not an Error — so every
+     * permission refusal, dead GPS and timeout arrived at the dialog as "An unexpected
+     * error occurred" with no code and nothing to act on. It also accepts the recent
+     * fix the watch below already has, rather than demanding a fresh one: on a late
+     * check-in the punch happens a minute after the tap, and a cold high-accuracy fix
+     * inside fifteen seconds is exactly the request that fails.
+     */
+    const position = await currentPosition();
 
     /**
      * The face check sits BETWEEN the location fix and the punch.
@@ -197,6 +203,12 @@ export default function EmployeeLivePage() {
           },
           clientEventId: crypto.randomUUID(),
           punchedAt: new Date().toISOString(),
+          /*
+           * Sent WITH the punch, never after it. The reason is durable exactly as the
+           * punch is — one request, one outbox row — so a connection that dies between
+           * them cannot leave a half day with nothing said about it.
+           */
+          ...(lateReason ? { lateReason } : {}),
           ...(verdict
             ? {
                 face: {
@@ -268,8 +280,29 @@ export default function EmployeeLivePage() {
         firstIn={today?.firstIn ? new Date(today.firstIn) : null}
         lastOut={today?.lastOut ? new Date(today.lastOut) : null}
         workedMinutes={today?.workedMinutes ?? 0}
+        /*
+         * What makes an arrival late, from the company's rules rather than this
+         * device's idea of the working day. Both fields or neither: a cutoff read in
+         * the browser's zone is how somebody two hours ahead gets asked to explain a
+         * morning they were early for.
+         */
+        halfDayAfter={rules.data?.halfDayAfter ?? null}
+        timezone={rules.data?.timezone ?? data?.timezone ?? null}
+        lateReason={today?.lateReason?.text ?? null}
         onPunch={punch}
       />
+
+      {/* The account they gave this morning, and the day-long window to fix its
+          wording. Nothing is rendered when there is none: most days are not late, and
+          an empty "Reason" panel on every one of them would teach people to stop
+          reading the place the real one appears. */}
+      {today?.lateReason && (
+        <TodayReason
+          attendanceId={today.id}
+          reason={today.lateReason}
+          onSaved={reload}
+        />
+      )}
 
       {/*
         Says what will happen before it happens, so the camera is never a surprise —
@@ -324,6 +357,74 @@ export default function EmployeeLivePage() {
         }}
       />
     </div>
+  );
+}
+
+/**
+ * Today's late reason, as it stands, with the day-long window to correct the wording.
+ *
+ * SHOWN BACK TO THEM AT ALL because a sentence typed into a sheet that then vanishes is
+ * one nobody can check they got right — and this one is read by their employer beside a
+ * deduction. Seeing it on the page is also the only way somebody discovers a typo in
+ * time to do anything about it.
+ *
+ * The Edit control disappears at midnight, on the SERVER's `editable` rather than a
+ * date this browser worked out. The route refuses an older day either way; hiding the
+ * button is the courtesy, and the RLS policy is the control.
+ */
+function TodayReason({
+  attendanceId,
+  reason,
+  onSaved,
+}: {
+  attendanceId: string;
+  reason: { text: string; at: string; editable: boolean };
+  onSaved: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const alert = useAlert();
+
+  const save = async (text: string) => {
+    setSaving(true);
+    await alert.run(async () => {
+      await authedFetch(`/me/attendance/${attendanceId}/late-reason`, {
+        method: "PUT",
+        body: { reason: text },
+      });
+      setEditing(false);
+      onSaved();
+    });
+    setSaving(false);
+  };
+
+  return (
+    <Card
+      title="Your reason for today"
+      actions={
+        reason.editable ? (
+          <Button variant="secondary" onClick={() => setEditing(true)}>
+            Edit
+          </Button>
+        ) : undefined
+      }
+    >
+      <p className="text-body italic text-ink2">&ldquo;{reason.text}&rdquo;</p>
+      <p className="mt-2 text-label text-ink3">
+        {reason.editable
+          ? "Your employer can see this. You can change the wording until the end of today."
+          : "Recorded with your check-in. The day has ended, so this is now permanent."}
+      </p>
+
+      <LateReasonSheet
+        open={editing}
+        mode="edit"
+        initial={reason.text}
+        busy={saving}
+        onCancel={() => setEditing(false)}
+        onSubmit={(text) => void save(text)}
+      />
+    </Card>
   );
 }
 

@@ -4,6 +4,7 @@ import {
   EmployeeSelfUpdateRequest,
   FaceEnrolRequest,
   IsoDate,
+  LateReasonRequest,
   LeaveRequestCreate,
   PhotoChangeRequestCreate,
 } from '@liveattendance/shared';
@@ -16,7 +17,7 @@ import {
   type Storage,
 } from '../services/storage.service.js';
 import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
-import { localDayOfWeek } from '../services/attendance.service.js';
+import { endOfMonth, localDayOfWeek } from '../services/attendance.service.js';
 import { localDateFor } from '../services/company.service.js';
 import { loadRules, type RulesCache } from '../services/rules.service.js';
 import { daysInMonth } from '../services/payroll.service.js';
@@ -783,9 +784,15 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
                 -- a URL per row would sign a month of photos to draw one icon.
                 EXISTS (SELECT 1 FROM punches p
                          WHERE p.attendance_id = a.id AND p.photo_key IS NOT NULL)
-                  AS has_photo
+                  AS has_photo,
+                -- What THEY said about arriving late, in their own words. On their own
+                -- history because a person is entitled to read the account of their day
+                -- that their employer is reading — and because on today's row it is the
+                -- thing the Live screen offers to correct.
+                lr.reason AS late_reason, lr.updated_at AS late_reason_at
            FROM attendance a
            LEFT JOIN users e ON e.id = a.edited_by
+           LEFT JOIN late_reasons lr ON lr.attendance_id = a.id
           WHERE a.user_id = $3 AND a.work_date BETWEEN $1 AND $2
           ORDER BY a.work_date DESC`,
         [from, to, tenant.userId],
@@ -806,6 +813,18 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           isLate: row.is_late,
           lateByMinutes: row.late_by_minutes,
           hasPhoto: row.has_photo as boolean,
+          /*
+           * `editable` says whether the WORDING can still be changed, and it is the
+           * same answer the self_edits policy gives: today, and nothing else. A UI
+           * hint only — the database is what refuses.
+           */
+          lateReason: row.late_reason
+            ? {
+                text: row.late_reason as string,
+                at: new Date(row.late_reason_at).toISOString(),
+                editable: row.work_date === today,
+              }
+            : null,
           // Corrections are visible to the affected employee, with the reason —
           // that is what makes owner edits accountable rather than silent.
           edited: row.edited_at
@@ -821,6 +840,105 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         })),
       };
     });
+  });
+
+  /**
+   * Changing what you said about arriving late — TODAY ONLY.
+   *
+   * The reason itself is written by the check-in that needed it, so this route is not
+   * how one is normally created: it is how somebody fixes the sentence they typed in a
+   * hurry at the door, while the day is still running.
+   *
+   * IT UPSERTS RATHER THAN UPDATES, for the one case where nothing is there to edit: a
+   * punch that reached the outbox during an outage and has not drained yet leaves the
+   * day with no row at all. `INSERT ... SELECT FROM attendance` takes company_id,
+   * user_id and work_date FROM THE ATTENDANCE ROW, so none of the three can be supplied
+   * by the caller and pointed somewhere else.
+   *
+   * THE WINDOW IS THE DATABASE'S, not this handler's. `self_edits` on late_reasons is
+   * what refuses yesterday, whatever any route later does with this table. The checks
+   * below exist so the person gets a sentence that says which of the two things was
+   * wrong — an RLS refusal arrives as a bare 42501, which the error handler can only
+   * render as "You do not have permission to do that."
+   */
+  fastify.put('/me/attendance/:id/late-reason', approved, async (req) => {
+    const { tenant, company } = context(req);
+    const { id } = req.params as { id: string };
+    const body = LateReasonRequest.parse(req.body);
+    const today = localDateFor(company.timezone);
+    const who = await actor(req);
+
+    const saved = await fastify.withTenant(tenant, async (client) => {
+      // Named user_id as well as leaning on RLS — see the note at the top of this file.
+      // `self_or_owner` stops narrowing for an owner, and an owner is an employee of
+      // their own company, so without this an owner could rewrite a colleague's words.
+      const { rows: day } = await client.query<{ work_date: string }>(
+        `SELECT work_date::text AS work_date FROM attendance
+          WHERE id = $1 AND user_id = $2`,
+        [id, tenant.userId],
+      );
+
+      const workDate = day[0]?.work_date;
+      if (!workDate) return { code: 'NOT_FOUND' as const };
+      if (workDate !== today) return { code: 'WINDOW_CLOSED' as const };
+
+      const { rows: previous } = await client.query<{ reason: string }>(
+        `SELECT reason FROM late_reasons WHERE attendance_id = $1`,
+        [id],
+      );
+
+      const { rows } = await client.query<{ reason: string; updated_at: string }>(
+        `INSERT INTO late_reasons (company_id, attendance_id, user_id, work_date, reason)
+         SELECT a.company_id, a.id, a.user_id, a.work_date, $2
+           FROM attendance a
+          WHERE a.id = $1
+         ON CONFLICT (attendance_id) DO UPDATE
+            SET reason = EXCLUDED.reason, updated_at = now()
+         RETURNING reason, updated_at`,
+        [id, body.reason],
+      );
+
+      const row = rows[0];
+      if (!row) return { code: 'NOT_FOUND' as const };
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: who.role,
+        // Its own action rather than attendance.reason.set: that one is the OWNER
+        // writing about somebody's day, and an auditor must be able to tell the two
+        // apart without reading the text to guess who wrote it.
+        action: 'attendance.late_reason.set',
+        entity: 'attendance',
+        entityId: id,
+        before: { reason: previous[0]?.reason ?? null },
+        after: { reason: row.reason, workDate },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return { code: 'OK' as const, reason: row.reason, at: row.updated_at };
+    });
+
+    if (saved.code === 'NOT_FOUND') {
+      throw new AppError(404, 'NOT_FOUND', 'No such attendance record.');
+    }
+    if (saved.code === 'WINDOW_CLOSED') {
+      throw new AppError(
+        403,
+        'LATE_REASON_WINDOW_CLOSED',
+        'A reason can only be changed on the day it was given. Ask your employer if an ' +
+          'earlier day needs correcting.',
+      );
+    }
+
+    return {
+      lateReason: {
+        text: saved.reason,
+        at: new Date(saved.at).toISOString(),
+        editable: true,
+      },
+    };
   });
 
   // -------------------------------------------------------------------------
@@ -862,6 +980,271 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       }
       throw err;
     }
+  });
+
+  /**
+   * -------------------------------------------------------------------------
+   * Holidays — the days the office is shut, from the staff side.
+   * -------------------------------------------------------------------------
+   *
+   * READ-ONLY, and readable at all because of migration 0008. 0003 had written
+   * `owner_writes … FOR ALL`, which includes SELECT, so holidays were invisible to
+   * everybody but the owner — and the damage was not cosmetic: markAbsent read zero
+   * rows and marked the whole company absent on every festival. 0008 narrowed it to the
+   * writes, which is all it ever meant, and these two routes are what that fix was for.
+   *
+   * BOTH CONSOLES CALL THESE. `/owner/holidays` carries `recordedDays` and exists to be
+   * edited; this is the same table asked a different question — when is the office shut
+   * — and the owner's own banner reads it here rather than through the editor, because
+   * an owner wants the reminder as much as anybody.
+   */
+  fastify.get('/me/holidays', approved, async (req) => {
+    const { tenant, company } = context(req);
+    const { year } = req.query as { year?: string };
+
+    // A year at a time, the unit a calendar is planned in. The company's local year,
+    // not the browser's — a device west of the office would open on the wrong one.
+    const chosen = /^\d{4}$/.test(year ?? '')
+      ? year
+      : localDateFor(company.timezone).slice(0, 4);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        `SELECT id, holiday_date::text AS date, name, holiday_type, is_paid
+           FROM holidays
+          WHERE holiday_date BETWEEN $1 AND $2
+          ORDER BY holiday_date`,
+        [`${chosen}-01-01`, `${chosen}-12-31`],
+      );
+
+      return {
+        year: chosen,
+        today: localDateFor(company.timezone),
+        holidays: rows.map((row) => ({
+          id: row.id,
+          date: row.date,
+          name: row.name,
+          holidayType: row.holiday_type,
+          isPaid: row.is_paid,
+        })),
+      };
+    });
+  });
+
+  /**
+   * -------------------------------------------------------------------------
+   * Announcements — the board, from the side that has to read it.
+   * -------------------------------------------------------------------------
+   *
+   * Live ones first, then whatever has expired in the last month — an employee who
+   * remembers being told something last week must be able to find it after it comes off
+   * the board, and a notice with no history is one nobody can be held to.
+   *
+   * WHAT IT DOES NOT RETURN is anything addressed to somebody else. That is not a WHERE
+   * clause here; it is `visible_to_me` on the table (0018), so a route written later
+   * cannot forget it.
+   */
+  fastify.get('/me/announcements', approved, async (req) => {
+    const { tenant, company } = context(req);
+    const today = localDateFor(company.timezone);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        `SELECT a.id, a.title, a.body, a.urgent,
+                a.starts_on::text AS starts_on, a.ends_on::text AS ends_on,
+                u.name AS written_by, a.updated_at,
+                r.read_at
+           FROM announcements a
+           JOIN users u ON u.id = a.written_by
+           -- The caller's own receipt, and only theirs — self_or_owner on the reads
+           -- table means this join cannot widen into somebody else's.
+           LEFT JOIN announcement_reads r
+                  ON r.announcement_id = a.id AND r.user_id = $2
+          WHERE a.starts_on <= $1 AND a.ends_on >= $1::date - 30
+          ORDER BY (a.ends_on >= $1) DESC, a.starts_on DESC, a.created_at DESC`,
+        [today, tenant.userId],
+      );
+
+      return {
+        today,
+        announcements: rows.map((row) => ({
+          id: row.id,
+          title: row.title,
+          body: row.body,
+          urgent: row.urgent,
+          startsOn: row.starts_on,
+          endsOn: row.ends_on,
+          writtenBy: row.written_by,
+          updatedAt: new Date(row.updated_at).toISOString(),
+          expired: row.ends_on < today,
+          readAt: row.read_at ? new Date(row.read_at).toISOString() : null,
+        })),
+      };
+    });
+  });
+
+  /**
+   * "I have read this."
+   *
+   * IDEMPOTENT, and written by the reader alone. `self_marks` on the table refuses a
+   * receipt for anybody but the caller, which is the whole reason the count on the
+   * owner's screen is worth printing: the person it persuades cannot write it.
+   *
+   * A receipt for a notice the caller cannot see inserts nothing — the SELECT it is
+   * built from returns no row under `visible_to_me` — so this cannot be used to find
+   * out whether a given id exists.
+   */
+  fastify.post('/me/announcements/:id/read', approved, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+
+    const marked = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ read_at: string }>(
+        `INSERT INTO announcement_reads (company_id, announcement_id, user_id)
+         SELECT a.company_id, a.id, $2 FROM announcements a WHERE a.id = $1
+         ON CONFLICT (announcement_id, user_id) DO NOTHING
+         RETURNING read_at`,
+        [id, tenant.userId],
+      );
+
+      if (rows[0]) return rows[0].read_at;
+
+      // DO NOTHING returns no row for a receipt that already existed, which is not the
+      // same as one that could not be written. Reading it back tells the two apart.
+      const { rows: existing } = await client.query<{ read_at: string }>(
+        `SELECT read_at FROM announcement_reads
+          WHERE announcement_id = $1 AND user_id = $2`,
+        [id, tenant.userId],
+      );
+      return existing[0]?.read_at ?? null;
+    });
+
+    if (!marked) throw new AppError(404, 'NOT_FOUND', 'No such announcement.');
+
+    return { ok: true, readAt: new Date(marked).toISOString() };
+  });
+
+  /**
+   * THE ONE STRIP ACROSS THE TOP OF BOTH CONSOLES — everything that competes for it,
+   * and the decision about which wins, in a single request.
+   *
+   * WHY THE PRIORITY IS DECIDED HERE. Every banner added to a page devalues the ones
+   * already on it: two strips stacked above every screen and people learn to scroll
+   * past both, including the one that was working. So the slot holds AT MOST ONE thing,
+   * and the ranking is a rule rather than a race between two components — an urgent
+   * unread notice outranks a holiday reminder, because a holiday is on the calendar and
+   * a burst pipe is not.
+   *
+   * It also has to be decided where "today" is known. That is `companies.timezone`, and
+   * a phone in another zone must not be told the office is shut a day early.
+   *
+   * HOLIDAYS: TWO DAYS' NOTICE, AND NOT A DAY LONGER. Worth knowing while there is
+   * still time to arrange around it; a strip naming one three weeks out is chrome. The
+   * window closes at the END of the holiday itself — a banner that vanished at midnight
+   * on the morning of the festival would be missing on the one day it describes.
+   *
+   * ANNOUNCEMENTS: urgent and UNREAD. Once somebody has read it, it belongs on the
+   * board, not across the top of every page they open for the rest of the week.
+   */
+  fastify.get('/me/notices', approved, async (req) => {
+    const { tenant, company } = context(req);
+    const today = localDateFor(company.timezone);
+
+    return fastify.withTenant(tenant, async (client) => {
+      /**
+       * THE STRIP AND THE BELL, FROM ONE QUERY — what is waiting for this person.
+       *
+       * It was two: one for the urgent notice and one for the count. They ran on the
+       * hottest read in the app — every console page fetches this, and both shells poll
+       * it every minute — and, worse, THEY DISAGREED. The strip's query leaned on RLS
+       * for "is this mine to see", and `visible_to_me` grants an owner EVERY notice in
+       * the company, so an owner got the banner for a notice addressed to three named
+       * people, and for notices they had written themselves, while their bell counted
+       * neither. One query cannot drift from itself.
+       *
+       * `count(*) OVER ()` with `LIMIT 1` is what makes it one: window functions are
+       * computed over the whole result set BEFORE the limit applies, so this returns
+       * the top row and the true total of everything behind it.
+       *
+       * `ORDER BY urgent DESC` puts the strip's candidate first; if the first row is
+       * not urgent then nothing is, and the strip falls through to the holidays.
+       *
+       * THE AUDIENCE CLAUSE IS FOR THE OWNER and is not redundant with RLS, which shows
+       * them everything. `written_by <> $2` is the same shape of rule: a bell that
+       * pesters somebody to read their own words is one they will silence.
+       */
+      const { rows: waiting } = await client.query<{
+        id: string;
+        title: string;
+        body: string;
+        urgent: boolean;
+        written_by: string;
+        unread_total: string;
+      }>(
+        `SELECT a.id, a.title, a.body, a.urgent, u.name AS written_by,
+                count(*) OVER () AS unread_total
+           FROM announcements a
+           JOIN users u ON u.id = a.written_by
+           LEFT JOIN announcement_reads r
+                  ON r.announcement_id = a.id AND r.user_id = $2
+          WHERE a.starts_on <= $1 AND a.ends_on >= $1
+            AND r.read_at IS NULL
+            AND a.written_by <> $2
+            AND (a.audience = 'everyone'
+                 OR EXISTS (SELECT 1 FROM announcement_recipients ar
+                             WHERE ar.announcement_id = a.id AND ar.user_id = $2))
+          ORDER BY a.urgent DESC, a.starts_on DESC, a.created_at DESC
+          LIMIT 1`,
+        [today, tenant.userId],
+      );
+
+      const { rows: holidays } = await client.query(
+        `SELECT id, holiday_date::text AS date, name, is_paid,
+                -- Whole days between today and the holiday: 0 today, 1 tomorrow. Done
+                -- in SQL because it is date subtraction, which JavaScript cannot do
+                -- without inventing an instant and a zone to put it in.
+                (holiday_date - $1::date) AS days_away
+           FROM holidays
+          WHERE holiday_date BETWEEN $1::date AND $1::date + 2
+          ORDER BY holiday_date`,
+        [today],
+      );
+
+      /*
+       * The top row is the strip's candidate ONLY IF IT IS URGENT. The ordering puts
+       * urgent first, so a non-urgent row here means there is nothing urgent waiting —
+       * those belong on the board, not across the top of every page for a week.
+       */
+      const top = waiting[0];
+      const notice = top?.urgent ? top : undefined;
+
+      return {
+        today,
+        timezone: company.timezone,
+        /** What the bell in the navigation shows. 0 draws no badge at all. */
+        unread: Number(top?.unread_total ?? 0),
+        /*
+         * Non-null when the strip belongs to a notice. The client does not choose
+         * between the two fields — it renders `announcement` if it is there and the
+         * holidays otherwise — so the ranking cannot drift between the two consoles.
+         */
+        announcement: notice
+          ? {
+              id: notice.id,
+              title: notice.title,
+              body: notice.body,
+              writtenBy: notice.written_by,
+            }
+          : null,
+        holidays: holidays.map((row) => ({
+          id: row.id,
+          date: row.date,
+          name: row.name,
+          isPaid: row.is_paid,
+          daysAway: Number(row.days_away),
+        })),
+      };
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -989,19 +1372,6 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       };
     });
   });
-}
-
-/**
- * The last calendar day of the month a date falls in.
- *
- * `Date.UTC(y, m, 0)` is the zeroth day of the FOLLOWING month, which is the last of
- * this one — and it knows about February. In UTC throughout, so no host zone can shift
- * a day key: these are calendar facts, not instants.
- */
-function endOfMonth(date: string): string {
-  const [year = '2000', month = '01'] = date.split('-');
-  const last = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
-  return `${year}-${month}-${String(last).padStart(2, '0')}`;
 }
 
 /** Kept for the dashboard's money formatting contract. */

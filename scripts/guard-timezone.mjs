@@ -44,6 +44,16 @@ const ALLOWED = [
   /(^|[\\/])tests[\\/]/,
 ];
 
+/**
+ * Every file under `dir`, depth first.
+ *
+ * The return type is annotated because the function RECURSES: TypeScript cannot infer a
+ * generator's type from a body that yields from itself, and without this it gives up
+ * with an implicit `any` (TS7023) rather than guessing.
+ *
+ * @param {string} dir
+ * @returns {Generator<string>}
+ */
 function* walk(dir) {
   for (const entry of readdirSync(dir)) {
     if (SKIP_DIRS.has(entry)) continue;
@@ -53,6 +63,7 @@ function* walk(dir) {
   }
 }
 
+/** @type {{ file: string; line: number; zone: string }[]} */
 const violations = [];
 
 for (const file of walk(ROOT)) {

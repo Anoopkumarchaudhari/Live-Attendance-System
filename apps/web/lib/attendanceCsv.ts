@@ -38,6 +38,15 @@ export interface ExportableAttendanceRow {
     reason: string | null;
   } | null;
   reason?: { text: string; by: string } | null;
+  /**
+   * The employee's own account of arriving late, given at check-in.
+   *
+   * A COLUMN OF ITS OWN rather than merged into `reason`. A spreadsheet is where an
+   * owner reconciles a month, and "who said this" is exactly the distinction that gets
+   * lost once two authors' sentences share a cell — the owner's note is the company's
+   * position, this is the employee's.
+   */
+  lateReason?: { text: string } | null;
 }
 
 const STATUS_WORD: Record<string, string> = {
@@ -73,7 +82,10 @@ export function attendanceCsv(
     ...(withEmployee ? ['Employee code', 'Name', 'Department'] : []),
     'Check in',
     'Check out',
-    'Hours',
+    // Named for what the cell contains, because it is no longer what the screen shows:
+    // 8.5 here, 08:30 there. A column headed "Hours" holding 8.5 beside a table
+    // reading 08:30 is the kind of difference somebody finds while reconciling.
+    'Hours (decimal)',
     'Status',
     'Late by (min)',
     // The correction, spread across columns rather than packed into one sentence: an
@@ -83,6 +95,7 @@ export function attendanceCsv(
     'Corrected time',
     'Correction reason',
     'Day reason',
+    'Late reason (employee)',
   ];
 
   const body = rows.map((row) => [
@@ -93,7 +106,19 @@ export function attendanceCsv(
       : []),
     formatTime(row.firstIn),
     formatTime(row.lastOut),
-    // One decimal, matching the HRS column. A number, not a string, so it sums.
+    /*
+     * DECIMAL HOURS, DELIBERATELY DIFFERENT FROM THE SCREEN, which now prints hh:mm.
+     *
+     * This column exists to be summed. `=SUM(H2:H32)` over 8.5 and 7.25 gives 15.75;
+     * over "08:30" and "07:15" Excel and Sheets guess — sometimes times, sometimes
+     * text, depending on the machine's locale — and a payroll total that depends on
+     * which laptop opened the file is worse than one nobody can read at a glance.
+     *
+     * The screen and the sheet answer different questions: "how long was Tuesday" wants
+     * 08:30, "what do the month's hours come to" wants a number. Anyone reconciling the
+     * two multiplies by sixty, which is a conversion a spreadsheet does and a person
+     * reading a table should not have to.
+     */
     (row.workedMinutes / 60).toFixed(1),
     STATUS_WORD[row.dayStatus] ?? row.dayStatus,
     row.isLate ? (row.lateByMinutes ?? 0) : 0,
@@ -105,6 +130,7 @@ export function attendanceCsv(
     row.edited?.newValue ? formatTime(row.edited.newValue) : '',
     row.edited?.reason ?? '',
     row.reason?.text ?? '',
+    row.lateReason?.text ?? '',
   ]);
 
   return toCsv([header, ...body]);

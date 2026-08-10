@@ -1022,3 +1022,208 @@ describe('the owner directory stays in step with users', () => {
     expect(stale.rows[0].n).toBe(0);
   });
 });
+
+/**
+ * Forgotten passwords.
+ *
+ * THE HAPPY PATH IS THE LEAST INTERESTING PART. A reset route is a way in, so what is
+ * asserted below is mostly what it refuses to say and what it takes away: it must not
+ * reveal whether an account exists, it must not accept a code twice, and it must end
+ * every session the old password could still be holding open — which is the entire
+ * point of resetting it.
+ */
+describe('forgotten passwords', () => {
+  const NEW_PASSWORD = 'a-brand-new-long-password';
+
+  /** A company of this block's own, so resetting a password cannot disturb other tests. */
+  let companyCode = '';
+  const ownerEmail = 'reset-owner@alpha.test';
+  const staffEmail = 'reset-staff@alpha.test';
+
+  beforeAll(async () => {
+    await signUpOwner(ownerEmail, 'Reset Works');
+
+    const { rows } = await h.superuser.query(
+      `SELECT id, company_code FROM companies WHERE name = 'Reset Works'`,
+    );
+    companyCode = rows[0].company_code;
+
+    const { rows: hash } = await h.superuser.query(
+      `SELECT password_hash FROM users WHERE email = $1`,
+      [ownerEmail],
+    );
+    await h.superuser.query(
+      `INSERT INTO users (company_id, role, status, name, email, password_hash)
+       VALUES ($1, 'employee', 'approved', 'Reset Staff', $2, $3)`,
+      [rows[0].id, staffEmail, hash[0].password_hash],
+    );
+  });
+
+  const forgot = (payload: Record<string, unknown>) =>
+    h.inject({ method: 'POST', url: '/api/auth/password/forgot', payload });
+
+  const reset = (payload: Record<string, unknown>) =>
+    h.inject({ method: 'POST', url: '/api/auth/password/reset', payload });
+
+  /**
+   * Asks for a code and returns the one that was actually emailed.
+   *
+   * THE DELETE IS THE POINT. `issueOtp` holds a 60-second cooldown per address, and
+   * /password/forgot deliberately says NOTHING when it trips one — reporting "you asked
+   * too recently" for a real address and a bland 200 for an unknown one is precisely
+   * the oracle that route is shaped to avoid. So back to back in a test, the second
+   * request sends no mail and `latestOtpFor` hands back the previous, already-consumed
+   * code. Clearing the challenge rows is how a test says "a minute has passed" without
+   * sleeping through one.
+   */
+  const codeFor = async (email: string, payload: Record<string, unknown>) => {
+    await h.superuser.query(`DELETE FROM otp_challenges WHERE email = $1`, [email]);
+    const asked = await forgot(payload);
+    expect(asked.statusCode, asked.body).toBe(200);
+    return latestOtpFor(h, email);
+  };
+
+  it('ANSWERS AN UNKNOWN EMAIL EXACTLY AS IT ANSWERS A REAL ONE', async () => {
+    /*
+     * The property the whole route is shaped around. A different status or a different
+     * sentence here is a free membership oracle — run a leaked email list through it
+     * and learn who works at this company, or whether the company uses the product.
+     */
+    const real = await forgot({ email: ownerEmail });
+    const fake = await forgot({ email: 'nobody-at-all@nowhere.test' });
+
+    expect(real.statusCode).toBe(fake.statusCode);
+    expect(real.json()).toEqual(fake.json());
+    expect(real.json().message).toMatch(/if that account exists/i);
+  });
+
+  it('emails a code and lets the owner set a new password with it', async () => {
+    const done = await reset({
+      email: ownerEmail,
+      code: await codeFor(ownerEmail, { email: ownerEmail }),
+      newPassword: NEW_PASSWORD,
+    });
+    expect(done.statusCode, done.body).toBe(200);
+
+    // The new password works…
+    const signIn = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner',
+      payload: { email: ownerEmail, password: NEW_PASSWORD },
+    });
+    expect(signIn.statusCode, signIn.body).toBe(200);
+    expect(signIn.json().mfaRequired).toBe(true);
+
+    // …and the old one does not.
+    const stale = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner',
+      payload: { email: ownerEmail, password: OWNER_PASSWORD },
+    });
+    expect(stale.statusCode).toBe(401);
+  });
+
+  it('will not accept the same code twice', async () => {
+    // Single use, enforced by the challenge being consumed. A replayable reset code is
+    // a password that lives in an inbox until someone reads it.
+    const code = await codeFor(ownerEmail, { email: ownerEmail });
+
+    const first = await reset({ email: ownerEmail, code, newPassword: NEW_PASSWORD });
+    expect(first.statusCode, first.body).toBe(200);
+
+    const second = await reset({
+      email: ownerEmail,
+      code,
+      newPassword: 'yet-another-long-password',
+    });
+    expect(second.statusCode).toBe(400);
+    expect(second.json().error.code).toBe('OTP_INCORRECT');
+  });
+
+  it('REVOKES EVERY EXISTING SESSION', async () => {
+    /*
+     * THE POINT OF A RESET. It exists for the case where somebody else has the
+     * password — and if their session survives it, the reset protected nobody from the
+     * one thing it is for.
+     */
+    const staffLogin = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: { email: staffEmail, password: OWNER_PASSWORD, companyCode },
+    });
+    expect(staffLogin.statusCode, staffLogin.body).toBe(200);
+    const cookie = staffLogin.cookies.find((c) => c.name === 'la_refresh');
+    expect(cookie).toBeTruthy();
+
+    // That session works right now.
+    const before = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: cookie?.value ?? '' },
+    });
+    expect(before.statusCode, before.body).toBe(200);
+
+    const done = await reset({
+      email: staffEmail,
+      companyCode,
+      code: await codeFor(staffEmail, { email: staffEmail, companyCode }),
+      newPassword: NEW_PASSWORD,
+    });
+    expect(done.statusCode, done.body).toBe(200);
+
+    // And now it does not — the signature still verifies, the session row does not.
+    const after = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: cookie?.value ?? '' },
+    });
+    expect(after.statusCode).toBe(401);
+    expect(after.json().error.code).toBe('SESSION_REVOKED');
+  });
+
+  it('needs the company code for an employee, whose email is not unique', async () => {
+    // Without one the lookup goes through owner_directory, which holds owners only —
+    // so a staff address resolves to nothing and no code is sent. Same bland answer.
+    const res = await forgot({ email: staffEmail });
+    expect(res.statusCode).toBe(200);
+
+    const attempted = await reset({
+      email: staffEmail,
+      code: '000000',
+      newPassword: 'should-not-work-at-all',
+    });
+    expect(attempted.statusCode).toBe(400);
+  });
+
+  it('clears a lockout, because the mailbox answered the question the lock was asking', async () => {
+    for (let i = 0; i < 6; i++) {
+      await h.inject({
+        method: 'POST',
+        url: '/api/auth/login/employee',
+        payload: { email: staffEmail, password: 'wrong-password-entirely', companyCode },
+      });
+    }
+    const locked = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: { email: staffEmail, password: NEW_PASSWORD, companyCode },
+    });
+    expect(locked.statusCode, 'the fixture must actually be locked out').toBe(423);
+
+    const done = await reset({
+      email: staffEmail,
+      companyCode,
+      code: await codeFor(staffEmail, { email: staffEmail, companyCode }),
+      newPassword: 'a-third-long-enough-password',
+    });
+    expect(done.statusCode, done.body).toBe(200);
+
+    const signIn = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: { email: staffEmail, password: 'a-third-long-enough-password', companyCode },
+    });
+    // Otherwise the reset tells somebody to wait an hour with the password they just set.
+    expect(signIn.statusCode, signIn.body).toBe(200);
+  });
+});

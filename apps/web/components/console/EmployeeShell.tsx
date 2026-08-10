@@ -1,7 +1,8 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { NoticeBanner, type Notices } from "./NoticeBanner";
 import {
   AppShell,
   ShellLoading,
@@ -25,6 +26,11 @@ const NAV: readonly NavItem[] = [
   { href: "/employee/live", label: "Live", icon: "live" },
   { href: "/employee/salary", label: "Salary", icon: "salary" },
   { href: "/employee/rules", label: "Rules", icon: "rules" },
+  // Beside Rules for the same reason it sits there in the owner's nav: both answer
+  // "what am I judged by" rather than "what happened". A holiday is the one entry on
+  // that list somebody looks up to plan around rather than to settle an argument.
+  { href: "/employee/holidays", label: "Holidays", icon: "holidays" },
+  { href: "/employee/announcements", label: "Notices", icon: "announcements" },
   { href: "/employee/profile", label: "Profile", icon: "profile" },
 ];
 
@@ -40,6 +46,9 @@ const PRIMARY = NAV.find((item) => item.href === "/employee/live");
  * empty list without collapsing its layout.
  */
 const NAV_PENDING: readonly NavItem[] = [];
+
+/** How often the unread-notice count is re-read while the console is open. */
+const NOTICES_POLL_MS = 60_000;
 
 interface Me {
   user: {
@@ -60,6 +69,13 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<"loading" | "ready" | "signed-out">(
     "loading",
   );
+  /**
+   * What is waiting for this employee: the strip above the page AND the number on the
+   * bell, from ONE read. Two copies of the same payload — a poll here and a fetch inside
+   * the banner — cost a duplicate request per navigation and let the two disagree for up
+   * to a minute afterwards.
+   */
+  const [notices, setNotices] = useState<Notices & { unread: number } | null>(null);
 
   const onPendingPage = pathname === "/employee/pending";
 
@@ -104,15 +120,64 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
     };
   }, [router, onPendingPage]);
 
+  /**
+   * The number on the bell.
+   *
+   * POLLED, AND RE-READ ON EVERY NAVIGATION — the same shape the owner console uses for
+   * its Requests badge, and for the same two reasons. The interval catches a notice
+   * posted while somebody is on another screen; the pathname dependency is what makes
+   * the count drop as they leave the page they just read it on, rather than a minute
+   * later.
+   *
+   * `/me/notices` is the path the strip above the page already reads, and it carries
+   * `unread` so the badge needs no endpoint of its own. Failures are swallowed: this is
+   * decoration on the chrome, and a blipped network should cost the number rather than
+   * throw a dialog over the screen somebody is working on.
+   *
+   * A PENDING EMPLOYEE IS SKIPPED. The server refuses every console route for one, so
+   * this would be a guaranteed 403 behind a screen whose whole message is "you are not
+   * approved yet" — and they have no navigation to hang a badge on.
+   */
+  /**
+   * Re-reads the strip and the bell together — see the owner console for why this is a
+   * callback rather than a closure: the banner calls it after recording a receipt, so
+   * both surfaces settle in the same paint.
+   */
+  const refreshNotices = useCallback(
+    () =>
+      authedFetch<Notices & { unread: number }>("/me/notices")
+        .then(setNotices)
+        .catch(() => {}),
+    [],
+  );
+
+  useEffect(() => {
+    if (state !== "ready" || me?.status !== "approved") return;
+
+    void refreshNotices();
+    const timer = setInterval(() => void refreshNotices(), NOTICES_POLL_MS);
+    return () => clearInterval(timer);
+  }, [state, me?.status, pathname, refreshNotices]);
+
   if (state === "loading") return <ShellLoading />;
   if (state === "signed-out")
     return <ShellSignedOut loginHref="/employee/login" />;
 
   const pending = me?.status === "pending";
 
+  /*
+   * Attached here rather than in NAV, which is a module constant shared by every mount:
+   * a count written into it would follow the next session rendered in the same tab.
+   */
+  const navWithBadge = NAV.map((item) =>
+    item.href === "/employee/announcements" && (notices?.unread ?? 0) > 0
+      ? { ...item, badge: notices?.unread ?? 0 }
+      : item,
+  );
+
   return (
     <AppShell
-      nav={pending ? NAV_PENDING : NAV}
+      nav={pending ? NAV_PENDING : navWithBadge}
       pathname={pathname}
       tenantName={me?.name ?? ""}
       tenantSub={me?.companyName ?? ""}
@@ -123,6 +188,10 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
       showSync={!pending}
       // A pending employee has no nav, so no bar and nothing to raise into it.
       {...(PRIMARY && !pending ? { primary: PRIMARY } : {})}
+      // A pending employee has no console to put a strip above.
+      banner={
+        pending ? null : <NoticeBanner data={notices} onRead={() => void refreshNotices()} />
+      }
     >
       {children}
     </AppShell>

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { formatTime, useApi } from '../../../lib/useApi';
-import { formatDate, weekdayName } from '../../../lib/dates';
+import { formatDate, formatWorkedHours, weekdayName } from '../../../lib/dates';
 import {
   PeriodFilter,
   periodOf,
@@ -50,6 +50,8 @@ interface Payload {
     dayStatus: string;
     isLate: boolean;
     lateByMinutes: number;
+    /** What they themselves said about arriving late, on the day they said it. */
+    lateReason: { text: string; at: string; editable: boolean } | null;
     edited: {
       by: string | null;
       at: string;
@@ -121,6 +123,22 @@ function CorrectionChange({
 function CorrectionReason({ reason }: { reason: string | null }) {
   if (!reason) return null;
   return <span className="block italic">&ldquo;{reason}&rdquo;</span>;
+}
+
+/**
+ * What THEY said, on the morning they arrived late.
+ *
+ * Kept on their own history and not only on Live, because this is the screen somebody
+ * opens when a month's pay looks wrong. A half day with a deduction and no memory of why
+ * is the argument this whole feature exists to prevent, and it is only prevented if the
+ * sentence is still findable in November.
+ */
+function LateReason({ text }: { text: string }) {
+  return (
+    <span className="block text-label text-ink3">
+      You said: <span className="italic">&ldquo;{text}&rdquo;</span>
+    </span>
+  );
 }
 
 /** A letter alongside every colour, per §4. */
@@ -309,7 +327,8 @@ export default function EmployeeAttendancePage() {
                 <th scope="col" className="px-4 py-2.5">In</th>
                 <th scope="col" className="px-4 py-2.5">Out</th>
                 <th scope="col" className="px-4 py-2.5">Day</th>
-                <th scope="col" className="px-4 py-2.5">Hrs</th>
+                {/* HH:MM in the heading, so 08:30 is not read as half past eight. */}
+                <th scope="col" className="px-4 py-2.5">Hrs (h:m)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -323,6 +342,7 @@ export default function EmployeeAttendancePage() {
                     <span className="block text-label text-ink3">
                       {weekdayName(row.workDate)}
                     </span>
+                    {row.lateReason && <LateReason text={row.lateReason.text} />}
                     {row.edited && (
                       <span className="block text-label text-ink3">
                         Corrected by {row.edited.by ?? 'your employer'}
@@ -354,7 +374,7 @@ export default function EmployeeAttendancePage() {
                     </span>
                   </td>
                   <td className="px-4 py-3 text-ink3">
-                    {(row.workedMinutes / 60).toFixed(1)}
+                    {formatWorkedHours(row.workedMinutes)}
                   </td>
                 </tr>
               ))}
@@ -403,13 +423,19 @@ export default function EmployeeAttendancePage() {
                 </div>
                 <div>
                   <dt className="text-label uppercase tracking-[0.04em] text-ink3">
-                    Hours
+                    Hours (h:m)
                   </dt>
                   <dd className="tnum text-body text-ink">
-                    {(row.workedMinutes / 60).toFixed(1)}
+                    {formatWorkedHours(row.workedMinutes)}
                   </dd>
                 </div>
               </dl>
+
+              {row.lateReason && (
+                <p className="mt-2">
+                  <LateReason text={row.lateReason.text} />
+                </p>
+              )}
 
               {/* A correction is never hidden from the person it was made about, at
                   any screen size — that visibility is what makes an owner's edit

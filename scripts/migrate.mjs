@@ -124,7 +124,22 @@ for (const migration of pending) {
     );
     console.log('ok');
   } catch (err) {
-    console.error(`FAILED\n\n${err.message}\n`);
+    /*
+     * `err` is `unknown` — anything can be thrown — and reading `.message` off it
+     * blindly is how this prints "FAILED / undefined" on the one path where the message
+     * is the entire point. A migration fails against a real database, usually at 2am.
+     *
+     * `detail` is printed when the driver supplies one: for a DDL failure pg puts the
+     * useful half there — which constraint, which column, which existing row — and the
+     * `message` above it is often just "violates check constraint".
+     */
+    const reason = err instanceof Error ? err.message : String(err);
+    const detail =
+      err && typeof err === 'object' && 'detail' in err && err.detail
+        ? `\n${String(err.detail)}`
+        : '';
+
+    console.error(`FAILED\n\n${reason}${detail}\n`);
     await client.end();
     process.exit(1);
   }

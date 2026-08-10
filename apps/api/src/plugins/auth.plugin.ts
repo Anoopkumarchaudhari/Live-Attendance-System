@@ -106,7 +106,24 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
       // The company's local date, not the server's. Every RLS policy that compares
       // against a day reads this.
       today: localDateFor(company.timezone),
+      ...(claims.permissions ? { permissions: claims.permissions } : {}),
     };
+  }
+
+  /**
+   * WHICH CONSOLE AREA A REQUEST BELONGS TO — `/owner/attendance/x/evidence` ->
+   * 'attendance'.
+   *
+   * The permission list is deliberately the URL segment (see DELEGATE_AREAS), so this
+   * is a lookup rather than a table of mappings that could drift from the routes. A
+   * path with no second segment, or one nobody has named, returns null and is refused:
+   * an area the list has never heard of is not one anybody has been granted.
+   */
+  function areaOf(url: string): string | null {
+    // Query string off first, then the leading /api prefix the app is mounted under.
+    const path = (url.split('?')[0] ?? '').replace(/^\/api/, '');
+    const match = /^\/owner\/([^/]+)/.exec(path);
+    return match?.[1] ?? null;
   }
 
   /**
@@ -123,6 +140,36 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
 
     const tenant = req.tenant;
     if (!tenant) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+
+    /**
+     * A DELEGATE HAS NO ROW IN `users`, deliberately — see 0019. Their equivalent of
+     * "approved" is `delegates.is_active`, and it is read live for exactly the reason
+     * the user status is: an owner who disables an account expects that to bite on the
+     * next request, not whenever a fifteen-minute token happens to expire.
+     *
+     * Read under `withCompany`, whose 'system' context the `owner_or_system` policy
+     * admits. There is no owner in the picture at this point — the caller IS the
+     * delegate — so an owner-gated read would refuse the very check being made.
+     */
+    /**
+     * A DELEGATE HAS NO STAFF CONSOLE.
+     *
+     * `requireApproved` guards every /me/ route, and a delegate has no row in `users` —
+     * so "their own attendance" is a question with no answer. Before this those routes
+     * returned a cheerful 200 with an empty list, which reads as "you have no
+     * attendance recorded" rather than "this is not your console".
+     *
+     * `requireOwner` does NOT reach this branch: it checks a delegate itself, with
+     * `assertDelegateActive` below, precisely so the owner console can admit them while
+     * the staff console never does.
+     */
+    if (tenant.role === 'viewer') {
+      throw new AppError(
+        403,
+        'OWNER_CONSOLE_ONLY',
+        'This account can only use the owner console.',
+      );
+    }
 
     const cacheKey = `${tenant.companyId}:${tenant.userId}`;
 
@@ -166,11 +213,95 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
     }
   }
 
-  async function requireOwner(req: FastifyRequest): Promise<void> {
-    await requireApproved(req);
-    if (req.tenant?.role !== 'owner') {
-      throw new AppError(403, 'OWNER_ONLY', 'Only the company owner can do that.');
+  /**
+   * The owner console, and the one place a delegate is let into it.
+   *
+   * EVERY /owner ROUTE GOES THROUGH HERE, which is why the check lives here rather than
+   * being spread across forty route definitions as a second argument somebody will
+   * forget on the forty-first. Two rules, both narrow:
+   *
+   *   1. A delegate may only READ. Any method other than GET is refused outright — not
+   *      "refused unless permitted", refused. They have no write permission to grant.
+   *   2. A delegate may only read an area on their list. An unrecognised path is
+   *      refused too: a screen nobody has named cannot have been granted.
+   *
+   * Neither of these is the last line of defence. `app_is_owner()` is false for them at
+   * every write policy in the schema, and their transaction is opened READ ONLY, so a
+   * mistake here is caught twice more by PostgreSQL. That is deliberate — this function
+   * is the one a future edit is most likely to get wrong.
+   */
+  /**
+   * Is this delegate account still switched on?
+   *
+   * Read LIVE on every request, for the same reason a user's status is: an owner who
+   * turns an account off expects that to bite on the next request, not whenever a
+   * fifteen-minute token happens to lapse. Which screens they may see travels in the
+   * token instead — see the login — because changing scope is not an emergency and
+   * disabling an account is.
+   *
+   * Under `withCompany`, whose 'system' context the `owner_or_system` policy on
+   * delegates admits. There is no owner in the picture here: the caller IS the delegate,
+   * so an owner-gated read would refuse the very check being made.
+   */
+  async function assertDelegateActive(tenant: {
+    companyId: string;
+    userId: string;
+  }): Promise<void> {
+    const active = await fastify.withCompany(tenant.companyId, async (client) => {
+      const { rows } = await client.query<{ is_active: boolean }>(
+        `SELECT is_active FROM delegates WHERE id = $1`,
+        [tenant.userId],
+      );
+      return rows[0]?.is_active ?? false;
+    });
+
+    if (!active) {
+      throw new AppError(
+        403,
+        'ACCOUNT_NOT_ACTIVE',
+        'This account has been turned off. Ask the company owner about it.',
+      );
     }
+  }
+
+  async function requireOwner(req: FastifyRequest): Promise<void> {
+    /*
+     * A delegate is resolved and checked HERE rather than through requireApproved,
+     * which refuses them outright — the staff console is not theirs. Auth still has to
+     * have run, so requireAuth is called directly when it has not.
+     */
+    if (!req.tenant) await requireAuth(req);
+
+    if (req.tenant?.role === 'viewer') {
+      await assertDelegateActive(req.tenant);
+    } else {
+      await requireApproved(req);
+    }
+    const tenant = req.tenant;
+
+    if (tenant?.role === 'owner') return;
+
+    if (tenant?.role === 'viewer') {
+      if (req.method !== 'GET') {
+        throw new AppError(
+          403,
+          'READ_ONLY_ACCOUNT',
+          'This account can view but not change anything. Ask the owner to make this change.',
+        );
+      }
+
+      const area = areaOf(req.url);
+      if (!area || !tenant.permissions?.includes(area)) {
+        throw new AppError(
+          403,
+          'NOT_PERMITTED',
+          'This account has not been given access to that screen.',
+        );
+      }
+      return;
+    }
+
+    throw new AppError(403, 'OWNER_ONLY', 'Only the company owner can do that.');
   }
 
   // Fastify passes (request, reply) to a preHandler; these guards only ever need the

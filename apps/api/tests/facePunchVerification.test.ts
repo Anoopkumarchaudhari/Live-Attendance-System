@@ -95,6 +95,16 @@ const punch = (
       coords: { lat: 15.4909, lng: 73.8278, accuracy: 8 },
       clientEventId: crypto.randomUUID(),
       punchedAt: new Date().toISOString(),
+      /*
+       * ALWAYS SENT, because these punches happen at whatever time the suite runs and
+       * a check-in after the company's half-day cutoff is refused without one. The app
+       * behaves identically: it asks, then sends what it was given.
+       *
+       * It costs nothing on a punch that turns out to be punctual — the route discards
+       * a reason for a lateness that did not happen — so this makes the file
+       * time-of-day independent rather than passing before lunch and failing after it.
+       */
+      lateReason: 'Fixture punch, whatever the clock says when this suite runs.',
       ...(face
         ? {
             face: {
@@ -435,6 +445,10 @@ describe('the rule is on by default now', () => {
         coords: { lat: 15.4909, lng: 73.8278, accuracy: 8 },
         clientEventId: crypto.randomUUID(),
         punchedAt: new Date().toISOString(),
+        // This punch is stamped with the clock the suite runs on, and the late-reason
+        // gate is checked before the face one — so without this the assertion below
+        // would be about the time of day rather than about enrolment.
+        lateReason: 'Fixture punch, whatever the clock says when this suite runs.',
       },
     });
 

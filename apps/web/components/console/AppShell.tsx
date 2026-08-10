@@ -7,6 +7,7 @@ import { env } from "../../lib/env";
 import { SyncPill } from "./SyncPill";
 import { NAV_ICONS, type NavIconName } from "./NavIcons";
 import { SignOutButton } from "./SignOutButton";
+import { RailSettings } from "./RailSettings";
 import { Drawer } from "../ui/Drawer";
 import { InstallButton } from "../pwa/InstallButton";
 
@@ -81,6 +82,7 @@ export function AppShell({
   tenantLogoUrl = null,
   showSync = true,
   primary,
+  banner,
   children,
 }: {
   nav: readonly NavItem[];
@@ -108,6 +110,16 @@ export function AppShell({
    * where the item is drawn on a phone.
    */
   primary?: NavItem;
+  /**
+   * The strip above the page — the notice banner, or nothing.
+   *
+   * PASSED AS A NODE rather than fetched here, and that is what keeps this component
+   * presentational. It also stops the payload being fetched twice: the shells already
+   * read /me/notices for the bell's count, and a banner that fetched for itself made
+   * the same request again on every navigation — then disagreed with the badge for up
+   * to a minute, because the two copies refreshed on different schedules.
+   */
+  banner?: React.ReactNode;
   children: React.ReactNode;
 }) {
   /** The overflow sheet behind "More", for the items the tab bar has no room for. */
@@ -470,29 +482,17 @@ export function AppShell({
                * They sat in the top bar flanking the company name, where they competed
                * with the tenant identity for the eye and said nothing most of the time:
                * the honest answer is "Synced" all day, and sign-out is pressed once a
-               * session at most. Down here they are ambient — still always on screen,
-               * the pill still announcing changes — but no longer the second and third
-               * loudest things in a bar whose whole job is to say whose data this is.
+               * session at most. Down here they are ambient rather than the second and
+               * third loudest things in a bar whose whole job is to say whose data this
+               * is — and now one fold further back still, behind Settings, which is
+               * where the reasoning continues (RailSettings).
                *
                * DESKTOP ONLY, by construction: this rail is `lg:block`. The phone's copy
                * of both lives in the More sheet, and its band keeps them only when there
-               * is no nav at all — see the fallbacks up there.
-               *
-               * `flex-wrap` on the expanded row is not decoration. The pill grows a
-               * "Retry now" button whenever sync is not clean, and pill-plus-button
-               * beside sign-out overruns 232px minus padding — so on that state the
-               * button drops to a second line instead of being clipped by the rail.
+               * is no nav at all — see the fallbacks up there. Neither of those folds:
+               * a sheet a person opened deliberately is already the fold.
                */}
-              <div
-                className={`mt-auto border-t border-line py-3 ${
-                  collapsed
-                    ? "flex flex-col items-center gap-2 px-2"
-                    : "flex flex-wrap items-center justify-between gap-2 px-4"
-                }`}
-              >
-                {showSync && <SyncPill compact={collapsed} />}
-                <SignOutButton compact={collapsed} />
-              </div>
+              <RailSettings collapsed={collapsed} showSync={showSync} />
             </div>
           </nav>
         )}
@@ -504,6 +504,14 @@ export function AppShell({
             hasNav ? "pb-[calc(env(safe-area-inset-bottom)+80px)]" : "pb-8"
           }`}
         >
+          {/*
+           * ABOVE THE PAGE, IN BOTH CONSOLES, on every screen — which is the whole
+           * reason the slot lives in the shell rather than on a dashboard.
+           *
+           * Inside <main> rather than above the sidebar: it belongs to the page, scrolls
+           * with it, and must not push the fixed navigation around.
+           */}
+          {banner}
           {children}
         </main>
       </div>

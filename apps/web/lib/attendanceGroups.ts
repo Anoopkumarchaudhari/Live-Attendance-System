@@ -1,4 +1,4 @@
-import { formatDate, weekdayName } from './dates';
+import { formatDate, formatWorkedHours, weekdayName } from './dates';
 
 /**
  * Grouping the attendance table.
@@ -35,14 +35,16 @@ export interface AttendanceGroup<T extends GroupableRow> {
   rows: T[];
 }
 
-/** "3 days · 18.5 hrs" — the count is of ROWS, so it reads as days or as people. */
+/** "3 days · 18:30 hrs" — the count is of ROWS, so it reads as days or as people. */
 function summarise(rows: readonly GroupableRow[], noun: string): string {
-  const hours = rows.reduce((sum, row) => sum + row.workedMinutes, 0) / 60;
+  const worked = rows.reduce((sum, row) => sum + row.workedMinutes, 0);
   const absent = rows.filter((row) => row.dayStatus === 'absent').length;
 
   const parts = [
     `${rows.length} ${rows.length === 1 ? noun : `${noun}s`}`,
-    `${hours.toFixed(1)} hrs`,
+    // Same hh:mm as the column it summarises. A heading reading 18.5 over rows reading
+    // 08:05 and 10:25 makes the reader wonder which of the three is the odd one.
+    `${formatWorkedHours(worked)} hrs`,
   ];
   /*
    * Absences are called out and nothing else is. They are the reason somebody opens a

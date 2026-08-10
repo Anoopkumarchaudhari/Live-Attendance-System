@@ -59,6 +59,36 @@ export function otpMessage(code: string, purpose: string, appName: string) {
   };
 }
 
+/**
+ * "Somebody signed in to your console" — sent to the OWNER, not the delegate.
+ *
+ * The visibility half of delegate accounts: the owner does not have to relay a code
+ * every morning, and in exchange every sign-in tells them it happened, when, and from
+ * what. It names the account rather than asking a question, because there is nothing to
+ * approve — if this is unexpected, the action is to turn the account off, and the mail
+ * says so rather than leaving them to work it out.
+ */
+export function delegateSignInMessage(
+  name: string,
+  username: string,
+  device: string,
+  appName = 'LiveAttendance',
+) {
+  return {
+    subject: `${name} signed in to your ${appName} console`,
+    text:
+      `${name} (${username}) just signed in to your ${appName} console.
+
+` +
+      `Device: ${device}
+
+` +
+      `This account can view the screens you granted it and cannot change anything. ` +
+      `If you were not expecting this, open Permissions and turn the account off — ` +
+      `that takes effect on their very next request.`,
+  };
+}
+
 export function approvalRequestMessage(employeeName: string, companyName: string, appName: string) {
   return {
     subject: `${employeeName} has asked to join ${companyName}`,

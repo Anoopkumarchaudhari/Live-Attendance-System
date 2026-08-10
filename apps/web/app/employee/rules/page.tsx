@@ -63,6 +63,14 @@ export default function EmployeeRulesPage() {
             label="Half day if you arrive after"
             value={formatHhMm(data.halfDayAfter)}
           />
+          {/* Said HERE as well as in the sheet that asks for it. This screen exists so
+              nothing about how somebody is judged is a surprise, and being asked to
+              account for your morning is exactly the kind of thing that reads as the
+              app being awkward when it arrives with no warning. */}
+          <Row
+            label="Arriving after that"
+            value="Needs a reason, typed when you check in"
+          />
           <Row
             label="Absent if you arrive after"
             value={formatHhMm(data.absentAfter)}

@@ -49,11 +49,39 @@ export const UploadUrlResponse = z.object({
   expiresAt: z.string(),
 });
 
+/**
+ * Why somebody arrived after the half-day cutoff — in their own words.
+ *
+ * ONE DEFINITION, used by the punch that collects it and by the route that edits it,
+ * so "long enough to be an explanation" cannot come to mean two different things on
+ * the two screens that ask for it.
+ *
+ * Three characters is the same floor the owner's note uses. It is not an attempt to
+ * judge the answer — nothing here can tell "traffic" from "trafffic" — only to refuse
+ * the keystroke somebody types to get past the box.
+ */
+export const LateReasonText = z
+  .string()
+  .trim()
+  .min(3, 'Say why in a few words — a reason of one or two letters explains nothing.')
+  .max(500);
+
 /** Step 3 of the pipeline — ~400 bytes, the key plus the geo reading. */
 export const PunchRequest = z.object({
   photoKey: z.string().min(1).nullable(),
   coords: Coordinates,
   clientEventId: ClientEventId,
+  /**
+   * Carried ON THE PUNCH rather than sent as a second request, and that is invariant 3
+   * rather than a saving of a round trip: a punch is durable in the outbox before its
+   * response returns, so an explanation posted separately would be the one part of a
+   * late check-in that a dead connection could lose — leaving exactly the unexplained
+   * half day the prompt exists to prevent.
+   *
+   * Optional here because most punches are not late. The punch route requires it when
+   * the arrival is after the company's half-day cutoff.
+   */
+  lateReason: LateReasonText.optional(),
   /**
    * Client-captured instant, so an offline punch keeps the time it actually
    * happened rather than the time it drained. Server clamps implausible values.
@@ -165,6 +193,22 @@ export const AttendanceReasonRequest = z.object({
     .min(3, 'Say why in a few words — a reason of one or two letters explains nothing.')
     .max(500),
 });
+
+/**
+ * The employee correcting their own wording — today only, and today only is the point.
+ *
+ * The THIRD reason field in this file, and the three are not interchangeable:
+ *
+ *   AttendanceEditRequest.reason  the owner justifying a CORRECTION to a punch time
+ *   AttendanceReasonRequest       the owner's account of a day, written on any date
+ *   LateReasonRequest             the EMPLOYEE'S account of arriving late, written at
+ *                                 the door and revisable only while the day is running
+ *
+ * A reason typed a week after the fact is a reconstruction; the value of this one is
+ * that it was given before anybody knew what the day would cost. The window is enforced
+ * by the self_edits policy on late_reasons, not by this schema.
+ */
+export const LateReasonRequest = z.object({ reason: LateReasonText });
 
 export const AttendanceHistoryQuery = z.object({
   from: IsoDate,

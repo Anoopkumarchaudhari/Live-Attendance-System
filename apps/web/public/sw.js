@@ -19,6 +19,25 @@
  * The caching this app actually needs is four rules, and they are below.
  */
 
+/// <reference lib="webworker" />
+
+/**
+ * `self`, TYPED — the one cast in this file, and the reason it is here.
+ *
+ * TypeScript types the global `self` in a checked .js file as `WorkerGlobalScope`, which
+ * is the common ancestor of every worker kind and has none of the things a SERVICE
+ * worker has: no `skipWaiting`, no `clients`, no `registration`, and event handlers that
+ * receive a bare `Event` rather than the `ExtendableEvent`/`FetchEvent` this file relies
+ * on. There is no way to declare it from inside the file, because a service worker is
+ * not a module and has no import to hang a type on.
+ *
+ * Through `unknown` rather than `any`: `any` would switch checking OFF for everything
+ * reached through it, which on the one file that decides what the whole app is served
+ * from is the opposite of what this is for. The double cast asserts a narrower type
+ * exactly once and leaves every use of it checked.
+ */
+const sw = /** @type {ServiceWorkerGlobalScope} */ (/** @type {unknown} */ (self));
+
 /**
  * BUMP THIS WHEN THE CACHING RULES CHANGE.
  *
@@ -52,7 +71,7 @@ const VERSION = 'v3';
  * Read from the script's own URL because a worker has no build-time environment: the page
  * registers `/sw.js?dev` and the flag arrives with it.
  */
-const DEV = new URL(self.location.href).searchParams.has('dev');
+const DEV = new URL(sw.location.href).searchParams.has('dev');
 
 const SHELL_CACHE = `la-shell-${VERSION}`;
 const PAGE_CACHE = `la-pages-${VERSION}`;
@@ -76,7 +95,7 @@ const PRECACHE = [OFFLINE_URL, '/icons/icon-192.png', '/icons/icon-512.png'];
 /** How long a navigation waits for the network before falling back to the cache. */
 const NAVIGATION_TIMEOUT_MS = 4000;
 
-self.addEventListener('install', (event) => {
+sw.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
@@ -91,11 +110,11 @@ self.addEventListener('install', (event) => {
        * because this worker precaches no HTML and no /_next/ asset: a page already open
        * keeps talking to the network exactly as before.
        */
-      .then(() => self.skipWaiting()),
+      .then(() => sw.skipWaiting()),
   );
 });
 
-self.addEventListener('activate', (event) => {
+sw.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       /*
@@ -104,8 +123,8 @@ self.addEventListener('activate', (event) => {
        * pays the worker's start-up cost — tens of milliseconds on a desktop, and enough to
        * be felt on a cheap Android.
        */
-      if (self.registration.navigationPreload) {
-        await self.registration.navigationPreload.enable();
+      if (sw.registration.navigationPreload) {
+        await sw.registration.navigationPreload.enable();
       }
 
       const names = await caches.keys();
@@ -115,7 +134,7 @@ self.addEventListener('activate', (event) => {
 
       // Take over tabs that were open before this worker existed, so the very first load
       // after install is already controlled rather than the one after it.
-      await self.clients.claim();
+      await sw.clients.claim();
     })(),
   );
 });
@@ -127,8 +146,8 @@ self.addEventListener('activate', (event) => {
  * own — see the note on skipWaiting above. ServiceWorkerRegistrar detects the waiting
  * worker, shows a bar, and posts this message when the person accepts.
  */
-self.addEventListener('message', (event) => {
-  if (event.data?.type === 'SKIP_WAITING') self.skipWaiting();
+sw.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') sw.skipWaiting();
 });
 
 /**
@@ -144,6 +163,11 @@ self.addEventListener('message', (event) => {
  * client-side navigation, keyed to the build that produced it. Serving a stale one to a
  * newer build is a hydration mismatch that manifests as a blank screen, not as an error.
  */
+/**
+ * @param {URL} url
+ * @param {Request} request
+ * @returns {boolean}
+ */
 function isBypassed(url, request) {
   return (
     url.pathname.startsWith('/api/') ||
@@ -154,16 +178,19 @@ function isBypassed(url, request) {
 }
 
 /** Content-hashed build output. The filename changes when the bytes do, so this is safe. */
+/** @param {URL} url @returns {boolean} */
 function isImmutableAsset(url) {
   return url.pathname.startsWith('/_next/static/');
 }
 
 /** The face-recognition weights: ~10MB, unhashed, and rarely changed. */
+/** @param {URL} url @returns {boolean} */
 function isModel(url) {
   return url.pathname.startsWith('/models/');
 }
 
 /** Images and fonts served from public/ — the logo, the icon set. */
+/** @param {URL} url @returns {boolean} */
 function isStaticAsset(url) {
   return (
     url.pathname.startsWith('/icons/') ||
@@ -172,6 +199,7 @@ function isStaticAsset(url) {
 }
 
 /** Only a real, complete, same-origin 200 is worth storing. */
+/** @param {Response} response @returns {boolean} */
 function isCacheable(response) {
   return Boolean(response) && response.status === 200 && response.type === 'basic';
 }
@@ -183,6 +211,11 @@ function isCacheable(response) {
  * they are 10MB and they are on the critical path of the one action the app exists for.
  * Re-downloading them over a mobile connection every time somebody opens the face scanner
  * is a worse failure than serving a superseded model until the cache is version-bumped.
+ */
+/**
+ * @param {Request} request
+ * @param {string} cacheName
+ * @returns {Promise<Response>}
  */
 async function cacheFirst(request, cacheName) {
   const cache = await caches.open(cacheName);
@@ -199,6 +232,11 @@ async function cacheFirst(request, cacheName) {
  *
  * For assets that are neither hashed nor huge: the logo, the icons. A stale logo for one
  * load is not a defect; a blocking round trip for it on every load is.
+ */
+/**
+ * @param {Request} request
+ * @param {string} cacheName
+ * @returns {Promise<Response>}
  */
 async function staleWhileRevalidate(request, cacheName) {
   const cache = await caches.open(cacheName);
@@ -230,6 +268,10 @@ async function staleWhileRevalidate(request, cacheName) {
  *
  * So: race the network against a timer. Whichever answers first wins, and if neither can,
  * fall through to the last copy of this page, then to the offline page.
+ */
+/**
+ * @param {FetchEvent} event
+ * @returns {Promise<Response>}
  */
 async function pageFromNetworkFirst(event) {
   const cache = await caches.open(PAGE_CACHE);
@@ -308,7 +350,7 @@ async function pageFromNetworkFirst(event) {
   }
 }
 
-self.addEventListener('fetch', (event) => {
+sw.addEventListener('fetch', (event) => {
   const { request } = event;
 
   /*
@@ -321,7 +363,7 @@ self.addEventListener('fetch', (event) => {
 
   // Cross-origin — Google Maps tiles, anything else. Left entirely alone: those responses
   // are opaque, so caching them stores an unreadable blob against an unbounded quota.
-  if (url.origin !== self.location.origin) return;
+  if (url.origin !== sw.location.origin) return;
 
   if (isBypassed(url, request)) return;
 

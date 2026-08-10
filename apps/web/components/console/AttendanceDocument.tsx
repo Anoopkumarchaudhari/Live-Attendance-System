@@ -1,6 +1,6 @@
 "use client";
 
-import { formatDate, weekdayShort } from "../../lib/dates";
+import { formatDate, formatWorkedHours, weekdayShort } from "../../lib/dates";
 import type { ExportableAttendanceRow } from "../../lib/attendanceCsv";
 import type { AttendanceGroup } from "../../lib/attendanceGroups";
 
@@ -186,7 +186,10 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
             <strong>{rows.length}</strong> {rows.length === 1 ? "day" : "days"}
           </span>
           <span>
-            <strong>{(worked / 60).toFixed(1)}</strong> hours
+            {/* hh:mm, matching the column below it and the screen this printed from. A
+                document that totals differently from the table it came out of is one
+                nobody can reconcile against anything. */}
+            <strong>{formatWorkedHours(worked)}</strong> hours
           </span>
           {data.employeeName && (
             <span>
@@ -239,7 +242,7 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
                 {withEmployee && <th className="py-2 pr-3 font-semibold">Name</th>}
                 <th className="py-2 pr-3 font-semibold">In</th>
                 <th className="py-2 pr-3 font-semibold">Out</th>
-                <th className="py-2 pr-3 text-right font-semibold">Hrs</th>
+                <th className="py-2 pr-3 text-right font-semibold">Hrs (h:m)</th>
                 <th className="py-2 pr-3 font-semibold">Day</th>
                 <th className="py-2 font-semibold">Notes</th>
               </tr>
@@ -280,7 +283,7 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
                       {formatTime(row.lastOut) || "—"}
                     </td>
                     <td className="py-2 pr-3 text-right">
-                      {(row.workedMinutes / 60).toFixed(1)}
+                      {formatWorkedHours(row.workedMinutes)}
                     </td>
                     <td className="py-2 pr-3">
                       <StatusChipPrint status={row.dayStatus} />
@@ -308,7 +311,18 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
                         </span>
                       )}
                       {row.reason && <span className="block">{row.reason.text}</span>}
-                      {!row.edited && !row.reason && "—"}
+                      {/*
+                       * Attributed on the page, not merged with the line above it. This
+                       * document gets handed to an accountant and filed; a claim the
+                       * employee made and a finding the company recorded must still be
+                       * distinguishable months later, on paper, with nobody around to ask.
+                       */}
+                      {row.lateReason && (
+                        <span className="block">
+                          Employee said: &ldquo;{row.lateReason.text}&rdquo;
+                        </span>
+                      )}
+                      {!row.edited && !row.reason && !row.lateReason && "—"}
                     </td>
                   </tr>
                 ))}

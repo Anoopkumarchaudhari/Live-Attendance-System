@@ -3,6 +3,7 @@ import {
   formatDate,
   formatDateTime,
   formatHhMm,
+  formatWorkedHours,
   instantFromLocalTime,
   timeInZone,
   weekdayName,
@@ -166,5 +167,43 @@ describe('weekdayOf / weekdayName', () => {
    */
   it('is computed from the date parts, not from a local-time parse', () => {
     expect(weekdayOf('2026-08-02')).toBe(new Date(Date.UTC(2026, 7, 2)).getUTCDay());
+  });
+});
+
+/**
+ * Worked time, as hours and minutes.
+ *
+ * The columns printed one decimal place — 8.7 — which is not a length of time anybody
+ * works, and turning it back into 8:42 is a conversion people get wrong in their heads.
+ * These are the assertions that keep the padding and the rounding honest, because both
+ * fail silently: a wrong pad only shows as a column that stops lining up, and a wrong
+ * remainder as a figure that is plausible and off by minutes.
+ */
+describe('formatWorkedHours', () => {
+  it('writes hours and minutes, not a fraction of an hour', () => {
+    // 8.7 decimal hours — the value that prompted this. It is 8h 42m, not 8h 70m.
+    expect(formatWorkedHours(522)).toBe('08:42');
+    expect(formatWorkedHours(480)).toBe('08:00');
+    expect(formatWorkedHours(485)).toBe('08:05');
+  });
+
+  it('pads the hours so a column of them lines up', () => {
+    // With .tnum, equal width is what makes the colons align down the column — the
+    // whole reason it is a column rather than a sentence.
+    expect(formatWorkedHours(0)).toBe('00:00');
+    expect(formatWorkedHours(59)).toBe('00:59');
+    expect(formatWorkedHours(60)).toBe('01:00');
+  });
+
+  it('does not truncate a total past 24 hours', () => {
+    // A month's worth, summed for a group heading. Wrapping at 24 would quietly
+    // report 164 hours as 20.
+    expect(formatWorkedHours(9870)).toBe('164:30');
+  });
+
+  it('clamps a negative, rather than printing two minus signs', () => {
+    // Only reachable through a bug upstream — and "-1:-30" would be a second bug
+    // printed on top of the first.
+    expect(formatWorkedHours(-90)).toBe('00:00');
   });
 });

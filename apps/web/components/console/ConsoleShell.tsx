@@ -1,8 +1,9 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { authedFetch, restoreSession } from "../../lib/useApi";
+import { NoticeBanner, type Notices } from "./NoticeBanner";
 import {
   AppShell,
   ShellLoading,
@@ -26,7 +27,19 @@ const NAV: readonly NavItem[] = [
   { href: "/owner/attendance", label: "Attendance", icon: "attendance" },
   { href: "/owner/live", label: "Live", icon: "live" },
   { href: "/owner/salary", label: "Salary", icon: "salary" },
+  // After Salary: both read the same month of attendance, and an owner deciding an
+  // award has usually just been looking at what that month cost.
+  { href: "/owner/leaderboard", label: "Leaderboard", icon: "leaderboard" },
   { href: "/owner/rules", label: "Rules", icon: "rules" },
+  // Beside Rules, because it is one: a holiday is a company-wide setting that changes
+  // how every day is derived, not a record of something that happened.
+  { href: "/owner/holidays", label: "Holidays", icon: "holidays" },
+  // Beside Holidays: both are things the owner TELLS the company, as opposed to the
+  // screens above them, which are records of what the company did.
+  { href: "/owner/announcements", label: "Notices", icon: "announcements" },
+  // Last before Profile: it is the one screen that is about who else may look at all
+  // the others, so it reads as a setting rather than a destination.
+  { href: "/owner/permissions", label: "Permissions", icon: "permissions" },
   { href: "/owner/profile", label: "Profile", icon: "profile" },
 ];
 
@@ -57,6 +70,13 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
     "loading",
   );
   const [waiting, setWaiting] = useState(0);
+  /**
+   * What is waiting for this owner: the strip above the page AND the number on the bell,
+   * from ONE read. They were two — a poll here for the count and a fetch inside the
+   * banner for the notice — which asked for the same payload twice on every navigation
+   * and let the two disagree for up to a minute afterwards.
+   */
+  const [notices, setNotices] = useState<Notices & { unread: number } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -113,16 +133,47 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
    * network blipped should see the previous count, not an error dialog thrown over the
    * page they are working on. Everything it points at reports its own errors.
    */
+  /**
+   * Re-reads the strip and the bell together.
+   *
+   * A `useCallback` rather than a closure inside the poll, because the banner calls it
+   * too: pressing "Got it" records the receipt and then asks for this, so the strip
+   * disappears and the badge drops in the same paint instead of a minute apart.
+   */
+  const refreshNotices = useCallback(
+    () =>
+      authedFetch<Notices & { unread: number }>("/me/notices")
+        .then(setNotices)
+        // Decoration on the chrome: a blipped network costs the number, never a dialog
+        // thrown over the page somebody is working on.
+        .catch(() => {}),
+    [],
+  );
+
   useEffect(() => {
     if (state !== "ready") return;
     let cancelled = false;
 
-    const read = () =>
+    const read = () => {
       void authedFetch<{ total: number }>("/owner/requests/count")
         .then((result) => {
           if (!cancelled) setWaiting(result.total);
         })
         .catch(() => {});
+
+      /*
+       * THE NUMBER ON THE BELL, read the same way and for the same reasons.
+       *
+       * `/me/notices` is the path the strip above the page already uses — it carries
+       * `unread` precisely so the badge needs no endpoint of its own — but this is a
+       * poll rather than a `useApi` subscription, and that is deliberate: `useApi`
+       * re-runs on its PATH, which never changes here, so a badge fed by it would go
+       * stale the moment somebody marked a notice read and stay stale for the session.
+       * The pathname dependency is what makes the count drop as they leave the screen
+       * they read it on.
+       */
+      void refreshNotices();
+    };
 
     read();
     const timer = setInterval(read, REQUESTS_POLL_MS);
@@ -130,22 +181,26 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [state, pathname]);
+  }, [state, pathname, refreshNotices]);
 
   if (state === "loading") return <ShellLoading />;
   if (state === "signed-out")
     return <ShellSignedOut loginHref="/owner/login" />;
 
   /*
-   * The badge is attached HERE rather than stored in NAV, because NAV is a module
+   * The badges are attached HERE rather than stored in NAV, because NAV is a module
    * constant shared by every mount — writing a count into it would leak one session's
    * backlog into the next one rendered in the same tab.
    */
-  const navWithBadge = NAV.map((item) =>
-    item.href === "/owner/requests" && waiting > 0
-      ? { ...item, badge: waiting }
-      : item,
-  );
+  const navWithBadge = NAV.map((item) => {
+    if (item.href === "/owner/requests" && waiting > 0) {
+      return { ...item, badge: waiting };
+    }
+    if (item.href === "/owner/announcements" && (notices?.unread ?? 0) > 0) {
+      return { ...item, badge: notices?.unread ?? 0 };
+    }
+    return item;
+  });
 
   return (
     <AppShell
@@ -155,6 +210,7 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
       tenantSub={`${session?.user.role === "owner" ? "Owner" : "Employee"} · ${session?.user.name ?? ""}`}
       tenantLogoUrl={session?.company.logoUrl ?? null}
       {...(PRIMARY ? { primary: PRIMARY } : {})}
+      banner={<NoticeBanner data={notices} onRead={() => void refreshNotices()} />}
     >
       {children}
     </AppShell>

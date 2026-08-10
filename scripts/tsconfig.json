@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "@liveattendance/config/tsconfig.base.json",
+  /**
+   * The repo's scripts are plain JavaScript and were in no tsconfig at all, so nothing
+   * checked them. That is a gap worth closing rather than accepting: `migrate.mjs` is
+   * the one piece of code here that opens a connection as the OWNER role and executes
+   * DDL, and a typo in it fails against a real database rather than in a test.
+   *
+   * `checkJs` is what turns .mjs files into checked ones — `allowJs` alone would only
+   * let them be imported. `noEmit` because these run straight through Node; nothing is
+   * ever compiled.
+   *
+   * A tsconfig of its own rather than an addition to a package's: these are outside
+   * every workspace, they run under Node with no bundler, and folding them into
+   * apps/api would put files above its rootDir.
+   */
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler"
+  },
+  "include": ["*.mjs"]
+}

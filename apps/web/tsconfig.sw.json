@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json.schemastore.org/tsconfig",
+  "extends": "@liveattendance/config/tsconfig.base.json",
+  /**
+   * The service worker, checked on its own.
+   *
+   * A CONFIG OF ITS OWN because it runs in a different global environment from every
+   * other file here. The app's tsconfig loads `lib: ["DOM", ...]`, which gives it
+   * `window` and `document` — neither of which exists in a worker — while the worker
+   * needs `WebWorker`, which the app must not have. The two cannot share one program,
+   * which is exactly why public/sw.js was in NO tsconfig and went unchecked: it is the
+   * file that decides what the entire app is served from, including offline.
+   *
+   * `types: []` because it has no Node types and should not: `process` and `node:fs`
+   * being absent is a property of the environment, and letting them resolve would make
+   * a typo compile that a phone cannot run.
+   */
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "lib": ["ES2023", "WebWorker"],
+    "types": [],
+    "module": "ESNext",
+    "moduleResolution": "Bundler"
+  },
+  "include": ["public/sw.js"]
+}

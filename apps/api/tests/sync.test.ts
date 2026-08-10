@@ -93,6 +93,13 @@ function punchBody(overrides: Record<string, unknown> = {}) {
     coords: { lat: 15.5, lng: 73.8, accuracy: 12 },
     clientEventId: randomUUID(),
     punchedAt: new Date().toISOString(),
+    /*
+     * These punches are stamped with the clock the suite happens to run on, and a
+     * check-in after the half-day cutoff needs a reason. Sending one unconditionally is
+     * what the app does too, and it is discarded when the punch turns out to be
+     * punctual — so this file no longer passes before 09:15 and fails after it.
+     */
+    lateReason: 'Fixture punch, whatever the clock says when this suite runs.',
     ...overrides,
   };
 }

@@ -95,6 +95,22 @@ export function localDayOfWeek(workDate: string): number {
 }
 
 /**
+ * The last calendar day of the month a date falls in.
+ *
+ * `Date.UTC(y, m, 0)` is the zeroth day of the FOLLOWING month, which is the last of
+ * this one — and it knows about February. In UTC throughout, so no host zone can shift
+ * a day key: these are calendar facts, not instants, exactly as `localDayOfWeek` above.
+ *
+ * Lived in employee.routes.ts until the leaderboard needed the same month boundary. One
+ * definition rather than two, because two would eventually disagree about February.
+ */
+export function endOfMonth(date: string): string {
+  const [year = '2000', month = '01'] = date.split('-');
+  const last = new Date(Date.UTC(Number(year), Number(month), 0)).getUTCDate();
+  return `${year}-${month}-${String(last).padStart(2, '0')}`;
+}
+
+/**
  * §4.4 / §6.1 — worked minutes are a pure function of the punch set.
  *
  * Pairs each 'in' with the next 'out'. A trailing unpaired 'in' means the person is

@@ -19,6 +19,43 @@
 const CALENDAR_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /**
+ * Formatters, built once per (locale, zone) instead of once per call.
+ *
+ * `new Intl.DateTimeFormat(...)` is one of the most expensive things in the standard
+ * library — it resolves a locale and compiles a pattern — while formatting through an
+ * existing one is cheap. lib/useApi.ts hoists its two for exactly this reason and says
+ * so; this file was still constructing one on every call that reached an instant, and
+ * the calls that do are per-ROW: the audit trail on the profile screen, the read
+ * receipts beside each name on a notice.
+ *
+ * Keyed by zone because the zone is the only option that varies — everything else about
+ * each formatter is fixed above. One entry in practice, since a session belongs to one
+ * company, but keyed properly so a screen showing two does not thrash a single slot.
+ */
+const DAY_BY_ZONE = new Map<string, Intl.DateTimeFormat>();
+const CLOCK_BY_ZONE = new Map<string, Intl.DateTimeFormat>();
+
+function formatterFor(
+  cache: Map<string, Intl.DateTimeFormat>,
+  locale: string,
+  options: Intl.DateTimeFormatOptions,
+  timezone: string | undefined,
+): Intl.DateTimeFormat {
+  // '' is the "no zone given" key — distinct from any real IANA name, and it keeps the
+  // map one level deep rather than needing a nullable key.
+  const key = timezone ?? '';
+  let formatter = cache.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      ...options,
+      ...(timezone ? { timeZone: timezone } : {}),
+    });
+    cache.set(key, formatter);
+  }
+  return formatter;
+}
+
+/**
  * dd-mm-yyyy.
  *
  * @param value A calendar day ('2026-08-05') or an instant ('2026-08-05T09:12:30Z').
@@ -48,12 +85,12 @@ export function formatDate(
    * and the unpadded form breaks the tabular alignment every one of these columns is
    * built on. en-GB is 2-digit and stable, and the parts are reassembled below anyway.
    */
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    ...(timezone ? { timeZone: timezone } : {}),
-  }).formatToParts(instant);
+  const parts = formatterFor(
+    DAY_BY_ZONE,
+    'en-GB',
+    { day: '2-digit', month: '2-digit', year: 'numeric' },
+    timezone,
+  ).formatToParts(instant);
 
   const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? '';
   return `${pick('day')}-${pick('month')}-${pick('year')}`;
@@ -77,12 +114,12 @@ export function formatDateTime(
   const instant = new Date(value);
   if (Number.isNaN(instant.getTime())) return value;
 
-  const time = new Intl.DateTimeFormat('en-US', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: true,
-    ...(timezone ? { timeZone: timezone } : {}),
-  }).format(instant);
+  const time = formatterFor(
+    CLOCK_BY_ZONE,
+    'en-US',
+    { hour: '2-digit', minute: '2-digit', hour12: true },
+    timezone,
+  ).format(instant);
 
   return `${formatDate(value, timezone)} ${time}`;
 }
@@ -113,6 +150,31 @@ export function formatHhMm(value: string | null | undefined): string {
   // "0:00 AM" is not a time anybody writes.
   const hour12 = hour % 12 === 0 ? 12 : hour % 12;
   return `${hour12}:${parts[2]} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+/**
+ * Worked time as hh:mm — "08:05", never "8.1".
+ *
+ * WHY NOT DECIMAL HOURS, which is what every one of these columns used to print. 8.7
+ * is not a length of time anybody has ever worked; it is 8 hours and 42 minutes wearing
+ * a disguise, and the conversion is a two-step division somebody does in their head
+ * wrongly. This is the figure an employee checks their day against and an owner reads a
+ * month of, and both of them think in hours and minutes.
+ *
+ * ZERO-PADDED HOURS, so the colons line up down a `.tnum` column: 08:05 above 12:30
+ * above 164:30. Unpadded, every row starts in a different place and the column stops
+ * being scannable, which is the only reason to have a column rather than a sentence.
+ *
+ * NOT `formatHhMm`, which is next door and does a different job: that one prints a
+ * wall-clock RULE time ('09:15' -> '9:15 AM') and its whole purpose is the AM/PM
+ * suffix. A duration has no meridiem — "8:05 AM of work" is nonsense — so the two
+ * cannot share an implementation however similar the strings look.
+ */
+export function formatWorkedHours(minutes: number): string {
+  // Clamped rather than trusted: a negative total can only come from a bug upstream,
+  // and "-1:-30" would be a second bug printed on top of the first.
+  const safe = Math.max(0, Math.round(minutes));
+  return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`;
 }
 
 /**

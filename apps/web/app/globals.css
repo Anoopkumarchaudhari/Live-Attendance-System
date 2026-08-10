@@ -50,6 +50,37 @@
   --weekoff: 152 163 170; /* #98A3AA */
   --holiday: 124 111 168; /* #7C6FA8 */
 
+  /**
+   * #8A6E24 — the gold a festival's NAME is written in.
+   *
+   * Its own token rather than a reuse of --absent or --half, which are the same family
+   * of gold and would render identically. Those two mean "this day cost somebody money";
+   * this means "the office is shut and everyone knows why". A maintainer reading
+   * `text-absent` on the word Diwali would be right to think it a bug, and the day one
+   * of the status golds is retuned for a chart or a chip, the holiday name should not
+   * move with it.
+   *
+   * --holiday (violet) stays what it is: the FILL behind a holiday cell on a calendar
+   * and in the status chip. A tint and a piece of prose are different jobs, and violet
+   * text on the canvas does not carry.
+   */
+  --gold: 138 110 36;
+
+  /**
+   * SILVER AND BRONZE — second and third, and they exist because the alternative was
+   * three shades of the same gold.
+   *
+   * The podium had `gold`, `absent-soft` and `line` standing in for the three places,
+   * which on screen read as gold, a slightly different gold, and grey — the ranking was
+   * carried by the height of the block alone. These are the two colours everybody
+   * already knows the meaning of, so the places are legible before the numbers are read.
+   *
+   * Chosen for a TINT and a BORDER rather than for text: they sit behind a large numeral
+   * in `ink`, and neither needs to clear a text contrast bar on its own.
+   */
+  --silver: 132 146 156; /* #84929C */
+  --bronze: 158 106 62; /* #9E6A3E */
+
   /* Punch actions */
   --checkin: 36 64 110; /* #24406E navy   */
   --checkout: 110 47 44; /* #6E2F2C maroon */
@@ -122,6 +153,15 @@
     --half: 226 209 158;
     --half-soft: 217 196 135;
 
+    /* #D8BE76 — the same gold, lifted to carry as text on a dark canvas. The light
+       value (#8A6E24) is chosen against a pale page and disappears here. */
+    --gold: 216 190 118;
+
+    /* Both lifted for the same reason: a mid-tone tint on a dark surface reads as a
+       smudge rather than as a colour anybody could name. */
+    --silver: 176 188 197; /* #B0BCC5 */
+    --bronze: 205 143 92; /* #CD8F5C */
+
     /* The chart series lighten too — the light-mode values are chosen against a white
        card and go muddy on a dark one. Same hues, same order, same meanings. */
     --chart-present: #69be98;
@@ -152,6 +192,66 @@
   :where(a, button, input, select, textarea, [tabindex]):focus-visible {
     outline: 2px solid theme('colors.brand-sub');
     outline-offset: 2px;
+  }
+
+  /**
+   * THE HAND CURSOR, on the controls Preflight's rule does not reach.
+   *
+   * Tailwind's Preflight already ships `button, [role="button"] { cursor: pointer }`,
+   * so every ordinary button in this app has always had it. What it leaves out is the
+   * rest of the form furniture — and the omissions are not obscure ones:
+   *
+   *   select      the year picker, the period filter, the month, the holiday type
+   *   checkbox    "Paid" on the holiday drawer, every status filter box
+   *   radio       the same, wherever a choice is exclusive
+   *
+   * Each of those is pressed as often as a button and announced itself as inert.
+   *
+   * DECLARED ONCE, IN THE BASE LAYER, rather than as a `cursor-pointer` utility at each
+   * call site: a rule that has to be remembered is one that gets forgotten on the next
+   * control somebody adds, and the failure is invisible in review — the control works,
+   * it just does not look like it does.
+   *
+   * BASE, SO A UTILITY STILL WINS. The modal scrims are `<button>` elements deliberately
+   * carrying `cursor-default` — they are a dismiss target covering the whole viewport,
+   * and a hand over the entire screen reads as "everything here is clickable". Utilities
+   * are a later layer, so those override this rather than fighting it.
+   */
+  :where(button, [role='button'], summary, select):not(:disabled):not(
+      [aria-disabled='true']
+    ) {
+    cursor: pointer;
+  }
+
+  /*
+   * Checkboxes and radios, which are inputs rather than buttons and so miss the rule
+   * above — including the "Paid" box on the holiday drawer.
+   *
+   * `label` is deliberately NOT in either list, though clicking one does activate its
+   * control. `cursor` is an inherited property and almost every label here wraps a text
+   * field: the hand would flow down into the <input> and replace the I-beam, so a form
+   * would stop looking typable. The box itself carries the affordance instead.
+   */
+  :where(input[type='checkbox'], input[type='radio']):not(:disabled) {
+    cursor: pointer;
+  }
+
+  /*
+   * A DISABLED CONTROL SAYS SO WITH THE CURSOR — and this is the half that was actually
+   * wrong rather than merely missing.
+   *
+   * Preflight's `button { cursor: pointer }` carries no `:not(:disabled)`, so a disabled
+   * button offered the hand: the one control guaranteed not to respond was the one
+   * inviting the press. `.btn:disabled` has always corrected it for the pill buttons,
+   * which is every `<Button>` in the app — but nothing covered a bare `<button disabled>`,
+   * a disabled `<select>` or a disabled input.
+   *
+   * `:disabled` is a pseudo-class, so this outweighs Preflight's element selector and
+   * lands wherever it applies.
+   */
+  :where(button, select, input):disabled,
+  :where([role='button'])[aria-disabled='true'] {
+    cursor: not-allowed;
   }
 }
 
@@ -810,6 +910,60 @@
 }
 
 /* §3.4 — the punch success wash. Fires once, never loops. */
+/**
+ * THE CELEBRATION — petals falling and balloons rising on the leaderboard podium.
+ *
+ * TRANSFORM AND OPACITY ONLY, both of which the compositor can animate without touching
+ * layout or paint. This app runs on cheap Android handsets, and an animation that moves
+ * `top` or `height` would repaint the page sixty times a second behind a table somebody
+ * is trying to read.
+ *
+ * There are a dozen elements in total, every one `aria-hidden` and `pointer-events-none`
+ * — decoration must never be in the way of the thing being decorated, or in a screen
+ * reader's path through it.
+ *
+ * Both are neutralised by the `prefers-reduced-motion` block below, which sets every
+ * animation to one 100ms iteration. Falling and drifting is exactly the kind of ambient
+ * movement that rule exists for.
+ */
+@keyframes petal-fall {
+  0% {
+    transform: translate3d(0, -10%, 0) rotate(0deg);
+    opacity: 0;
+  }
+  10% {
+    opacity: 0.9;
+  }
+  /* The sway: a petal that falls in a straight line reads as a bug rather than a petal. */
+  50% {
+    transform: translate3d(14px, 55%, 0) rotate(180deg);
+  }
+  90% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(-10px, 130%, 0) rotate(360deg);
+    opacity: 0;
+  }
+}
+
+@keyframes balloon-rise {
+  0% {
+    transform: translate3d(0, 120%, 0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.75;
+  }
+  85% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(6px, -40%, 0);
+    opacity: 0;
+  }
+}
+
 @keyframes punch-wash {
   from {
     opacity: 0.55;

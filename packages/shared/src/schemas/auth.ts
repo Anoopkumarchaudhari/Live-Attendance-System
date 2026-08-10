@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { CompanyCode, Email, EmployeeCode, OtpCode, Password, Uuid } from './common.js';
-import { OtpPurpose, UserRole, UserStatus } from '../enums.js';
+import { DelegateArea, OtpPurpose, SessionRole, UserRole, UserStatus } from '../enums.js';
 
 /**
  * Owner logs in with email alone — the partial unique index users_owner_email_unique
@@ -72,9 +72,26 @@ export const LoginResponse = z.object({
 
 export const AccessTokenClaims = z.object({
   sub: Uuid,
-  role: UserRole,
+  /**
+   * `SessionRole`, not `UserRole` — the extra value is 'viewer', a delegate account.
+   *
+   * The DATABASE enum still has two values, which is what keeps 'system' impossible to
+   * claim from a token (0006). Widening the session role does not touch that argument:
+   * 'viewer' is producible only by the delegate login, and it satisfies
+   * `app_sees_all_users()` while never satisfying `app_is_owner()`.
+   */
+  role: SessionRole,
   companyId: Uuid,
   employeeCode: EmployeeCode.nullable(),
+  /**
+   * Which console areas a delegate may READ. Absent for a real user, whose access is
+   * decided by their role rather than by a list.
+   *
+   * In the token so the guard needs no lookup per request — and re-read from the row on
+   * every login, so revoking a permission takes effect on their next sign-in rather
+   * than whenever a fifteen-minute token happens to expire.
+   */
+  permissions: z.array(DelegateArea).optional(),
   typ: z.literal('access'),
 });
 
@@ -97,6 +114,42 @@ export const ChangePasswordRequest = z.object({
   newPassword: Password,
   code: OtpCode,
 });
+
+/**
+ * "I have forgotten my password" — step one, which sends a code and nothing else.
+ *
+ * THE COMPANY CODE IS OPTIONAL FOR A REASON, and it mirrors how the two sign-ins
+ * differ: an owner's email is globally unique (the partial index on users), so the
+ * account resolves without one. An employee's is only unique within a company, so
+ * theirs is required — and asking for it is not an extra hurdle, it is the same field
+ * they already fill in to sign in.
+ *
+ * This route answers identically whether or not the account exists (§3.6
+ * anti-enumeration), so nothing here may be shaped to say which case it was.
+ */
+export const ForgotPasswordRequest = z.object({
+  email: Email,
+  companyCode: CompanyCode.optional(),
+});
+
+/**
+ * Step two: the code, and the password to set.
+ *
+ * NO CURRENT PASSWORD, deliberately — the whole premise is that it is not known. The
+ * emailed code is the proof of control, which is why the code is consumed here and why
+ * every existing session is revoked when it succeeds: a reset that leaves the old
+ * sessions alive protects nobody from the case it exists for.
+ */
+export const ResetPasswordRequest = z.object({
+  email: Email,
+  companyCode: CompanyCode.optional(),
+  code: OtpCode,
+  newPassword: Password,
+});
+
+export type ForgotPasswordRequest = z.infer<typeof ForgotPasswordRequest>;
+export type ResetPasswordRequest = z.infer<typeof ResetPasswordRequest>;
+export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequest>;
 
 export type OwnerLoginRequest = z.infer<typeof OwnerLoginRequest>;
 export type EmployeeLoginRequest = z.infer<typeof EmployeeLoginRequest>;

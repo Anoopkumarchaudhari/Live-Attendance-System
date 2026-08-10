@@ -1,7 +1,7 @@
 'use client';
 
 import { formatMoney, formatTime, useApi } from '../../../lib/useApi';
-import { formatDate } from '../../../lib/dates';
+import { formatDate, formatWorkedHours } from '../../../lib/dates';
 import { PersonalCalendar, type PersonalDay } from '../../../components/console/PersonalCalendar';
 
 /**
@@ -70,7 +70,12 @@ export default function EmployeeDashboardPage() {
               <p className="mt-1 text-body text-ink3">
                 In {formatTime(data.todayStatus.firstIn, data.timezone)} · Out{' '}
                 {formatTime(data.todayStatus.lastOut, data.timezone)} ·{' '}
-                {(data.todayStatus.workedMinutes / 60).toFixed(1)} h
+                {/*
+                  "worked", not "h". This line already holds two clock times, and
+                  "08:03 h" beside them invites being read as a third — the word says
+                  which of the numbers is a length rather than a moment.
+                */}
+                {formatWorkedHours(data.todayStatus.workedMinutes)} worked
               </p>
             </>
           ) : (

@@ -22,6 +22,10 @@ export type NavIconName =
   | 'live'
   | 'salary'
   | 'rules'
+  | 'holidays'
+  | 'announcements'
+  | 'permissions'
+  | 'leaderboard'
   | 'profile';
 
 const SHARED = {
@@ -115,6 +119,23 @@ function RulesIcon({ className }: { className?: string }) {
   );
 }
 
+/**
+ * A wall calendar with one day marked — the holidays.
+ *
+ * Deliberately NOT the attendance icon with a variation: these sit two apart in the
+ * rail, and two calendars that differ by a tick are two icons nobody can tell apart at
+ * 20px. The marked day is a filled square, which reads at that size.
+ */
+function HolidaysIcon({ className }: { className?: string }) {
+  return (
+    <svg {...SHARED} className={className}>
+      <rect x="2.5" y="4" width="15" height="13.5" rx="1.5" />
+      <path d="M2.5 8h15M6.5 2.5v3M13.5 2.5v3" />
+      <rect x="12" y="11.5" width="3" height="3" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 /** A single person in a frame — the account. */
 function ProfileIcon({ className }: { className?: string }) {
   return (
@@ -122,6 +143,89 @@ function ProfileIcon({ className }: { className?: string }) {
       <circle cx="10" cy="10" r="7.5" />
       <circle cx="10" cy="8" r="2.6" />
       <path d="M5.2 16.2c.8-2.1 2.6-3.2 4.8-3.2s4 1.1 4.8 3.2" />
+    </svg>
+  );
+}
+
+/**
+ * A bell — notices, and how many are waiting.
+ *
+ * It WAS a megaphone, which said "somebody is announcing something" and nothing about
+ * whether it concerned you. A bell is the shape everybody already reads as "there is
+ * something unread here", and it is the one nav item whose whole job is to be counted:
+ * the badge beside it carries the number, which is why the glyph should say nothing
+ * about quantity itself.
+ *
+ * Drawn in the same 1.6px stroke as its neighbours rather than filled. A solid icon in a
+ * rail of outlines reads as the selected one, and this is the item most likely to be
+ * unselected while still demanding attention.
+ */
+function AnnouncementsIcon({ className }: { className?: string }) {
+  return (
+    <svg {...SHARED} className={className}>
+      <path d="M10 2.5a4.75 4.75 0 0 0-4.75 4.75c0 3.1-.65 4.5-1.3 5.3a.55.55 0 0 0 .42.95h11.26a.55.55 0 0 0 .42-.95c-.65-.8-1.3-2.2-1.3-5.3A4.75 4.75 0 0 0 10 2.5z" />
+      {/* The clapper, which is what stops it reading as a dome or a tent at 20px. */}
+      <path d="M8.4 16.1a1.75 1.75 0 0 0 3.2 0" />
+    </svg>
+  );
+}
+
+/**
+ * A key — accounts you have handed a limited one to.
+ *
+ * Not a padlock: a padlock says "this is locked", which is the opposite of what the
+ * screen is about. A key says somebody else can open something, which is exactly the
+ * decision being managed here.
+ */
+function PermissionsIcon({ className }: { className?: string }) {
+  return (
+    <svg {...SHARED} className={className}>
+      <circle cx="7" cy="13" r="3.25" />
+      <path d="M9.3 10.7 16 4" />
+      <path d="M13.4 6.6 15.4 8.6" />
+    </svg>
+  );
+}
+
+/** A podium — three places, tallest in the middle. The leaderboard. */
+function LeaderboardIcon({ className }: { className?: string }) {
+  return (
+    <svg {...SHARED} className={className}>
+      <rect x="7.5" y="4.5" width="5" height="12" />
+      <rect x="2.5" y="9.5" width="5" height="7" />
+      <rect x="12.5" y="8" width="5" height="8.5" />
+    </svg>
+  );
+}
+
+/**
+ * Settings — two tracks with a knob on each.
+ *
+ * NOT A GEAR, which is the other obvious choice. At 20px with a 1.6 stroke a cog's teeth
+ * collapse into a fuzzy ring, and the two shapes that survive that — a plain circle and a
+ * ring — are what the sync dot and the profile avatar already are, three rows apart.
+ * Sliders stay legible at this size and say "controls" rather than "machinery", which is
+ * what is actually behind this one: your password, your session, your sync state.
+ *
+ * Exported separately rather than added to NAV_ICONS below: that map is keyed by
+ * destination, and this opens a panel in place.
+ */
+export function SettingsIcon({ className }: { className?: string }) {
+  return (
+    <svg {...SHARED} className={className}>
+      <path d="M3 6.5h8M15.5 6.5h1.5" />
+      <circle cx="13" cy="6.5" r="2.2" />
+      <path d="M3 13.5h1.5M9 13.5h8" />
+      <circle cx="6.7" cy="13.5" r="2.2" />
+    </svg>
+  );
+}
+
+/** The disclosure caret. Points down when the panel is open — see RailSettings. */
+export function ChevronIcon({ className }: { className?: string }) {
+  return (
+    <svg {...SHARED} className={className}>
+      <path d="M6.5 12.5 10 9l3.5 3.5" />
     </svg>
   );
 }
@@ -137,5 +241,9 @@ export const NAV_ICONS: Record<
   live: LiveIcon,
   salary: SalaryIcon,
   rules: RulesIcon,
+  holidays: HolidaysIcon,
+  announcements: AnnouncementsIcon,
+  permissions: PermissionsIcon,
+  leaderboard: LeaderboardIcon,
   profile: ProfileIcon,
 };
