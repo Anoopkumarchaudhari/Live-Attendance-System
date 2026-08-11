@@ -1,34 +1,39 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { ChangePasswordButton } from "./ChangePasswordButton";
 import { ThemeToggle } from "./ThemeToggle";
-import { ChevronIcon, SettingsIcon } from "./NavIcons";
+import { SettingsIcon } from "./NavIcons";
 import { SignOutButton } from "./SignOutButton";
 import { SyncPill, useSyncStatus } from "./SyncPill";
 import { RAIL_ICON, RAIL_ROW } from "./railRow";
+import { Drawer } from "../ui/Drawer";
 import { syncBadge } from "../../lib/syncBadge";
 
 /**
- * The foot of the rail: one Settings row that unfolds into sync state, password and
- * sign-out.
+ * The foot of the rail: one Settings row that opens a sheet holding sync state,
+ * appearance, password and sign-out.
  *
- * WHY FOLD THEM AWAY. Three permanent rows for three things nobody does — the password is
- * changed twice a year, sign-out once a session at most, and the sync line's honest
- * answer is "Synced" every minute of every day — sat directly under a nav list of real
- * destinations and competed with it. One row that says what is behind it costs a click on
- * the rare occasions it is wanted and costs nothing the rest of the time.
+ * WHY THEY ARE NOT PERMANENT ROWS. Four rows for four things nobody does — the password
+ * is changed twice a year, the theme once, sign-out once a session at most, and the sync
+ * line's honest answer is "Synced" every minute of every day — sat directly under a nav
+ * list of real destinations and competed with it. One row that says what is behind it
+ * costs a click on the rare occasions it is wanted and costs nothing the rest of the time.
+ *
+ * A SHEET RATHER THAN AN UNFOLDING PANEL, which is the later change. The panel expanded
+ * in place above the button, and the rail is pinned to the bottom of the viewport with a
+ * nav list directly above it: opening the panel shoved that list upward, and on a short
+ * window the whole thing had nowhere to go. It also had to be built upside down —
+ * `flex-col-reverse`, so the DOM order stayed button-then-panel for the tab key while the
+ * panel rendered above it on screen. The sheet has room for controls that need it (the
+ * appearance switch is three segments wide), does not move the navigation, and is the
+ * same surface the phone's More menu already puts these exact controls on.
  *
  * WHAT THAT WOULD HAVE BROKEN, and how it does not. Sync is a STATUS, and the argument
  * for it being on screen always is that "is my punch saved?" must be answerable at a
  * glance. Hiding it behind a click would take that away — so when sync is anything other
  * than clean, the Settings row wears the state as a dot on its own icon and says so out
  * loud. The boring answer folds away; the one that matters never does.
- *
- * IT UNFOLDS UPWARD. This block is pinned to the bottom of the viewport, so there is no
- * room below it — `flex-col-reverse` puts the panel above the button on screen while
- * leaving the DOM in button-then-panel order, which is the order a screen reader and the
- * tab key both want.
  */
 export function RailSettings({
   collapsed,
@@ -53,28 +58,25 @@ export function RailSettings({
   const badge = syncBadge(status, { showSync, open });
 
   /*
-   * Escape closes it. The panel holds the sign-out control, and a person who opened this
-   * by accident on a shared tablet should be able to back out with the key that backs out
-   * of everything else in this app rather than hunting for the toggle again.
+   * Escape, the focus trap and returning focus to this button on close all belong to
+   * <Drawer> now. They were hand-rolled here for the unfolding panel, which was not a
+   * dialog and could not borrow them.
    */
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
-
   const label = "Settings";
 
   return (
-    <div className="mt-auto flex flex-col-reverse border-t border-line py-2">
+    /*
+     * `flex-col-reverse` went with the panel it existed for. It put the unfolding block
+     * above the button on screen while leaving the DOM in button-then-panel order for
+     * the tab key; the sheet portals to <body>, so there is nothing left to invert.
+     */
+    <div className="mt-auto border-t border-line py-2">
       <button
         type="button"
+        aria-haspopup="dialog"
         aria-expanded={open}
         title={collapsed ? label : undefined}
-        onClick={() => setOpen((was) => !was)}
+        onClick={() => setOpen(true)}
         className={
           collapsed
             ? "btn btn-ghost btn-sm btn-icon mx-auto"
@@ -110,13 +112,12 @@ export function RailSettings({
         ) : (
           <>
             <span className="truncate">{label}</span>
-            <ChevronIcon
-              // Down when open, up when shut — pointing at where the panel is or will
-              // come from, rather than at an abstract notion of "more".
-              className={`ml-auto h-4 w-4 shrink-0 text-ink3 transition-transform duration-micro ${
-                open ? "rotate-180" : ""
-              }`}
-            />
+            {/* An ellipsis, not a chevron: a chevron promises the thing below it is
+                about to move, and nothing on the rail moves any more — this opens a
+                sheet over the page. */}
+            <span aria-hidden="true" className="ml-auto text-ink3">
+              &hellip;
+            </span>
           </>
         )}
 
@@ -133,29 +134,41 @@ export function RailSettings({
       </button>
 
       {/*
-       * Unmounted rather than hidden, which is safe ONLY because the poll is held open by
-       * the hook above — otherwise the last listener leaving would clear the shared timer
-       * and drop the cached state, and every unfold would start from nothing.
+       * THE SHEET. Everything the rail used to unfold, on a surface with room for it.
+       *
+       * `collapsed` is not consulted anywhere inside: the 68px rail changes how the
+       * TRIGGER is drawn, not what opens from it. The old panel had to shrink its
+       * contents to fit the rail — a compact sync dot, an icon-only password button, no
+       * appearance switch at all — and a person on a narrow rail ended up with fewer
+       * settings than one on a wide rail, which is not a thing a window width should
+       * decide.
+       *
+       * SIGN-OUT IS IN THE FOOTER, away from the rest. Everything in the body changes a
+       * setting and leaves you where you were; this one ends the session. Mixing it into
+       * the same rhythm of rows is how somebody tapping down a list signs themselves out
+       * — the same reasoning, and the same arrangement, as the phone's More sheet.
        */}
-      {open && (
-        <div
-          className={
-            collapsed
-              ? "flex flex-col items-center gap-2 pb-2"
-              : "flex flex-col pb-1"
-          }
-        >
-          {showSync && <SyncPill compact={collapsed} row={!collapsed} />}
-          {/*
-           * Hidden in the 68px rail, where a three-segment control cannot fit and would
-           * have to become a fourth icon whose state is invisible. Expanding the rail is
-           * one click, and this is a setting somebody changes twice a year.
-           */}
-          {!collapsed && <ThemeToggle />}
-          <ChangePasswordButton compact={collapsed} />
-          <SignOutButton compact={collapsed} row={!collapsed} />
+      <Drawer
+        open={open}
+        onClose={() => setOpen(false)}
+        title={label}
+        footer={
+          <div
+            className={`flex items-center gap-3 ${
+              showSync ? "justify-between" : "justify-end"
+            }`}
+          >
+            {showSync && <SyncPill />}
+            <SignOutButton />
+          </div>
+        }
+      >
+        <div className="flex flex-col gap-1">
+          <ThemeToggle sheet />
+          <ChangePasswordButton sheet />
         </div>
-      )}
+      </Drawer>
+
     </div>
   );
 }

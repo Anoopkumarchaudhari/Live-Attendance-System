@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Avatar } from '../../../components/console/Avatar';
 import { Drawer } from '../../../components/ui/Drawer';
 import { Button } from '../../../components/ui/primitives';
@@ -271,35 +271,30 @@ export default function LeaderboardPage() {
 }
 
 /**
- * The top three, drifting inside a box and bouncing off each other and the walls.
+ * The top three, on a podium.
  *
- * THE PLINTHS ARE GONE. They were three coloured arches whose only job was to encode
- * rank by height — and rank is already on the medal, in the ring colour, and in the list
- * directly below. Three large tinted shapes carrying no information they were the only
- * source of is decoration pretending to be a chart, and it dominated a section that
- * should be one glance.
+ * 2 · 1 · 3, TALLEST IN THE MIDDLE, because that is what a podium is — and because it is
+ * what the note at the top of this file has always said this section was. It stopped
+ * being true when the three were given a drift: an ambient physics loop bounced them
+ * around the box, so within a second of loading, first place could be anywhere and the
+ * arrangement said nothing about rank at all. A viewer's own screenshot showed 1, 2 and
+ * 3 strung left to right at three unrelated heights, which is the arrangement of nothing.
  *
- * WHY THIS IS JAVASCRIPT AND NOT A KEYFRAME. Everything else that moves in this app is a
- * CSS animation, which is right when a thing's path is known in advance. These paths are
- * not: each portrait's next position depends on where the other two are, and a collision
- * between two elements is not something keyframes can express. So there is one rAF loop
- * for the whole section.
+ * THE DRIFT IS GONE, with its collision solver and its rAF loop. It was careful work —
+ * clamped deltas, overlap separation, elastic exchange along the normal — and none of
+ * that mattered next to the fact that it was actively destroying the one thing the
+ * section exists to communicate. A layout that encodes rank cannot also be random.
  *
- * WHAT KEEPS IT CHEAP, because this app runs on cheap Android handsets:
+ * WHAT STILL CARRIES RANK, so the height is reinforcement rather than the only signal:
+ * the medal, the ring colour, the order left to right, and the accessible name on each
+ * button. Height alone would be invisible to a screen reader and to anyone who cannot
+ * tell gold from bronze.
  *
- *   * Positions live in a ref and are written straight to `style.transform`. React
- *     re-rendering three components sixty times a second is the version of this that
- *     makes a phone hot.
- *   * `translate3d` only — the compositor moves these without laying out or painting.
- *   * `requestAnimationFrame` stops on its own when the tab is hidden, so a console left
- *     open on another screen costs nothing.
- *   * It stops entirely for `prefers-reduced-motion`, where the three sit still, evenly
- *     spaced. Ambient drifting is exactly what that setting is asking to be spared.
+ * FEWER THAN THREE still works. A company with two ranked employees gets 2 · 1, one gets
+ * a single centred portrait — the order is built by pulling ranks out of a sorted list
+ * rather than by assuming three of them exist.
  */
 function Podium({ rows, onPick }: { rows: Row[]; onPick: (row: Row) => void }) {
-  const box = useRef<HTMLDivElement | null>(null);
-  const nodes = useRef<(HTMLButtonElement | null)[]>([]);
-
   const RING: Record<number, string> = {
     1: 'ring-gold',
     2: 'ring-silver',
@@ -311,167 +306,26 @@ function Podium({ rows, onPick }: { rows: Row[]; onPick: (row: Row) => void }) {
     3: 'bg-bronze text-canvas',
   };
 
-  useEffect(() => {
-    const container = box.current;
-    if (!container) return;
+  /**
+   * How far each place stands above the baseline. First is highest; the gap between
+   * second and third is smaller than the gap to first, which is how a real podium is
+   * built — the step up to the winner is the one worth seeing across a room.
+   */
+  const LIFT: Record<number, string> = {
+    1: 'mb-10 sm:mb-12',
+    2: 'mb-4 sm:mb-5',
+    3: 'mb-0',
+  };
 
-    /*
-     * The setting is read once, here, rather than through a media query in CSS: the loop
-     * below has to not START, not merely have its output ignored. A hidden animation
-     * that is still computing collisions every frame is the worst of both.
-     */
-    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    const items = nodes.current.filter(Boolean) as HTMLButtonElement[];
-    if (items.length === 0) return;
-
-    /** Half the widest a portrait gets — the collision radius, and the wall inset. */
-    const radiusOf = (node: HTMLButtonElement) => node.offsetWidth / 2;
-
-    let width = container.clientWidth;
-    let height = container.clientHeight;
-
-    /*
-     * Evenly spaced across the box to begin with, and moving at slightly different
-     * angles. Deterministic rather than random: two portraits that happen to start on
-     * top of each other spend the first second shoving each other apart, which looks
-     * like a bug rather than like a start.
-     */
-    const bodies = items.map((node, i) => {
-      const r = radiusOf(node);
-      return {
-        node,
-        r,
-        x: ((i + 1) * width) / (items.length + 1) - r,
-        y: height / 2 - r + (i % 2 === 0 ? -18 : 18),
-        // px per second. Slow: this is ambient, and anything faster reads as a screensaver.
-        vx: (i % 2 === 0 ? 1 : -1) * (26 + i * 7),
-        vy: (i === 1 ? 1 : -1) * (19 + i * 5),
-      };
-    });
-
-    const draw = () => {
-      for (const b of bodies) {
-        b.node.style.transform = `translate3d(${b.x}px, ${b.y}px, 0)`;
-      }
-    };
-
-    draw();
-    if (still) return;
-
-    let frame = 0;
-    let previous = performance.now();
-
-    const step = (now: number) => {
-      /*
-       * Clamped to 50ms. A backgrounded tab, a slow paint or a breakpoint in the
-       * debugger produces one enormous delta, and without this the portraits teleport
-       * through each other and out of the box on the frame after it.
-       */
-      const dt = Math.min((now - previous) / 1000, 0.05);
-      previous = now;
-
-      for (const b of bodies) {
-        b.x += b.vx * dt;
-        b.y += b.vy * dt;
-
-        // Walls. Position is corrected as well as velocity reversed — reversing alone
-        // leaves a body that overshot stuck outside, flipping every frame.
-        const maxX = width - b.r * 2;
-        const maxY = height - b.r * 2;
-        if (b.x < 0) {
-          b.x = 0;
-          b.vx = Math.abs(b.vx);
-        } else if (b.x > maxX) {
-          b.x = maxX;
-          b.vx = -Math.abs(b.vx);
-        }
-        if (b.y < 0) {
-          b.y = 0;
-          b.vy = Math.abs(b.vy);
-        } else if (b.y > maxY) {
-          b.y = maxY;
-          b.vy = -Math.abs(b.vy);
-        }
-      }
-
-      // Each other. Three bodies, so every pair is checked — no spatial index needed for
-      // a loop that runs three comparisons.
-      for (let i = 0; i < bodies.length; i++) {
-        for (let j = i + 1; j < bodies.length; j++) {
-          /*
-           * Read rather than asserted: `noUncheckedIndexedAccess` types these as
-           * possibly-undefined, and the rule against `!` is right — a bounds mistake in a
-           * loop that runs sixty times a second should skip a frame, not throw inside
-           * requestAnimationFrame where nothing is listening.
-           */
-          const a = bodies[i];
-          const b = bodies[j];
-          if (!a || !b) continue;
-
-          // Centres, from the top-left offsets the transform actually uses.
-          const dx = b.x + b.r - (a.x + a.r);
-          const dy = b.y + b.r - (a.y + a.r);
-          const distance = Math.hypot(dx, dy);
-          const touching = a.r + b.r;
-          if (distance === 0 || distance >= touching) continue;
-
-          const nx = dx / distance;
-          const ny = dy / distance;
-
-          /*
-           * PUSHED APART FIRST. Swapping velocities on overlapping bodies leaves them
-           * overlapping next frame, which swaps them back — they lock together and
-           * vibrate. Separating by the overlap before the bounce is what stops that.
-           */
-          const overlap = (touching - distance) / 2;
-          a.x -= nx * overlap;
-          a.y -= ny * overlap;
-          b.x += nx * overlap;
-          b.y += ny * overlap;
-
-          /*
-           * Equal masses, so an elastic collision is just an exchange of the velocity
-           * COMPONENT ALONG THE NORMAL. The tangential part carries on untouched, which
-           * is what makes a glancing hit deflect rather than reverse.
-           */
-          const va = a.vx * nx + a.vy * ny;
-          const vb = b.vx * nx + b.vy * ny;
-          const exchange = vb - va;
-          a.vx += exchange * nx;
-          a.vy += exchange * ny;
-          b.vx -= exchange * nx;
-          b.vy -= exchange * ny;
-        }
-      }
-
-      draw();
-      frame = requestAnimationFrame(step);
-    };
-
-    frame = requestAnimationFrame(step);
-
-    /*
-     * The box changes width when the sidebar collapses or the phone turns. Bodies are
-     * clamped back inside rather than left outside it, where they would sit against a
-     * wall that has moved past them.
-     */
-    const observer = new ResizeObserver(() => {
-      width = container.clientWidth;
-      height = container.clientHeight;
-      for (const b of bodies) {
-        b.x = Math.min(Math.max(0, b.x), Math.max(0, width - b.r * 2));
-        b.y = Math.min(Math.max(0, b.y), Math.max(0, height - b.r * 2));
-      }
-      draw();
-    });
-    observer.observe(container);
-
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [rows]);
+  /*
+   * Sorted by rank first, because `rows` arrives in whatever order the server ranked it
+   * and the arrangement below indexes into places rather than into positions. Then
+   * second, first, third — the podium order — with anything missing dropped.
+   */
+  const byRank = [...rows].sort((a, b) => (a.rank ?? 99) - (b.rank ?? 99));
+  const arranged = [byRank[1], byRank[0], byRank[2]].filter(
+    (row): row is Row => Boolean(row),
+  );
 
   return (
     <section
@@ -481,28 +335,19 @@ function Podium({ rows, onPick }: { rows: Row[]; onPick: (row: Row) => void }) {
       <Celebration />
 
       {/*
-        A FIXED HEIGHT, and it has to be: the bodies are positioned against these
-        dimensions, and a box that grew with its contents would move the walls every time
-        somebody's name wrapped.
+        `items-end` is what makes the lifts above read as a podium: every column sits on
+        one baseline and the bottom margin is how far it stands off it. Aligned any other
+        way, three different margins would just be three different gaps.
       */}
-      <div ref={box} className="relative h-52 w-full sm:h-60">
-        {rows.map((row, index) => {
+      <div className="relative flex h-52 items-end justify-center gap-2 px-4 pb-6 sm:h-60 sm:gap-6">
+        {arranged.map((row, index) => {
           const place = row.rank ?? index + 1;
           return (
             <button
               key={row.userId}
-              ref={(node) => {
-                nodes.current[index] = node;
-              }}
               type="button"
               onClick={() => onPick(row)}
-              /*
-               * `absolute` with a transform, and `will-change` so the compositor gives
-               * each one its own layer before the first frame rather than during it.
-               * `left-0 top-0` because the transform is the position — anything else
-               * would be added to it.
-               */
-              className="absolute left-0 top-0 flex w-24 flex-col items-center gap-1 will-change-transform sm:w-28"
+              className={`flex w-24 flex-col items-center gap-1 sm:w-28 ${LIFT[place] ?? ''}`}
               aria-label={`${row.name}, rank ${place}, scored ${row.score}. Press for details.`}
             >
               <span className="relative">
@@ -521,10 +366,6 @@ function Podium({ rows, onPick }: { rows: Row[]; onPick: (row: Row) => void }) {
                 </span>
               </span>
 
-              {/*
-                The name and score TRAVEL WITH THE PORTRAIT. Left in a legend underneath,
-                they would stop naming anybody the moment the three swapped places.
-              */}
               <span className="w-full truncate text-center text-label font-medium text-ink">
                 {row.name}
               </span>
