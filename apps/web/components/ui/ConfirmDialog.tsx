@@ -49,6 +49,16 @@ export function ConfirmDialog({
   const cancelButton = useRef<HTMLButtonElement>(null);
   const restoreTo = useRef<HTMLElement | null>(null);
 
+  /*
+   * Held in a ref for the same reason as Drawer's — see the long note there. Callers pass
+   * an inline `onCancel`, so with it in the deps below any re-render of the parent while
+   * this is open ran the cleanup and threw focus back out of the dialog.
+   */
+  const cancelRef = useRef(onCancel);
+  useEffect(() => {
+    cancelRef.current = onCancel;
+  }, [onCancel]);
+
   useEffect(() => {
     if (!open) return;
 
@@ -56,7 +66,7 @@ export function ConfirmDialog({
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onCancel();
+        cancelRef.current();
         return;
       }
       if (e.key !== "Tab" || !panel.current) return;
@@ -101,7 +111,7 @@ export function ConfirmDialog({
       cancelAnimationFrame(raf);
       restoreTo.current?.focus();
     };
-  }, [open, onCancel]);
+  }, [open]);
 
   if (!open) return null;
 

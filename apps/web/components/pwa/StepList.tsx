@@ -17,7 +17,7 @@ export function StepList({ steps }: { steps: InstallSteps }) {
        * go hunting through a share sheet for a row that is not in it.
        */}
       {steps.blocker && (
-        <p className="rounded-ctl border-l-[3px] border-absent-soft bg-absent-soft/10 px-4 py-3 text-body text-ink2">
+        <p className="rounded-ctl border-l-[3px] border-warn-soft bg-warn-soft/10 px-4 py-3 text-body text-ink2">
           {steps.blocker}
         </p>
       )}

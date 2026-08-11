@@ -19,7 +19,7 @@ interface Status {
 }
 
 const BADGE: Record<string, { label: string; className: string }> = {
-  pending: { label: 'Awaiting approval', className: 'bg-absent-soft/18 text-absent' },
+  pending: { label: 'Awaiting approval', className: 'bg-warn-soft/18 text-warn' },
   approved: { label: 'Approved', className: 'bg-present-soft/18 text-present' },
   rejected: { label: 'Not approved', className: 'bg-leave-soft/18 text-leave' },
   inactive: { label: 'No longer active', className: 'bg-raised text-ink2' },
@@ -36,7 +36,7 @@ export default function PendingPage() {
 
   return (
     <div className="mx-auto max-w-md">
-      <div className="border border-line bg-surface p-6">
+      <div className="rounded-card border border-line bg-surface p-6">
         {/* A word alongside the colour — the badge must read without colour vision. */}
         <p className={`inline-flex items-center gap-2 rounded-pill px-3 py-1 text-body font-medium ${badge?.className}`}>
           <span aria-hidden="true">●</span>

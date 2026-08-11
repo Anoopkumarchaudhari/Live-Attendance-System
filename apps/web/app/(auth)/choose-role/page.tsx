@@ -50,7 +50,7 @@ export default function ChooseRolePage() {
 
       <div className="mt-8 grid gap-6 sm:grid-cols-2">
         {ROLES.map((role) => (
-          <div key={role.title} className="flex h-full flex-col border border-line bg-raised p-6">
+          <div key={role.title} className="flex h-full flex-col rounded-card border border-line bg-raised p-6">
               <p className="font-mono text-label uppercase tracking-[0.14em] text-ink3">
                 {role.index}
               </p>

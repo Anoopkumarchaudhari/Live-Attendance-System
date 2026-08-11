@@ -23,7 +23,7 @@ interface SyncStatus {
 
 const STYLES = {
   synced: "bg-present-soft/10 text-present",
-  pending: "bg-absent-soft/10 text-absent",
+  pending: "bg-warn-soft/10 text-warn",
   error: "bg-leave-soft/10 text-leave",
 } as const;
 
@@ -37,7 +37,7 @@ const STYLES = {
  */
 const DOT = {
   synced: "bg-present-soft",
-  pending: "bg-absent-soft",
+  pending: "bg-warn-soft",
   error: "bg-leave-soft",
 } as const;
 
@@ -240,10 +240,12 @@ export function SyncPill({
          */}
         <span
           aria-hidden="true"
-          // The hairline ring is on the band only. Measured on #042D45 the amber and
-          // green dots clear 1.4.11's 3:1 comfortably, but the red lands at 2.91 — so
-          // close that it is not worth arguing about. A white/40 ring gives every dot a
-          // defined edge against the field regardless of its own hue.
+          // The hairline ring is on the band only. It was measured against the old navy
+          // (#042D45), where amber and green cleared 1.4.11's 3:1 comfortably and red
+          // landed at 2.91 — close enough not to argue about. The band is now the
+          // machined black (#16191D), which is darker still, so every dot gains contrast
+          // rather than losing it. The white/40 ring stays: it gives each dot a defined
+          // edge against the field regardless of its own hue.
           className={`h-1.5 w-1.5 shrink-0 rounded-pill ${
             onFill
               ? `${DOT[status.state]} ring-1 ring-white/40`

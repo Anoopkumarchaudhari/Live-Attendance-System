@@ -53,7 +53,7 @@ export default function RouteError({
            * "it broke" with nothing anyone can act on.
            */}
           {described.message && (
-            <p className="mt-4 border border-line bg-raised px-3 py-2 font-mono text-label text-ink2">
+            <p className="mt-4 rounded-ctl border border-line bg-raised px-3 py-2 font-mono text-label text-ink2">
               {described.message}
             </p>
           )}

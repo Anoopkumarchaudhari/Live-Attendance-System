@@ -105,7 +105,14 @@ export function SalarySummary({ totals }: { totals: SalaryTotals }) {
   ];
 
   return (
-    <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-px lg:border lg:border-line lg:bg-line/60">
+    /*
+     * THE SHEET IS ROUNDED, THE CELLS INSIDE IT ARE NOT — and that is the rule for every
+     * joined grid in the console. From lg up these cells lose their own borders and butt
+     * together over a `gap-px` of line colour; giving each one a radius would notch the
+     * hairlines and leave four bites out of the sheet's corners. The container carries
+     * the shape and clips them instead.
+     */
+    <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-px lg:overflow-hidden lg:rounded-card lg:border lg:border-line lg:bg-line/60">
       {cells.map((cell) => (
         <li
           key={cell.label}
@@ -142,7 +149,7 @@ export function SalaryMonthCard({ month }: { month: SalaryMonth }) {
             <li
               key={flag}
               role="alert"
-              className="border-l-4 border-absent bg-absent-soft/18 px-4 py-2 text-body text-absent"
+              className="border-l-4 border-warn bg-warn-soft/18 px-4 py-2 text-body text-warn"
             >
               {WARNING_TEXT[flag] ?? flag}
             </li>
@@ -158,7 +165,7 @@ export function SalaryMonthCard({ month }: { month: SalaryMonth }) {
       ) : (
         <>
           {/* The inputs. */}
-          <dl className="divide-y divide-line border border-line">
+          <dl className="divide-y divide-line overflow-hidden rounded-ctl border border-line">
             <Row label="Monthly salary" value={formatMoney(month.monthlySalary ?? "0")} />
             <Row
               label={`Daily rate — salary ÷ ${month.daysInMonth} days`}
@@ -175,7 +182,7 @@ export function SalaryMonthCard({ month }: { month: SalaryMonth }) {
           {/* What the non-working days are worth, called out separately: they are the
               part of a monthly salary people most often assume has been deducted. */}
           {(month.weekOffDays > 0 || month.holidayDays > 0) && (
-            <dl className="mt-4 divide-y divide-line border border-line">
+            <dl className="mt-4 divide-y divide-line overflow-hidden rounded-ctl border border-line">
               {month.weekOffDays > 0 && (
                 <Row
                   label={`Week offs — ${month.weekOffDays} day${month.weekOffDays === 1 ? "" : "s"}`}
@@ -194,7 +201,7 @@ export function SalaryMonthCard({ month }: { month: SalaryMonth }) {
           )}
 
           {/* The sum, in the order it is calculated. */}
-          <dl className="mt-4 divide-y divide-line border border-line">
+          <dl className="mt-4 divide-y divide-line overflow-hidden rounded-ctl border border-line">
             <Row
               label={`Full days × daily rate`}
               value={money2(
@@ -217,7 +224,7 @@ export function SalaryMonthCard({ month }: { month: SalaryMonth }) {
             />
           </dl>
 
-          <div className="mt-4 flex flex-wrap items-baseline justify-between gap-3 border border-line bg-raised px-4 py-3">
+          <div className="mt-4 flex flex-wrap items-baseline justify-between gap-3 rounded-ctl border border-line bg-raised px-4 py-3">
             <span className="font-display text-body font-semibold uppercase tracking-wide text-ink">
               Payable
             </span>
@@ -258,7 +265,7 @@ function Row({
 /** The one figure everything above adds up to, for a range covering several months. */
 export function SalaryTotal({ totals, months }: { totals: SalaryTotals; months: number }) {
   return (
-    <div className="flex flex-wrap items-baseline justify-between gap-3 border border-line bg-raised px-5 py-4">
+    <div className="flex flex-wrap items-baseline justify-between gap-3 rounded-ctl border border-line bg-raised px-5 py-4">
       <div>
         <span className="font-display text-body font-semibold uppercase tracking-wide text-ink">
           Total payable

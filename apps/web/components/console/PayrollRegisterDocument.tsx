@@ -2,6 +2,7 @@
 
 import { formatMoney } from "../../lib/useApi";
 import { formatDate, weekdayShort } from "../../lib/dates";
+import { SignatureLine } from "./PayslipDocument";
 import type { SalaryPayload, SalaryTotals } from "./SalaryBreakdown";
 
 /**
@@ -387,11 +388,35 @@ export function PayrollRegisterDocument({ data }: { data: PayrollExport }) {
             </section>
           )}
 
-          <footer className="mt-8 border-t border-[#c9d2d8] pt-3 text-xs text-[#4a5a66]">
+          {/*
+           * THE SIGN-OFF — one line, not the payslip's two.
+           *
+           * A payslip is issued to somebody and has two parties: the employer who issues
+           * it and the employee who receives it. This register is issued to nobody. It is
+           * the company's own working document — every employee's month on one sheet —
+           * and the only signature it can carry is the one saying somebody at the company
+           * read it before it was filed or paid against. "Checked by" says that; "For the
+           * employer" would be signing a document over to its own author.
+           *
+           * A THIRD OF THE WIDTH, left. The payslip's pair splits the page because there
+           * are two of them; a lone line stretched across a landscape roster would be
+           * about four inches of rule for a two-inch signature.
+           */}
+          <section className="mt-10 grid grid-cols-3 gap-12">
+            <SignatureLine role="Checked by" name={data.company.name} />
+          </section>
+
+          <footer className="mt-6 border-t border-[#c9d2d8] pt-3 text-xs text-[#4a5a66]">
+            {/*
+             * "No signature is required" is gone for the same reason it went from the
+             * payslip: there is now a rule above this sentence contradicting it. What
+             * stays true is that nobody typed the figures.
+             */}
             <p>
-              P present · H half day · A absent · L leave. Computer generated from
-              recorded attendance — no signature is required. Figures are derived from{" "}
-              {formatDate(data.period.from)} to {formatDate(data.period.to)}.
+              P present · H half day · A absent · L leave. Figures are computed from
+              recorded attendance between {formatDate(data.period.from)} and{" "}
+              {formatDate(data.period.to)}. The signature above records that this register
+              was checked; it does not alter the figures.
             </p>
           </footer>
         </div>

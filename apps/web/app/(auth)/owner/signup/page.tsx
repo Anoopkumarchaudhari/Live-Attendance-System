@@ -477,7 +477,7 @@ export default function OwnerSignupPage() {
             </p>
           </div>
 
-          <dl className="divide-y divide-line border border-line bg-surface px-4">
+          <dl className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface px-4">
             <Summary label="Company" value={details.companyName} />
             <Summary label="Owner" value={details.ownerName} />
             <Summary label="Email" value={details.email} />
@@ -579,7 +579,7 @@ function AddressFields({
        * supports a second country this becomes a Select and the state list has to
        * change with it.
        */}
-      <p className="flex items-center justify-between border border-line bg-surface px-3 py-2.5 text-body">
+      <p className="flex items-center justify-between rounded-card border border-line bg-surface px-3 py-2.5 text-body">
         <span className="text-ink3">Country</span>
         <span className="font-medium text-ink">India</span>
       </p>

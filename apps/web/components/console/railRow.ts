@@ -15,7 +15,7 @@
  * `min-h-[44px]` is the tap target, not a look: this rail is on tablets on a shop floor.
  */
 export const RAIL_ROW =
-  'mx-2 flex min-h-[44px] items-center gap-3 px-3 text-body transition-colors duration-micro';
+  'mx-2 flex min-h-[44px] items-center gap-3 rounded-ctl px-3 text-body transition-colors duration-micro';
 
 /**
  * The slot the icon sits in — the same box whether it holds a 20px drawn glyph or the

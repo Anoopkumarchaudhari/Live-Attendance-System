@@ -186,13 +186,89 @@ export function PayslipDocument({ data }: { data: SalaryPayload }) {
           </section>
         )}
 
-        <footer className="mt-8 border-t border-[#c9d2d8] pt-3 text-xs text-[#4a5a66]">
+        <SignatureBlock company={data.company.name} employee={data.employee.name} />
+
+        <footer className="mt-6 border-t border-[#c9d2d8] pt-3 text-xs text-[#4a5a66]">
+          {/*
+           * THE WORDING CHANGED WITH THE LINES ABOVE IT. This read "no signature is
+           * required", which is now contradicted by two ruled lines on the same page —
+           * and a document that tells the reader to ignore its own signature block is
+           * worse than one with neither.
+           *
+           * What is still true is the part that matters: the FIGURES are computed from
+           * recorded attendance, not typed by anyone, so a signature attests to receipt
+           * rather than to arithmetic. Saying so is what stops a missing signature being
+           * read as a missing authorisation.
+           */}
           <p>
-            Computer generated from recorded attendance — no signature is required.
-            Figures are derived from {formatDate(data.from)} to {formatDate(data.to)}.
+            Figures are computed from recorded attendance between{" "}
+            {formatDate(data.from)} and {formatDate(data.to)}. Signatures below
+            acknowledge receipt of this statement; they do not alter the figures.
           </p>
         </footer>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Two ruled lines to be signed by hand, once the sheet is on paper.
+ *
+ * NOTHING IS STORED AND NOTHING IS CAPTURED. These are rules on a printed document, in
+ * the place a payslip has carried them for as long as payslips have existed — the
+ * employer on the left because they issue it, the employee on the right because they
+ * receive it.
+ *
+ * NAMED UNDER EACH RULE. A bare line labelled "Employee" leaves the reader of a filed
+ * copy to work out which employee, and the whole worth of a signed slip is that it is
+ * evidence months later. The names come from the same payload the figures do, so they
+ * cannot disagree with the header of the page they are on.
+ *
+ * IT IS A <section>, and that is load-bearing rather than semantic tidiness: the print
+ * rules already carry `.payslip section { break-inside: avoid }`, so being one is what
+ * stops a rule landing on one sheet and the name it belongs to on the next. A <div>
+ * here would print correctly right up until a slip grew long enough to break.
+ *
+ * NO DATE FIELD BESIDE THEM. The sheet already carries its issue date in the header and
+ * the period it covers in the footer; a third date, hand-written, is one more thing to
+ * disagree with the other two.
+ */
+function SignatureBlock({
+  company,
+  employee,
+}: {
+  company: string;
+  employee: string;
+}) {
+  return (
+    <section className="mt-10 grid grid-cols-2 gap-12">
+      <SignatureLine role="For the employer" name={company} />
+      <SignatureLine role="Received by" name={employee} />
+    </section>
+  );
+}
+
+/**
+ * One ruled line with its role and name under it.
+ *
+ * EXPORTED, because the payroll register signs off too — "Checked by" over the company —
+ * and two documents printed from the same screen with signature blocks built to
+ * different measurements is the kind of difference nobody notices until both are on a
+ * desk side by side. One recipe, so the rule length, the space above it and the label
+ * sizing can only ever change together.
+ */
+export function SignatureLine({ role, name }: { role: string; name: string }) {
+  return (
+    <div>
+      {/*
+       * The gap ABOVE the rule is the part that matters — 2.5rem is roughly what a
+       * signature needs at print size. A block that leaves no room to sign is a block
+       * nobody can use, however correctly it is labelled.
+       */}
+      <div className="h-10" />
+      <div className="border-t border-[#101920]" />
+      <p className="mt-1 text-xs font-semibold uppercase tracking-wide">{role}</p>
+      <p className="text-xs text-[#4a5a66]">{name}</p>
     </div>
   );
 }

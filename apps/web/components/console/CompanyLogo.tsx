@@ -171,7 +171,7 @@ export function CompanyLogo({
          * header as a white brick.
          */}
         <div
-          className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden border border-line"
+          className="flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-ctl border border-line"
           style={{
             backgroundImage:
               'linear-gradient(45deg, rgb(128 128 128 / 0.18) 25%, transparent 25%, transparent 75%, rgb(128 128 128 / 0.18) 75%), linear-gradient(45deg, rgb(128 128 128 / 0.18) 25%, transparent 25%, transparent 75%, rgb(128 128 128 / 0.18) 75%)',

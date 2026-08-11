@@ -146,7 +146,7 @@ export function PeriodFilter({
               format <input type="date"> requires, and it is never what the user sees:
               the control renders it in their locale. Only this printed one is ours to
               format. */}
-          <span className="tnum mt-1 block h-11 border border-line bg-raised px-3 py-2.5 text-body text-ink2">
+          <span className="tnum mt-1 block h-11 rounded-ctl border border-line bg-raised px-3 py-2.5 text-body text-ink2">
             {formatDate(today)}
             <span className="ml-2 text-label text-ink3">
               {weekdayName(today).slice(0, 3)}

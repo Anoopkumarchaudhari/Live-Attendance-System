@@ -75,7 +75,7 @@ export default function EmployeeProfilePage() {
     <div className="space-y-6">
       <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">Profile</h1>
 
-      <section className="border border-line bg-surface p-5">
+      <section className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">You</h2>
 
         <div className="mt-4">
@@ -101,7 +101,7 @@ export default function EmployeeProfilePage() {
         </p>
       </section>
 
-      <section className="border border-line bg-surface p-5">
+      <section className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Your company</h2>
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Company" value={data.company.name} />
@@ -109,7 +109,7 @@ export default function EmployeeProfilePage() {
         </dl>
       </section>
 
-      <section className="border border-line bg-surface p-5">
+      <section className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Pay</h2>
         {data.compensation ? (
           <dl className="mt-4 space-y-2 text-body">
@@ -133,7 +133,7 @@ export default function EmployeeProfilePage() {
         )}
       </section>
 
-      <form onSubmit={save} className="border border-line bg-surface p-5">
+      <form onSubmit={save} className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Your details</h2>
         <p className="mt-1 text-body text-ink3">These are yours to change.</p>
 

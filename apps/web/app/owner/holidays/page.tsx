@@ -175,7 +175,7 @@ function MonthGrid({
   const leading = weekdayOf(dayKey(year, month, 1));
 
   return (
-    <section className="border border-line bg-surface p-3">
+    <section className="rounded-card border border-line bg-surface p-3">
       <h2 className="px-1 pb-2 font-display text-body font-semibold uppercase tracking-wide text-ink">
         {label}
       </h2>
@@ -241,7 +241,7 @@ function MonthGrid({
               {holiday.date.slice(8)}
             </span>{' '}
             {holiday.name}
-            {!holiday.isPaid && <span className="text-absent"> · unpaid</span>}
+            {!holiday.isPaid && <span className="text-warn"> · unpaid</span>}
           </button>
         ))}
     </section>
@@ -386,7 +386,7 @@ function HolidayDrawer({
             there is nothing to warn about.
           */}
           {existing && existing.recordedDays > 0 && (
-            <p role="status" className="text-label text-absent">
+            <p role="status" className="text-label text-warn">
               {existing.recordedDays} attendance{' '}
               {existing.recordedDays === 1 ? 'record' : 'records'} already exist on this
               day. They keep the status they were given — a holiday added afterwards does

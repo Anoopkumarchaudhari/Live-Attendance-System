@@ -1227,3 +1227,200 @@ describe('forgotten passwords', () => {
     expect(signIn.statusCode, signIn.body).toBe(200);
   });
 });
+
+/**
+ * Resetting a password from INSIDE the console — the signed-in path, off the rail.
+ *
+ * THE OLD PASSWORD IS NO LONGER ASKED FOR, and that is the whole reason this block
+ * exists. The route used to require it and now does not: the emailed code is the only
+ * proof, so the code is the only thing standing between a signed-in session and a new
+ * password. Everything below is about that code — that it is checked at all, that it
+ * has to have been sent to THIS account's address rather than one the caller chose,
+ * and that a successful change still ends every other session.
+ *
+ * The route had no test of any kind before this. It is the one route where a silent
+ * regression hands over the account.
+ */
+describe('resetting your password from the console', () => {
+  const email = 'console-reset@alpha.test';
+
+  /** Tracks what the account's password actually is, so sign-ins below stay honest. */
+  let password = OWNER_PASSWORD;
+
+  /**
+   * A password no earlier test in this block has used. Several of them change it for
+   * real, and a test that set it to a value already in play would assert that the "old"
+   * password stopped working while quietly setting it back to that same string.
+   */
+  let generation = 0;
+  const nextPassword = () => `a-console-password-number-${++generation}`;
+
+  beforeAll(async () => {
+    await signUpOwner(email, 'Console Reset Works');
+  });
+
+  /**
+   * A full owner sign-in: password, then the second factor, which is what issues the
+   * pair this route needs — a bearer token to authenticate with and a refresh cookie
+   * naming the session that is allowed to survive.
+   */
+  const signIn = async () => {
+    await h.superuser.query(`DELETE FROM otp_challenges WHERE email = $1`, [email]);
+    const first = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner',
+      payload: { email, password },
+    });
+    expect(first.statusCode, first.body).toBe(200);
+
+    const second = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner/verify',
+      payload: { email, code: latestOtpFor(h, email) },
+    });
+    expect(second.statusCode, second.body).toBe(200);
+
+    return {
+      token: second.json().accessToken as string,
+      refresh: second.cookies.find((c) => c.name === 'la_refresh')?.value ?? '',
+    };
+  };
+
+  /** Asks for a change code and returns the one that was emailed. See `codeFor` above
+   *  for why the challenge rows are cleared first — the 60-second cooldown is real. */
+  const changeCodeFor = async (address: string) => {
+    await h.superuser.query(`DELETE FROM otp_challenges WHERE email = $1`, [address]);
+    const asked = await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/request',
+      payload: { email: address, purpose: 'password_change' },
+    });
+    expect(asked.statusCode, asked.body).toBe(200);
+    return latestOtpFor(h, address);
+  };
+
+  const change = (
+    payload: Record<string, unknown>,
+    session?: { token: string; refresh: string },
+  ) =>
+    h.inject({
+      method: 'POST',
+      url: '/api/auth/password/change',
+      ...(session
+        ? {
+            headers: { authorization: `Bearer ${session.token}` },
+            cookies: { la_refresh: session.refresh },
+          }
+        : {}),
+      payload,
+    });
+
+  it('turns away a caller who is not signed in', async () => {
+    const res = await change({ newPassword: nextPassword(), code: '000000' });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('refuses a wrong code, and does not change the password on the way', async () => {
+    const session = await signIn();
+    await changeCodeFor(email);
+
+    const res = await change({ newPassword: nextPassword(), code: '000000' }, session);
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json().error.code).toBe('OTP_INCORRECT');
+
+    // The old password still works, which is the half that a 400 alone does not prove.
+    const still = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner',
+      payload: { email, password },
+    });
+    expect(still.statusCode, still.body).toBe(200);
+  });
+
+  it('will not take a code that was sent to some other address', async () => {
+    /*
+     * THE PROPERTY THAT REPLACED THE OLD PASSWORD CHECK. /auth/otp/request issues a code
+     * to whatever address it is handed, so a caller can always obtain a valid, live code
+     * — for a mailbox they own. This route reads the address off the user's row rather
+     * than the request, so the code they hold verifies against nothing.
+     *
+     * If this ever passes with a 200, an intruder on an unlocked laptop can take the
+     * account with a code sent to themselves, and the mailbox stops being a factor.
+     */
+    const session = await signIn();
+
+    // The account has a live, unconsumed challenge of its own — the sharp version of
+    // this test. A route that looked the challenge up by the address in the REQUEST
+    // would find the attacker's, match it, and answer 200 with a live one sitting here.
+    const mine = await changeCodeFor(email);
+    const elsewhere = await changeCodeFor('attacker@elsewhere.test');
+    expect(elsewhere).not.toBe(mine);
+
+    const attempt = nextPassword();
+    const res = await change({ newPassword: attempt, code: elsewhere }, session);
+    expect(res.statusCode, res.body).toBe(400);
+
+    // And the account's own code is still good, so the refusal above was about WHOSE
+    // code it was rather than about the challenge having gone stale.
+    const withMine = await change({ newPassword: attempt, code: mine }, session);
+    expect(withMine.statusCode, withMine.body).toBe(200);
+    password = attempt;
+  });
+
+  it('sets a new password with the emailed code alone — no current password', async () => {
+    const session = await signIn();
+    const chosen = nextPassword();
+    const res = await change({ newPassword: chosen, code: await changeCodeFor(email) }, session);
+    expect(res.statusCode, res.body).toBe(200);
+
+    const withNew = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner',
+      payload: { email, password: chosen },
+    });
+    expect(withNew.statusCode, withNew.body).toBe(200);
+
+    const withOld = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner',
+      payload: { email, password },
+    });
+    expect(withOld.statusCode, 'the old password must stop working').toBe(401);
+
+    password = chosen;
+  });
+
+  it('rejects a new password the schema considers too short', async () => {
+    const session = await signIn();
+    const res = await change({ newPassword: 'short', code: await changeCodeFor(email) }, session);
+    expect(res.statusCode, res.body).toBe(400);
+  });
+
+  it('ends every other session and leaves this one signed in', async () => {
+    // Two devices, signed in one after the other. The second is the one doing the reset.
+    const other = await signIn();
+    const here = await signIn();
+
+    const chosen = nextPassword();
+    const res = await change({ newPassword: chosen, code: await changeCodeFor(email) }, here);
+    expect(res.statusCode, res.body).toBe(200);
+    password = chosen;
+
+    const otherAfter = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: other.refresh },
+    });
+    expect(otherAfter.statusCode, 'the other device must be signed out').toBe(401);
+    expect(otherAfter.json().error.code).toBe('SESSION_REVOKED');
+
+    const hereAfter = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: here.refresh },
+    });
+    // Signing this browser out is what teaches people that changing a password is
+    // disruptive, which is how they stop doing it.
+    expect(hereAfter.statusCode, 'this device must stay signed in').toBe(200);
+  });
+});

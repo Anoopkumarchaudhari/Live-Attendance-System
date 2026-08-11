@@ -73,7 +73,7 @@ export default function InstallPage() {
         <h2 className="font-display text-h2 font-bold uppercase tracking-wide text-ink">
           Why install it
         </h2>
-        <ul className="mt-5 grid gap-px border border-line/60 bg-line/60 sm:grid-cols-2">
+        <ul className="mt-5 grid gap-px overflow-hidden rounded-card border border-line/60 bg-line/60 sm:grid-cols-2">
           {BENEFITS.map((benefit) => (
             <li key={benefit.title} className="bg-surface p-5">
               <h3 className="text-body font-semibold text-ink">{benefit.title}</h3>

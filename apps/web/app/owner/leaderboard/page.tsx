@@ -175,7 +175,7 @@ export default function LeaderboardPage() {
         other figure is one press away, which is where it belongs: it answers a question
         about ONE person that nobody has asked yet.
       */}
-      <div className="overflow-hidden border border-line bg-surface">
+      <div className="overflow-hidden rounded-card border border-line bg-surface">
         <table className="w-full text-body">
           <thead className="bg-raised text-left text-label uppercase tracking-[0.04em] text-ink3">
             <tr>

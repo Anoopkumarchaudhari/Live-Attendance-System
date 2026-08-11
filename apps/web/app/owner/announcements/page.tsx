@@ -92,7 +92,7 @@ export default function AnnouncementsPage() {
       </header>
 
       {announcements.length === 0 ? (
-        <p className="border border-line bg-surface px-4 py-6 text-body text-ink3">
+        <p className="rounded-card border border-line bg-surface px-4 py-6 text-body text-ink3">
           Nothing posted yet. A notice appears on every screen your staff open — and an
           urgent one takes the strip across the top until each person marks it read.
         </p>
@@ -101,7 +101,7 @@ export default function AnnouncementsPage() {
           {announcements.map((notice) => (
             <li
               key={notice.id}
-              className={`border bg-surface p-4 ${
+              className={`rounded-card border bg-surface p-4 ${
                 // Expired notices are dimmed, not hidden: a board that quietly drops
                 // what it said last week is one nobody can be held to.
                 notice.expired ? 'border-line/60 opacity-60' : 'border-line'
@@ -453,7 +453,7 @@ function NoticeDrawer({
            * standing warning they learn to look past.
            */}
           {rewritten && (
-            <p role="status" className="text-label text-absent">
+            <p role="status" className="text-label text-warn">
               You have changed the wording, so the {existing.seenCount} read{' '}
               {existing.seenCount === 1 ? 'receipt' : 'receipts'} on this notice will be
               cleared and everyone will see it again. A receipt records that somebody saw
@@ -490,7 +490,7 @@ function NoticeDrawer({
             </div>
 
             {audience === 'chosen' && (
-              <div className="mt-3 max-h-56 space-y-1 overflow-y-auto border border-line p-2">
+              <div className="mt-3 max-h-56 space-y-1 overflow-y-auto rounded-ctl border border-line p-2">
                 {employees.length === 0 ? (
                   <p className="p-2 text-label text-ink3">
                     Nobody on the roster yet.

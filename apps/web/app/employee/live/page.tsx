@@ -257,7 +257,7 @@ export default function EmployeeLivePage() {
       {notice && (
         <p
           role="status"
-          className="border-l-4 border-absent bg-absent-soft/18 px-4 py-3 text-body text-absent"
+          className="border-l-4 border-warn bg-warn-soft/18 px-4 py-3 text-body text-warn"
         >
           {notice}
         </p>

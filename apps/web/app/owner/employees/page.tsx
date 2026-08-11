@@ -85,7 +85,7 @@ export default function EmployeesPage() {
       {waiting.length > 0 && (
         <Link
           href="/owner/requests"
-          className="flex flex-wrap items-center justify-between gap-3 border border-absent/40 bg-absent-soft/18 p-5 transition-colors duration-micro hover:bg-absent-soft/25"
+          className="flex flex-wrap items-center justify-between gap-3 border border-warn/40 bg-warn-soft/18 p-5 transition-colors duration-micro hover:bg-warn-soft/25"
         >
           <span>
             <span className="block font-display text-body font-semibold uppercase tracking-wide text-ink">
@@ -107,7 +107,7 @@ export default function EmployeesPage() {
        * the door. Only rendered when it is true of somebody.
        */}
       {withoutFace > 0 && (
-        <p className="border-l-4 border-absent bg-absent-soft/18 px-4 py-3 text-body text-ink2">
+        <p className="border-l-4 border-warn bg-warn-soft/18 px-4 py-3 text-body text-ink2">
           <span className="font-medium text-ink">
             {withoutFace} {withoutFace === 1 ? 'person has' : 'people have'} no photo on
             file.
@@ -117,7 +117,7 @@ export default function EmployeesPage() {
         </p>
       )}
 
-      <section className="border border-line bg-surface">
+      <section className="overflow-hidden rounded-card border border-line bg-surface">
         <header className="flex items-center justify-between gap-4 border-b border-line px-4 py-3 sm:px-5">
           <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
             Roster
@@ -165,7 +165,7 @@ export default function EmployeesPage() {
                     <span className="font-medium text-ink">{employee.name}</span>
                     <span className="block text-label text-ink3">{employee.email}</span>
                     {!employee.faceEnrolled && (
-                      <span className="mt-0.5 block text-label font-medium text-absent">
+                      <span className="mt-0.5 block text-label font-medium text-warn">
                         No photo — cannot check in
                       </span>
                     )}
@@ -225,7 +225,7 @@ export default function EmployeesPage() {
                     {employee.department ? ` · ${employee.department}` : ''}
                   </p>
                   {!employee.faceEnrolled && (
-                    <p className="mt-1 text-label font-medium text-absent">
+                    <p className="mt-1 text-label font-medium text-warn">
                       No photo — cannot check in
                     </p>
                   )}
@@ -347,7 +347,7 @@ function EmployeeRecord({
                   : 'No photo on file.'}
               </p>
               {!employee.faceEnrolled && (
-                <p className="mt-1 text-label text-absent">
+                <p className="mt-1 text-label text-warn">
                   They cannot check in until they take one from their own profile. Only
                   they can — a photo chosen by somebody else would defeat the check.
                 </p>
@@ -457,7 +457,7 @@ function SalaryDialog({
       <form
         onSubmit={save}
         onClick={(event) => event.stopPropagation()}
-        className="my-auto w-full max-w-sm space-y-4 border border-line bg-surface p-5 sm:p-6"
+        className="my-auto w-full max-w-sm space-y-4 rounded-card border border-line bg-surface p-5 sm:p-6"
         aria-label={`Compensation for ${employee.name}`}
       >
         <h3 className="font-display text-body font-semibold uppercase tracking-wide text-ink">

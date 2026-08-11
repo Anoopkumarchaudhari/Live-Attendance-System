@@ -101,7 +101,7 @@ export function PersonalCalendar({ days }: { days: PersonalDay[] }) {
         {monthTitle(first.date)}
       </p>
 
-      <div className="mt-3 grid grid-cols-7 gap-px border border-line bg-line/60">
+      <div className="mt-3 grid grid-cols-7 gap-px overflow-hidden rounded-card border border-line bg-line/60">
         {WEEKDAY_NAMES.map((name, index) => (
           <div
             key={name}

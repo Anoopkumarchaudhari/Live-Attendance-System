@@ -178,6 +178,29 @@ export function formatWorkedHours(minutes: number): string {
 }
 
 /**
+ * The same duration with its units spelled on it — '8h 52m'.
+ *
+ * WHY BOTH EXIST, and it is not a style preference. `formatWorkedHours` above is for a
+ * COLUMN, under a heading that says "Hrs (h:m)": the heading carries the unit and the
+ * padding is what lets the colons line up down the page.
+ *
+ * A phone row has no heading to carry it. There, the worked total sits on the same line
+ * as the two clock times it was calculated from — `09:12 – 18:04 · 08:52` — and in that
+ * sentence the third number is indistinguishable from a third time of day. Somebody
+ * reading it fast sees a shift that ended at eight in the morning. The 'h' and the 'm'
+ * are what make it a length rather than an instant, which is the one thing the reader
+ * has to get right.
+ *
+ * MINUTES STAY ZERO-PADDED and hours do not: '8h 05m' is a duration, '8h 5m' reads like
+ * a typo, and nothing here is being lined up in a column so leading '0h' would only be
+ * noise.
+ */
+export function formatWorkedDuration(minutes: number): string {
+  const safe = Math.max(0, Math.round(minutes));
+  return `${Math.floor(safe / 60)}h ${String(safe % 60).padStart(2, '0')}m`;
+}
+
+/**
  * How far ahead of UTC `timezone` runs at `at`, in milliseconds.
  *
  * Via `toLocaleString`, which is the only way to ask this without shipping a timezone

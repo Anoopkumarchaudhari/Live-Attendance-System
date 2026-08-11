@@ -87,7 +87,7 @@ export default function EmployeeAnnouncementsPage() {
       </header>
 
       {announcements.length === 0 ? (
-        <p className="border border-line bg-surface px-4 py-6 text-body text-ink3">
+        <p className="rounded-card border border-line bg-surface px-4 py-6 text-body text-ink3">
           Nothing has been posted. Anything your employer announces shows up here.
         </p>
       ) : (
@@ -95,7 +95,7 @@ export default function EmployeeAnnouncementsPage() {
           {announcements.map((notice) => (
             <li
               key={notice.id}
-              className={`border bg-surface p-4 ${
+              className={`rounded-card border bg-surface p-4 ${
                 notice.expired
                   ? 'border-line/60 opacity-60'
                   : notice.readAt

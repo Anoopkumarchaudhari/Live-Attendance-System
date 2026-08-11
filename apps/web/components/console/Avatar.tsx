@@ -44,7 +44,7 @@ export function Avatar({
 
   return (
     <span
-      className={`inline-flex shrink-0 items-center justify-center overflow-hidden border border-line bg-raised ${SIZES[size]}`}
+      className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-pill border border-line bg-raised ${SIZES[size]}`}
     >
       {src ? (
         // Empty alt, and deliberately so: every one of these sits beside the person's

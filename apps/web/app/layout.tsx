@@ -1,18 +1,34 @@
 import type { Metadata, Viewport } from 'next';
-import { Oswald } from 'next/font/google';
+import { Barlow, Barlow_Condensed } from 'next/font/google';
 import { env } from '../lib/env';
 import { AppBanners } from '../components/pwa/AppBanners';
 import './globals.css';
 
 /**
- * The condensed display face for the "technical drawing" form language. next/font
- * self-hosts the files and inlines the @font-face, so this is NOT the render-blocking
- * webfont request §2 forbids — body text stays on the system stack.
+ * The VISION pair: Barlow Condensed over Barlow.
+ *
+ * BOTH SELF-HOSTED. §2 forbids a webfont REQUEST — a blocking round trip to a third
+ * party before first paint — not a webfont. next/font downloads these at build time,
+ * emits the files from our own origin and inlines the @font-face, so there is no
+ * request to fonts.googleapis.com at runtime and nothing for a slow DNS lookup to
+ * stall. That is the same mechanism the condensed display face already used; only the
+ * families changed.
+ *
+ * THE BODY FACE IS NEW HERE. It used to be the system stack, which is why `sans` in the
+ * preset still lists one — Barlow is now first and the stack is the fallback for the
+ * seconds before it lands and for anyone blocking fonts outright.
  */
-const display = Oswald({
+const display = Barlow_Condensed({
   subsets: ['latin'],
-  weight: ['500', '600', '700'],
+  weight: ['400', '600'],
   variable: '--font-display',
+  display: 'swap',
+});
+
+const body = Barlow({
+  subsets: ['latin'],
+  weight: ['400', '500', '700'],
+  variable: '--font-body',
   display: 'swap',
 });
 
@@ -80,12 +96,17 @@ export const metadata: Metadata = {
 };
 
 /**
- * §1.2's --brand-band, and the notch.
+ * The VISION band, and the notch.
  *
  * THEME COLOUR paints the Android status bar and the title bar of an installed desktop
- * window. #042D45 is the phone header's own band — the one token declared identically for
- * both themes precisely so a band of it never has to be two values — so the system chrome
- * and the app header become one continuous field instead of two blues meeting at a seam.
+ * window. #000035 is the handoff's navy — the phone header's own field, one value on
+ * both themes — so the system chrome and the app header become one continuous block
+ * rather than two colours meeting at a seam.
+ *
+ * IT HAS MOVED TWICE, and the lesson was the same both times: this constant is the one
+ * part of a header restyle that shows up only once somebody INSTALLS the app. Left
+ * behind, it paints a strip of the previous design above a header nobody testing in a
+ * browser would ever see it against.
  *
  * The manifest carries the same value for browsers that read it there; both are needed,
  * because iOS reads only this one.
@@ -100,7 +121,7 @@ export const metadata: Metadata = {
  * 1.4.4): this app is read by people checking a salary figure on a 5-inch screen.
  */
 export const viewport: Viewport = {
-  themeColor: '#042D45',
+  themeColor: '#000035',
   viewportFit: 'cover',
 };
 
@@ -128,10 +149,61 @@ const NO_JS_RESET = `
 }
 `;
 
+/**
+ * THE THEME, APPLIED BEFORE THE FIRST PIXEL.
+ *
+ * This runs synchronously in <head>, ahead of any paint, and that is the entire point:
+ * set the attribute from React instead and every dark-theme user gets a full white
+ * screen for one frame on every single navigation — the flash that makes a theme
+ * toggle feel broken however correct it is afterwards.
+ *
+ * THREE STATES, RESOLVED HERE RATHER THAN IN CSS. 'light' and 'dark' are explicit;
+ * 'system' — and no stored value at all — reads the OS. Doing the resolution in
+ * JavaScript is what lets globals.css carry ONE dark block keyed on the attribute
+ * instead of forty tokens written twice, once for the choice and once for the media
+ * query.
+ *
+ * WITH JAVASCRIPT OFF the attribute is never set and the app is light. That is the
+ * documented default rather than a degradation.
+ *
+ * It is deliberately tiny and dependency-free: it blocks rendering, so every byte and
+ * every property access here is on the critical path.
+ */
+const THEME_INIT = `
+try {
+  var choice = localStorage.getItem('la.theme') || 'system';
+  var dark = choice === 'dark' || (choice === 'system' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches);
+  if (dark) document.documentElement.setAttribute('data-theme', 'dark');
+} catch (e) {}
+`;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={display.variable}>
+    /*
+     * `suppressHydrationWarning` IS THE FIX FOR THE THEME SCRIPT, not a way of ignoring
+     * a real mismatch.
+     *
+     * THEME_INIT runs in <head> and writes `data-theme` onto this element before React
+     * hydrates. The server rendered it without that attribute — it cannot know what this
+     * browser chose — so React finds an attribute it did not put there and reports the
+     * tree as mismatched. That warning is correct and the mismatch is intended: the whole
+     * point of setting the attribute early is that it is already there when the first
+     * paint happens.
+     *
+     * IT APPLIES TO THIS ELEMENT ONLY, and one level deep — React still checks every
+     * child. It is the documented escape hatch for exactly this pattern (a pre-paint
+     * theme script), and the alternative is a full white flash on every navigation for
+     * anyone using dark mode.
+     */
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className={`${display.variable} ${body.variable}`}
+    >
       <head>
+        {/* Before the stylesheet's first paint — see THEME_INIT. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT }} />
         <noscript>
           <style dangerouslySetInnerHTML={{ __html: NO_JS_RESET }} />
         </noscript>

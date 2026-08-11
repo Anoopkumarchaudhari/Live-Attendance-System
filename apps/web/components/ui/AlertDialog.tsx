@@ -315,7 +315,7 @@ export function AlertProvider({ children }: { children: React.ReactNode }) {
                * could act on.
                */}
               {entry.issues && entry.issues.length > 0 && (
-                <dl className="mt-4 divide-y divide-line border border-line">
+                <dl className="mt-4 divide-y divide-line overflow-hidden rounded-ctl border border-line">
                   {entry.issues.map((issue, index) => (
                     <div
                       key={`${issue.path}-${index}`}

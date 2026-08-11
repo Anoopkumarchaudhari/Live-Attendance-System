@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ChangePasswordButton } from "./ChangePasswordButton";
+import { ThemeToggle } from "./ThemeToggle";
 import { ChevronIcon, SettingsIcon } from "./NavIcons";
 import { SignOutButton } from "./SignOutButton";
 import { SyncPill, useSyncStatus } from "./SyncPill";
@@ -145,6 +146,12 @@ export function RailSettings({
           }
         >
           {showSync && <SyncPill compact={collapsed} row={!collapsed} />}
+          {/*
+           * Hidden in the 68px rail, where a three-segment control cannot fit and would
+           * have to become a fourth icon whose state is invisible. Expanding the rail is
+           * one click, and this is a setting somebody changes twice a year.
+           */}
+          {!collapsed && <ThemeToggle />}
           <ChangePasswordButton compact={collapsed} />
           <SignOutButton compact={collapsed} row={!collapsed} />
         </div>

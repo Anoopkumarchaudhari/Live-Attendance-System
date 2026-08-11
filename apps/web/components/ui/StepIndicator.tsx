@@ -25,7 +25,7 @@ export function StepIndicator({
       </p>
 
       <ol
-        className="grid border border-line bg-raised"
+        className="grid overflow-hidden rounded-ctl border border-line bg-raised"
         style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}
       >
         {steps.map((label, index) => {

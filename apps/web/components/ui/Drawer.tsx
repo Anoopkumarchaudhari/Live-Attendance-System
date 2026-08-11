@@ -45,6 +45,26 @@ export function Drawer({
   const panel = useRef<HTMLDivElement>(null);
   const restoreTo = useRef<HTMLElement | null>(null);
 
+  /*
+   * ONE TYPED CHARACTER USED TO EMPTY THE SHEET'S FOCUS, and the cause was this effect's
+   * dependency list rather than anything in the forms.
+   *
+   * Every caller passes `onClose={() => setOpen(false)}` — a new function on each render.
+   * With `onClose` in the deps, a keystroke in any field re-rendered the parent, React
+   * saw a changed dependency, and ran the CLEANUP: which moves focus back to whatever
+   * opened the sheet. The next character went to the rail button instead of the input,
+   * and the field looked like it had stopped accepting text after one letter.
+   *
+   * Kept in a ref instead, so the effect depends on `open` alone and its cleanup means
+   * what it says: the sheet is closing. The ref is updated in its own effect rather than
+   * during render, because a render that React throws away must not be able to change
+   * where the Escape key sends this.
+   */
+  const closeRef = useRef(onClose);
+  useEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
+
   useEffect(() => {
     if (!open) return;
 
@@ -52,7 +72,7 @@ export function Drawer({
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        closeRef.current();
         return;
       }
       if (e.key !== "Tab" || !panel.current) return;
@@ -89,7 +109,7 @@ export function Drawer({
       cancelAnimationFrame(raf);
       restoreTo.current?.focus();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 

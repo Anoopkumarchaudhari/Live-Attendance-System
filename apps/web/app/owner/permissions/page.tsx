@@ -80,7 +80,7 @@ export default function PermissionsPage() {
       </header>
 
       {delegates.length === 0 ? (
-        <p className="border border-line bg-surface px-4 py-6 text-body text-ink3">
+        <p className="rounded-card border border-line bg-surface px-4 py-6 text-body text-ink3">
           No accounts yet. Add one when somebody needs to see a screen here without being
           able to change it — a supervisor checking who is in, or a clerk reading
           attendance before payroll.
@@ -90,7 +90,7 @@ export default function PermissionsPage() {
           {delegates.map((account) => (
             <li
               key={account.id}
-              className={`border bg-surface p-4 ${
+              className={`rounded-card border bg-surface p-4 ${
                 account.isActive ? 'border-line' : 'border-line/60 opacity-60'
               }`}
             >
@@ -115,7 +115,7 @@ export default function PermissionsPage() {
                     {account.permissions.length === 0 ? (
                       // A list nobody has ticked is an account that can sign in and see
                       // nothing, which looks broken from their side rather than locked.
-                      <span className="text-absent">
+                      <span className="text-warn">
                         No screens ticked — this account can sign in but see nothing.
                       </span>
                     ) : (

@@ -30,7 +30,7 @@ export function Segmented<T extends string>({
     <div
       role="radiogroup"
       aria-label={label}
-      className="relative inline-flex border border-line bg-raised p-0.5"
+      className="relative inline-flex rounded-pill border border-line bg-raised p-0.5"
     >
       {/*
        * The indicator. Width is set from the option count so it never animates a
@@ -38,7 +38,7 @@ export function Segmented<T extends string>({
        */}
       <span
         aria-hidden="true"
-        className="absolute inset-y-0.5 left-0.5 bg-surface transition-transform duration-base ease-out motion-reduce:transition-none"
+        className="absolute inset-y-0.5 left-0.5 rounded-pill bg-surface transition-transform duration-base ease-out motion-reduce:transition-none"
         style={{
           width: `calc((100% - 4px) / ${options.length})`,
           transform: `translateX(${index * 100}%)`,

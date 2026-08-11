@@ -245,7 +245,7 @@ export function ProfilePhoto({
        * and a guess.
        */}
       {asking && (
-        <div className="border border-line bg-raised p-3">
+        <div className="rounded-ctl border border-line bg-raised p-3">
           <label className="block text-body">
             <span className="mb-1 block font-medium text-ink2">
               Why? <span className="font-normal text-ink3">optional</span>

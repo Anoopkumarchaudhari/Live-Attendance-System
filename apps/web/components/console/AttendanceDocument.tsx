@@ -79,7 +79,16 @@ export const STATUS_INK: Record<string, StatusInk> = {
    * margin nobody would ever spot by eye. Darkened one step to 4.85:1.
    */
   half_day: { label: "Half day", letter: "H", ink: "#836823", wash: "#FAF5E6", edge: "#D9C487" },
-  absent: { label: "Absent", letter: "A", ink: "#7E672D", wash: "#F7F2E4", edge: "#C0A050" },
+  /*
+   * RED ON PAPER TOO, and it has to be: this sheet is the copy an employee keeps and
+   * the one an argument gets settled against. An absence printed in the same gold as a
+   * half day, while the screen it was exported from shows red, is a document that
+   * disagrees with the record it is a copy of.
+   *
+   * #A83226 on its own wash lands at 5.83:1, and the wash moves with it — the old
+   * #F7F2E4 was a gold tint and would have left red ink on a yellow card.
+   */
+  absent: { label: "Absent", letter: "A", ink: "#A83226", wash: "#F9EDEC", edge: "#C4453A" },
   leave: { label: "Leave", letter: "L", ink: "#8F3F3B", wash: "#F8ECEB", edge: "#B2544F" },
   // Neither of these has a dark token: --weekoff and --holiday are mid-tones meant for
   // fills, and at 2.5:1 on white they are not text. Darkened here to clear 4.5:1.

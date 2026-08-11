@@ -51,7 +51,7 @@ export default function EmployeeRulesPage() {
         </p>
       </header>
 
-      <section className="border border-line bg-surface p-5">
+      <section className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Your week</h2>
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Days off" value={weekOff} />
@@ -88,7 +88,7 @@ export default function EmployeeRulesPage() {
         whose morning changed — the camera stopped appearing, or started — should be
         able to find out why here instead of assuming the app is broken.
       */}
-      <section className="border border-line bg-surface p-5">
+      <section className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">How you punch</h2>
         {data.requireFacePunch ? (
           <>
@@ -116,7 +116,7 @@ export default function EmployeeRulesPage() {
         )}
       </section>
 
-      <section className="border border-line bg-surface p-5">
+      <section className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Where you can punch</h2>
         {data.geofence.lat === null ? (
           <p className="mt-3 text-body text-ink3">
@@ -145,7 +145,7 @@ export default function EmployeeRulesPage() {
         )}
       </section>
 
-      <section className="border border-line bg-surface p-5">
+      <section className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Leave and pay</h2>
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Paid leave per month" value={`${data.paidLeavePerMonth} days`} />

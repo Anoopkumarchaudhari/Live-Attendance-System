@@ -327,7 +327,7 @@ export function Disclosure({
   const id = useId();
 
   return (
-    <div className="border border-dashed border-line">
+    <div className="rounded-ctl border border-dashed border-line">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -440,10 +440,10 @@ export function AuthCard({
         </h1>
         {subtitle && <p className="mt-2 text-body text-ink3">{subtitle}</p>}
         {/*
-         * The sheet itself: the lightest surface on the page, a hairline border, square
-         * corners. No shadow — flat is the point.
+         * The sheet itself: the lightest surface on the page, a hairline border, a
+         * rounded corner. No shadow — flat is the point.
          */}
-        <div className="mt-5 space-y-6 border border-line bg-raised p-5 sm:p-6">
+        <div className="mt-5 space-y-6 rounded-card border border-line bg-raised p-5 sm:p-6">
           {children}
         </div>
       </div>

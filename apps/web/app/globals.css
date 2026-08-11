@@ -23,7 +23,14 @@
   /* Brand */
   --brand: 61 111 165; /* #3D6FA5  fills, active nav, primary button */
   /**
-   * #042D45 — the band behind the phone header, and the ONE value for both themes.
+   * #042D45 — the brand's full-bleed navy, and the ONE value for both themes.
+   *
+   * IT NO LONGER PAINTS THE PHONE HEADER. That band is `--nav` (#000035) in the VISION
+   * set below, which the handoff marks as a brand requirement not to be substituted.
+   * This token stays because the RULE it encodes is still the right one for any
+   * full-bleed brand field added later — see the dark-theme note below, where it is the
+   * recommended alternative to `bg-brand` across a large area — but nothing renders it
+   * today.
    *
    * It does not follow --brand, and it is not lightened for the light theme. A brand
    * band is an identity surface: having it be navy on one theme and mid-blue on the
@@ -41,24 +48,102 @@
   /* Status pairs: -soft fills, unsuffixed carries text */
   --present-soft: 69 154 118; /* #459A76 */
   --present: 53 118 91; /* #35765B  4.51:1 */
-  --absent-soft: 192 160 80; /* #C0A050 */
-  --absent: 126 103 45; /* #7E672D  4.54:1 */
+
+  /**
+   * ABSENT IS RED, and it was gold until now.
+   *
+   * A day nobody turned up for is the most serious thing this list reports, and it was
+   * drawn in the same family as a half day, an unpaid holiday and a pending sync — a
+   * gold that says "look at this when you get a minute". Red says what an absence is.
+   *
+   * IT IS NOT THE SAME RED AS LEAVE, and that is deliberate. Both now read as red at a
+   * glance, which is what was asked for and what the two have in common: a day that cost
+   * somebody a day's pay. But they are not the same event — one was agreed in advance
+   * and one was not — and they appear side by side in a calendar cell, a summary row and
+   * a stacked bar. So absent takes the saturated vermilion and leave keeps its muted
+   * brick: near enough to be one signal, far enough apart to be two facts.
+   *
+   * WHAT CARRIES THE DISTINCTION IS STILL THE LETTER. §4.3's rule — every status colour
+   * ALWAYS paired with A, L, P, H — was written because roughly one man in twelve cannot
+   * separate the green from the red. Two reds make that rule load-bearing rather than
+   * belt-and-braces, and nothing here may ship a colour without its letter.
+   */
+  --absent-soft: 196 69 58; /* #C4453A */
+  --absent: 168 50 38; /* #A83226  5.57:1 */
   --leave-soft: 178 84 79; /* #B2544F */
   --leave: 143 63 59; /* #8F3F3B  6.0:1  */
+
+  /**
+   * THE GOLD THAT USED TO BE CALLED `absent`.
+   *
+   * Thirty-odd surfaces reached for `text-absent` and `bg-absent-soft` to mean "this
+   * needs a look": a sync still pending, a punch outside the fence, a late arrival, an
+   * unpaid holiday, a corrected row, "awaiting approval", every inline form notice. None
+   * of them is an absence; they borrowed the token because gold was the only warning
+   * colour in the palette and the name was close enough to ignore.
+   *
+   * That borrowing is exactly why absent could not simply be repainted red — doing so
+   * would have turned a pending sync and a late arrival into errors. The gold keeps its
+   * values and gets the name it was always being used for, and the two meanings can now
+   * move independently.
+   */
+  --warn-soft: 192 160 80; /* #C0A050 */
+  --warn: 126 103 45; /* #7E672D  4.54:1 */
+
   --half-soft: 217 196 135; /* #D9C487 */
   --half: 138 110 36; /* #8A6E24 */
   --weekoff: 152 163 170; /* #98A3AA */
   --holiday: 124 111 168; /* #7C6FA8 */
 
   /**
+   * ── VISION ──  the phone's palette, from the attendance handoff.
+   *
+   * DECLARED ONCE FOR BOTH THEMES, every value. This is chrome and structure, not
+   * content: the navy band and the steel accent are marked in the handoff as brand
+   * requirements not to be substituted, and a brand that changed with a system setting
+   * would not be one. The dark-theme block below overrides none of these.
+   *
+   * TWO OF THEM BEND ON THE DARK THEME, and only two.
+   *
+   * `--ground` must: #F2F2F3 is the handoff's "light technical ground", and a light grey
+   * page under a navy bar is not a darker version of this design, it is a broken one.
+   *
+   * `--nav` does too, which is the later correction. #000035 is a saturated blue-black
+   * chosen to sit under a LIGHT page; against the dark theme's #12171B canvas — a cool
+   * neutral grey — the same navy reads as a colour cast rather than as chrome, two
+   * near-blacks from different families meeting at the edge of the header. The dark
+   * value keeps the blue tint but drops into the canvas's own key, so the band still
+   * reads as the frame around the page rather than as a panel sitting on it.
+   *
+   * The accent, the badge and the two muted greys stay put on both themes: they are
+   * marks ON the band, and they were chosen against a near-black either way.
+   */
+  --nav: 0 0 53; /* #000035  the header and the tab bar   */
+  --nav-muted: 154 163 192; /* #9AA3C0  the company line on the band */
+  --nav-idle: 138 146 184; /* #8A92B8  an unselected tab            */
+  --accent: 89 128 166; /* #5980A6  the one solid object         */
+  --accent-600: 74 108 142; /* #4A6C8E  pressed                      */
+  --accent-700: 51 80 108; /* #33506C  accent as TEXT on the ground */
+  --accent-100: 229 235 241; /* #E5EBF1  the pale hover tint          */
+  --hairline: 214 215 216; /* #D6D7D8  every rule and card edge     */
+  --badge: 192 57 43; /* #C0392B  the unread count            */
+  --ground: 242 242 243; /* #F2F2F3                               */
+
+  /**
    * #8A6E24 — the gold a festival's NAME is written in.
    *
-   * Its own token rather than a reuse of --absent or --half, which are the same family
-   * of gold and would render identically. Those two mean "this day cost somebody money";
-   * this means "the office is shut and everyone knows why". A maintainer reading
-   * `text-absent` on the word Diwali would be right to think it a bug, and the day one
-   * of the status golds is retuned for a chart or a chip, the holiday name should not
-   * move with it.
+   * Its own token rather than a reuse of --half or --warn, which are the same family of
+   * gold and would render identically. Those mean "this day cost somebody money" and
+   * "this needs a look"; this means "the office is shut and everyone knows why". A
+   * maintainer reading `text-warn` on the word Diwali would be right to think it a bug,
+   * and the day one of those golds is retuned for a chart or a chip, the holiday name
+   * should not move with it.
+   *
+   * IT USED TO NAME --absent HERE TOO, back when an absence was gold. It is red now, so
+   * that particular collision is gone — but the reasoning is unchanged and is the reason
+   * this token survived the change without being touched: a colour that means something
+   * specific should not be borrowed from a colour that means something else, however
+   * identical the two look on the day.
    *
    * --holiday (violet) stays what it is: the FILL behind a holiday cell on a calendar
    * and in the status chip. A tint and a piece of prose are different jobs, and violet
@@ -70,7 +155,8 @@
    * SILVER AND BRONZE — second and third, and they exist because the alternative was
    * three shades of the same gold.
    *
-   * The podium had `gold`, `absent-soft` and `line` standing in for the three places,
+   * The podium had `gold`, the old gold `absent-soft` and `line` standing in for the
+   * three places,
    * which on screen read as gold, a slightly different gold, and grey — the ranking was
    * carried by the height of the block alone. These are the two colours everybody
    * already knows the meaning of, so the places are legible before the numbers are read.
@@ -93,16 +179,31 @@
    * declared here rather than typed into Charts.tsx so this file stays the only place
    * a literal colour lives — and so a series cannot silently drift from the palette.
    *
-   * They are DELIBERATELY not the status tokens. On the card surface `absent` (#C0A050)
-   * and `half` (#D9C487) are a gold and a lighter gold — fine as separate chips, but
-   * indistinguishable as neighbouring segments of one stacked bar. The chart set pulls
-   * absent toward orange and half-day toward yellow so all four series separate, and
-   * every series still carries a letter in its tooltip for anyone who cannot use hue.
+   * They are DELIBERATELY not the status tokens, and the reason has moved rather than
+   * gone away. It used to be that `absent` and `half` were a gold and a lighter gold —
+   * fine as separate chips, indistinguishable as neighbouring segments of one stacked
+   * bar. Absent is red now, so the collision is with LEAVE instead: two reds stacked
+   * directly on top of each other in the same bar.
+   *
+   * SEPARATED BY LIGHTNESS, NOT BY HUE, which is the only move left once both series
+   * have to read as red. Two segments of a stacked bar TOUCH, so the boundary between
+   * them is the whole discriminator, and hue is exactly what a red/green-blind reader
+   * has least of. A lightness gap survives that, and survives a greyscale printout of
+   * the same chart.
+   *
+   * MEASURED, because "clearly different reds" is not a specification. The pair below is
+   * 3.43:1 against each other — over 1.4.11's 3:1 for a graphical object — and 3.74:1
+   * and 12.83:1 against the white card they sit on, so neither segment disappears into
+   * the background either. The status TOKENS are a closer pair (5.57 and 5.96 as text);
+   * they can afford to be, because a chip is never edge to edge with another chip.
+   *
+   * Every series still carries its letter in the tooltip and the legend — 'Absent (A)',
+   * 'Leave (L)' — which is the fallback when two segments of one bar are both red.
    */
-  --chart-present: #459a76; /* green  */
-  --chart-absent: #cf7a29; /* orange */
-  --chart-leave: #b2544f; /* red    */
-  --chart-halfday: #cbab34; /* yellow */
+  --chart-present: #459a76; /* green            */
+  --chart-absent: #db5b4d; /* red, bright      */
+  --chart-leave: #5a1e1b; /* red, deep        */
+  --chart-halfday: #cbab34; /* yellow           */
 
   --chart-salary: #3d6fa5; /* blue    */
   --chart-pf: #a63d7a; /* magenta */
@@ -117,62 +218,101 @@
  * `bg-present-soft` keeps working and stays legible — nothing has to be recoloured at
  * the call site, and nothing can be forgotten.
  */
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
+/**
+ * THE DARK THEME IS NOW A CHOICE, not a system reading.
+ *
+ * This was `@media (prefers-color-scheme: dark)`, which meant the app followed the
+ * phone and nobody could disagree with it. It is keyed on an attribute instead, and a
+ * blocking script in the root layout sets that attribute before first paint — from the
+ * saved preference, or by resolving "System" through matchMedia itself.
+ *
+ * ONE BLOCK RATHER THAN TWO. Supporting an explicit choice AND a system default in CSS
+ * normally means writing every dark value twice — once under the media query, once
+ * under the selector. Letting the script do the resolving keeps a single source of
+ * truth for forty tokens; the cost is that with JavaScript off the app is light, which
+ * is the documented default rather than a failure.
+ */
+:root[data-theme='dark'] {
+  color-scheme: dark;
 
-    --canvas: 18 23 27; /* #12171B */
-    --surface: 27 34 40; /* #1B2228 */
-    --raised: 35 43 50; /* #232B32 */
-    --line: 46 56 63; /* #2E383F */
-    --ink: 230 235 239; /* #E6EBEF */
-    --ink2: 186 196 203;
-    --ink3: 147 160 168; /* #93A0A8 */
+  --canvas: 18 23 27; /* #12171B */
+  --surface: 27 34 40; /* #1B2228 */
+  --raised: 35 43 50; /* #232B32 */
+  --line: 46 56 63; /* #2E383F */
+  --ink: 230 235 239; /* #E6EBEF */
+  --ink2: 186 196 203;
+  --ink3: 147 160 168; /* #93A0A8 */
 
-    --brand-wash: 30 44 60;
-    --brand-ink: 123 165 210; /* the link colour has to lighten, not darken */
+  --brand-wash: 30 44 60;
+  --brand-ink: 123 165 210; /* the link colour has to lighten, not darken */
 
-    /*
-     * --brand-band is NOT overridden here. It is one value across both themes, declared
-     * once in :root — see the note there.
-     *
-     * What the dark theme did forget is --brand itself: --brand-ink and --brand-wash
-     * both get dark values and the brand FILL does not, so anything painting `bg-brand`
-     * across a large area on this canvas is still using a colour chosen against a white
-     * page. The phone header no longer does. Anything full-bleed added later should
-     * reach for `bg-brand-band` rather than `bg-brand` for exactly that reason.
-     */
+  /*
+   * --brand-band is NOT overridden here. It is one value across both themes, declared
+   * once in :root — see the note there.
+   *
+   * What the dark theme did forget is --brand itself: --brand-ink and --brand-wash
+   * both get dark values and the brand FILL does not, so anything painting `bg-brand`
+   * across a large area on this canvas is still using a colour chosen against a white
+   * page. The phone header no longer does. Anything full-bleed added later should
+   * reach for `bg-brand-band` rather than `bg-brand` for exactly that reason.
+   */
 
-    /* The pair swap. Same hues, opposite roles. */
-    --present: 105 190 152;
-    --present-soft: 69 154 118;
-    --absent: 216 190 118;
-    --absent-soft: 192 160 80;
-    --leave: 214 128 122;
-    --leave-soft: 178 84 79;
-    --half: 226 209 158;
-    --half-soft: 217 196 135;
+  /* The pair swap. Same hues, opposite roles. */
+  --present: 105 190 152;
+  --present-soft: 69 154 118;
+  /* #EE8B80 at 6.62:1 — the vermilion lifted to carry as text here, and kept clear of
+     leave's #D6807A below so the two reds still separate on a dark card. */
+  --absent: 238 139 128;
+  --absent-soft: 196 69 58;
+  --leave: 214 128 122;
+  --leave-soft: 178 84 79;
+  /* The warning gold, which is what --absent used to be on this theme. */
+  --warn: 216 190 118;
+  --warn-soft: 192 160 80;
 
-    /* #D8BE76 — the same gold, lifted to carry as text on a dark canvas. The light
-       value (#8A6E24) is chosen against a pale page and disappears here. */
-    --gold: 216 190 118;
+  /*
+   * The VISION ground, and ONLY the ground — see the note beside the set in :root for
+   * why the accent and the marks on the band stay put. A hairline that did not darken
+   * here would be a white grid drawn over a black page.
+   *
+   * #080D1A holds the navy's blue tint at the canvas's own depth — white sits on it at
+   * 19.4:1 and the muted header greys at 7.7:1 — so the header and the tab bar match the
+   * page they frame instead of glowing blue against it.
+   */
+  --ground: 18 23 27;
+  --nav: 8 13 26; /* #080D1A */
+  --hairline: 47 57 65;
+  --accent-100: 30 44 60;
+  /* The steel accent as TEXT has to lighten like every other ink on this canvas —
+     #33506C on #12171B is 1.6:1, which is not text, it is a stain. */
+  --accent-700: 143 178 217; /* #8FB2D9 — the handoff's own header-icon steel */
+  --half: 226 209 158;
+  --half-soft: 217 196 135;
 
-    /* Both lifted for the same reason: a mid-tone tint on a dark surface reads as a
-       smudge rather than as a colour anybody could name. */
-    --silver: 176 188 197; /* #B0BCC5 */
-    --bronze: 205 143 92; /* #CD8F5C */
+  /* #D8BE76 — the same gold, lifted to carry as text on a dark canvas. The light
+     value (#8A6E24) is chosen against a pale page and disappears here. */
+  --gold: 216 190 118;
 
-    /* The chart series lighten too — the light-mode values are chosen against a white
-       card and go muddy on a dark one. Same hues, same order, same meanings. */
-    --chart-present: #69be98;
-    --chart-absent: #e0954a;
-    --chart-leave: #d6807a;
-    --chart-halfday: #e0c65a;
+  /* Both lifted for the same reason: a mid-tone tint on a dark surface reads as a
+     smudge rather than as a colour anybody could name. */
+  --silver: 176 188 197; /* #B0BCC5 */
+  --bronze: 205 143 92; /* #CD8F5C */
 
-    --chart-salary: #7ba5d2;
-    --chart-pf: #d07fae;
-    --chart-allowance: #a99bd4;
-  }
+  /* The chart series lighten too — the light-mode values are chosen against a white
+     card and go muddy on a dark one. Same hues, same order, same meanings. */
+  --chart-present: #69be98;
+  /* The same two reds, both lifted to carry on a dark card. The gap is tighter here
+     and it is a genuine squeeze: on a near-black card the deep red cannot be both far
+     from the bright one and far from the background. 3.08:1 apart and 3.08:1 off the
+     card is the balance point — moving either value improves one and breaks the other.
+     Do not close it further. */
+  --chart-absent: #ffb5a5;
+  --chart-leave: #aa524d;
+  --chart-halfday: #e0c65a;
+
+  --chart-salary: #7ba5d2;
+  --chart-pf: #d07fae;
+  --chart-allowance: #a99bd4;
 }
 
 @layer base {
@@ -186,6 +326,34 @@
   body {
     background-color: theme('colors.canvas');
     color: theme('colors.ink');
+  }
+
+  /**
+   * THE CONTROL RADIUS, declared once for every field in the product.
+   *
+   * `borderRadius.ctl` (10px) has been in the preset since the design system was
+   * written, and buttons and cards both took their shape from it and its siblings —
+   * but nothing ever applied it to a text field, so every input, select and textarea
+   * in the app rendered as a hard rectangle against pill buttons and rounded cards.
+   *
+   * DECLARED HERE FOR THE SAME REASON THE CURSOR RULES BELOW ARE: there are seventy-odd
+   * fields across the console, each with its own hand-written class string, and a shape
+   * that has to be remembered at each of them is one that the next field will be missing.
+   *
+   * `:where()` KEEPS THE SPECIFICITY AT ZERO, so a call site that wants a different
+   * shape still wins with a plain utility — the OTP boxes, a search field that wants to
+   * be a pill, an input butted against another control.
+   *
+   * Checkboxes, radios and range sliders are left to the platform: a 10px corner on a
+   * 16px tick box is a squashed circle, and a rounded range track is the browser's own
+   * business.
+   */
+  :where(
+      input:not([type='checkbox']):not([type='radio']):not([type='range']),
+      select,
+      textarea
+    ) {
+    border-radius: theme('borderRadius.ctl');
   }
 
   /* §9 — every interactive element has a visible focus ring at outline-offset 2px. */
@@ -396,6 +564,23 @@
     --btn-ring: var(--brand-sub);
   }
 
+  /**
+   * The VISION steel, for the phone's own actions.
+   *
+   * Every download control in the console is one component, and it was `btn-secondary` —
+   * a pale near-white pill. Against this design's language that is the shape of a
+   * dismiss, not of the one thing on the screen you are there to press, and it is the
+   * only control on those pages not in the accent the Live disc and the selected segment
+   * already use. Same fill as those, so a person learns the colour once.
+   *
+   * The ring lightens rather than darkens, which is the direction every other variant in
+   * this block runs — the rim catches light from above.
+   */
+  .btn-accent {
+    --btn: var(--accent);
+    --btn-ring: var(--brand-sub);
+  }
+
   .btn-checkin {
     --btn: var(--checkin);
     --btn-ring: var(--brand-sub);
@@ -570,6 +755,111 @@
   }
 }
 
+/**
+ * THE LIVE DISC, as a physical object.
+ *
+ * It was a flat accent circle. Flat is right for a tag and wrong for the one control on
+ * the screen that a thumb goes to without reading — a raised button should look raised,
+ * and on a bar it is floating two-thirds clear of, the shading is what says it is
+ * floating rather than printed.
+ *
+ * FOUR LAYERS, lit from above, in the order they are painted:
+ *
+ *   the dome     a vertical gradient from a lightened accent to a darkened one. This is
+ *                the whole of the 3-D read; everything else sharpens it.
+ *   the gloss    a soft radial highlight in the upper third, offset from centre the way
+ *                a light source above and slightly forward would put it.
+ *   the rim      an inset white hairline along the top and a dark one along the bottom,
+ *                which is what turns a gradient into an EDGE.
+ *   the cast     two stacked shadows below — a tight contact shadow and a wide soft one.
+ *                A single shadow reads as a sticker; the pair reads as height.
+ *
+ * PRESSING IT FLATTENS IT, which is the half that makes it feel like a button rather
+ * than a picture of one: the dome shortens, the gloss dims, the cast shadow collapses,
+ * and the whole disc drops 1px. `filter` and `transform` only — §5's rule that nothing
+ * in an interaction may trigger layout.
+ */
+.live-disc {
+  background-image:
+    radial-gradient(
+      58% 46% at 50% 22%,
+      rgb(255 255 255 / 0.34),
+      transparent 72%
+    ),
+    linear-gradient(
+      180deg,
+      rgb(var(--accent) / 1) 0%,
+      rgb(var(--accent) / 1) 38%,
+      rgb(var(--accent-600) / 1) 100%
+    );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.42),
+    inset 0 -2px 3px rgb(0 0 0 / 0.28),
+    0 2px 3px rgb(0 0 0 / 0.28),
+    0 10px 18px -6px rgb(0 0 0 / 0.45);
+  transition:
+    filter 120ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.live-disc:active {
+  filter: brightness(0.94);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.2),
+    inset 0 2px 4px rgb(0 0 0 / 0.34),
+    0 1px 2px rgb(0 0 0 / 0.3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-disc {
+    transition: none;
+  }
+}
+
+/**
+ * NO SCROLLBAR ON THE PHONE.
+ *
+ * A desktop scrollbar drawn down the side of a phone screen is the single thing that
+ * gives away that an installed app is a web page — iOS and Android both overlay a
+ * transient indicator instead, and every native list on the device scrolls without one.
+ *
+ * IT REMOVES THE INDICATOR, NOT THE SCROLLING. Wheel, touch, keyboard and the scrollbar
+ * shortcuts all still work; `overflow` is untouched.
+ *
+ * THE DOCUMENT IS WHERE THIS ACTUALLY HAD TO GO. The class was on the console's own
+ * containers, which is where the scrolling looked like it was happening — but this app
+ * scrolls the PAGE, so the bar being drawn belonged to <html> and nothing on a child
+ * element could reach it. The class stayed correct and had no visible effect at all.
+ *
+ * BELOW lg ONLY. A phone gets the native overlay indicator; a desktop console keeps its
+ * scrollbar, because a payroll table twelve screens long with no visible position is a
+ * worse tool, and on a desktop the bar is a control people actually drag.
+ */
+@media (max-width: 1023px) {
+  html,
+  body {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+}
+
+.no-scrollbar {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* old Edge */
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
 /*
  * §1.3 — the variants that need a dark-mode pass.
  *
@@ -589,23 +879,21 @@
  * variant runs.
  */
 @layer components {
-  @media (prefers-color-scheme: dark) {
-    .btn-danger {
-      --btn: var(--leave-soft);
-      --btn-ring: var(--leave);
-    }
+  :root[data-theme='dark'] .btn-danger {
+    --btn: var(--leave-soft);
+    --btn-ring: var(--leave);
+  }
 
-    .btn-secondary {
-      --btn-top: rgb(255 255 255 / 0.12);
-      --btn-bottom: rgb(0 0 0 / 0.22);
-      --btn-bloom: rgb(var(--brand-sub) / 0.16);
+  :root[data-theme='dark'] .btn-secondary {
+    --btn-top: rgb(255 255 255 / 0.12);
+    --btn-bottom: rgb(0 0 0 / 0.22);
+    --btn-bloom: rgb(var(--brand-sub) / 0.16);
 
-      text-shadow: none;
-      box-shadow:
-        inset 0 1px 0 rgb(255 255 255 / 0.1),
-        0 1px 2px rgb(0 0 0 / 0.35),
-        0 8px 18px -12px rgb(0 0 0 / 0.6);
-    }
+    text-shadow: none;
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.1),
+      0 1px 2px rgb(0 0 0 / 0.35),
+      0 8px 18px -12px rgb(0 0 0 / 0.6);
   }
 }
 
@@ -842,6 +1130,9 @@
 }
 
 .skeleton {
+  /* The placeholder has to be the shape of what is coming, or the page changes outline
+     as it loads — §9's zero-layout-shift rule applies to corners too. */
+  border-radius: theme('borderRadius.ctl');
   background-image: linear-gradient(
     90deg,
     transparent 0%,

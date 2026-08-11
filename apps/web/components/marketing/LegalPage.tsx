@@ -40,7 +40,7 @@ export function LegalPage({
 
       <div
         role="note"
-        className="mt-6 rounded-card border-l-4 border-absent bg-absent-soft/18 p-4 text-body text-ink2"
+        className="mt-6 rounded-card border-l-4 border-warn bg-warn-soft/18 p-4 text-body text-ink2"
       >
         <p className="font-semibold">Draft — not yet reviewed by a lawyer.</p>
         <p className="mt-2 leading-relaxed">

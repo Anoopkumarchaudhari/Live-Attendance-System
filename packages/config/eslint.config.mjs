@@ -12,19 +12,20 @@ import tseslint from 'typescript-eslint';
  * If a linter can catch this, add the rule."
  *
  * Every -soft token is a measured WCAG AA failure as text on the card surface: blue
- * 4.37, green 2.86, amber 2.09, red 4.11. They exist for fills, chips, chart series
- * and map overlays only, and the unsuffixed sibling is the text-safe one.
+ * 4.37, green 2.86, gold 2.09, the two reds 4.12 and 4.11, yellow 1.44. They exist for
+ * fills, chips, chart series and map overlays only, and the unsuffixed sibling is the
+ * text-safe one.
  *
  * Matches the Tailwind utilities that colour glyphs or thin strokes. `bg-*-soft`,
  * `fill-*-soft` and `border-*-soft` are all legitimate and are not matched.
  */
 const NO_SOFT_AS_TEXT = {
   selector:
-    'Literal[value=/\\b(text|placeholder|caret|decoration|divide|ring|stroke)-(present|absent|leave|half)-soft\\b/]',
+    'Literal[value=/\\b(text|placeholder|caret|decoration|divide|ring|stroke)-(present|absent|leave|half|warn)-soft\\b/]',
   message:
     'A -soft token fails WCAG AA as text (DESIGN_PROMPT §1.1). Use the unsuffixed ' +
-    'sibling — text-present, text-absent, text-leave, text-half — and keep -soft for ' +
-    'fills, chips and chart series.',
+    'sibling — text-present, text-absent, text-leave, text-half, text-warn — and keep ' +
+    '-soft for fills, chips and chart series.',
 };
 
 // No timezone literal outside companies.timezone. A hardcoded zone is correct for

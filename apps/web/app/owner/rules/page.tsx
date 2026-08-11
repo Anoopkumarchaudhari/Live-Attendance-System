@@ -296,7 +296,7 @@ export default function RulesPage() {
               Everyone needs a profile photo before they can punch. Anybody without one
               is sent to their profile to take it.
             </p>
-            <p role="status" className="mt-2 text-label text-absent">
+            <p role="status" className="mt-2 text-label text-warn">
               Two things to know. The check runs on the employee&rsquo;s own device, so
               it deters buddy-punching and gives you a photo to look at — it is not
               proof on its own. And a face template is biometric data: staff are asked
@@ -321,7 +321,7 @@ export default function RulesPage() {
               choosing this is choosing it; they should not discover the consequence
               from a dispute six weeks later.
             */}
-            <p role="status" className="mt-2 text-label text-absent">
+            <p role="status" className="mt-2 text-label text-warn">
               Worth being clear about the trade: without the face check, whoever is
               signed in is who gets marked present. Somebody who shares their password
               can be checked in by a colleague standing inside the office area. You can
@@ -380,7 +380,7 @@ export default function RulesPage() {
           </label>
 
           {current.geofence.strict && current.geofence.radiusM < 50 && (
-            <p role="alert" className="mt-2 text-label text-absent">
+            <p role="alert" className="mt-2 text-label text-warn">
               At {current.geofence.radiusM} m a strict fence is smaller than GPS error
               — expect staff standing in the office to be refused. Widen the radius
               first, or leave rejection off.
@@ -449,7 +449,7 @@ export default function RulesPage() {
 
             {/* The preview is the point: the scheme is easier to check as codes than
                 as two fields. */}
-            <dl className="mt-4 divide-y divide-line border border-line bg-surface">
+            <dl className="mt-4 divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
               <div className="flex items-baseline justify-between gap-4 px-4 py-2.5">
                 <dt className="text-label text-ink3">You (owner)</dt>
                 <dd className="font-mono text-body font-medium text-ink">
@@ -487,7 +487,7 @@ export default function RulesPage() {
             </p>
 
             {schemeChanged && (
-              <p role="status" className="mt-2 text-label text-absent">
+              <p role="status" className="mt-2 text-label text-warn">
                 Saving this also changes your own code to {current.empIdPrefix}
                 {current.empIdStart}.
               </p>

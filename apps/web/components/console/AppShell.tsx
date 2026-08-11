@@ -7,6 +7,8 @@ import { env } from "../../lib/env";
 import { SyncPill } from "./SyncPill";
 import { NAV_ICONS, type NavIconName } from "./NavIcons";
 import { SignOutButton } from "./SignOutButton";
+import { ChangePasswordButton } from "./ChangePasswordButton";
+import { ThemeToggle } from "./ThemeToggle";
 import { RailSettings } from "./RailSettings";
 import { Drawer } from "../ui/Drawer";
 import { InstallButton } from "../pwa/InstallButton";
@@ -155,6 +157,26 @@ export function AppShell({
   const overflowActive = overflow.some((item) => item.href === pathname);
 
   /**
+   * THE BELL ON THE PHONE BAND — the notices item, promoted out of the navigation.
+   *
+   * WHY IT IS NOT A TAB. The bar has five slots and no sixth: 390px at a 44px tap target
+   * is the constraint the whole layout above is built around. Notices lands in the
+   * overflow sheet on both consoles, which meant the one count in this product that is
+   * meant to be noticed was invisible until somebody opened a menu looking for it.
+   * The band is on screen every second of every session and had room to spare.
+   *
+   * DERIVED FROM `nav` RATHER THAN PASSED IN. The count already travels on the notices
+   * item — both shells attach it there from the same `/me/notices` read that feeds the
+   * strip above the page. Taking it from the same place is what guarantees the bell and
+   * the row inside the More sheet can never disagree; a second prop fed from a second
+   * fetch is exactly the drift the comment on `badge` warns about.
+   *
+   * Matched on the ICON, not the href, because the two consoles use different paths for
+   * the same destination and `icon` is the typed field that says what a nav item IS.
+   */
+  const notices = nav.find((item) => item.icon === "announcements");
+
+  /**
    * Starts expanded and corrects itself after mount rather than reading localStorage
    * during render: the server has no idea what this user chose, and rendering the
    * collapsed rail on the server for an expanded user produces a hydration mismatch
@@ -177,7 +199,25 @@ export function AppShell({
   return (
     // `print:min-h-0` — see the note on the layout column below. A min-height of one
     // viewport is one BLANK SHEET when everything inside it is display:none.
-    <div className="min-h-screen bg-canvas print:min-h-0">
+    /*
+     * NAVY UNDERNEATH EVERYTHING, which is what leaves no corner to cover.
+     *
+     * The chrome is square and runs to the edge, so the display's own curve crops it and
+     * reveals this layer — the same navy it was cropping. There is nothing to see at the
+     * corner because there is nothing DIFFERENT at the corner, which is the only version
+     * of this that has looked right: a lighter page behind gave bright notches, and
+     * rounding the app itself over a dark bezel gave four empty triangles.
+     *
+     * `bg-ground` moved down to the content column — VISION's #F2F2F3, a paler flatter
+     * grey than the console's canvas. From lg up the desktop keeps its own canvas and
+     * none of this applies: the handoff is a phone design and the two consoles are not
+     * being merged.
+     *
+     * `no-scrollbar` is the phone's, and the reason is in globals.css: a scrollbar drawn
+     * down the side of a phone screen is the one detail that says "this is a web page"
+     * about an app that is otherwise indistinguishable from a native one.
+     */
+    <div className="no-scrollbar min-h-screen bg-nav print:min-h-0 lg:bg-canvas">
       {/*
        * THE PHONE HEADER (below lg).
        *
@@ -187,15 +227,63 @@ export function AppShell({
        * and a phone user already knows which product they opened — so the space goes
        * to WHOSE data this is, which is the thing worth confirming.
        *
-       * `bg-brand-band`, not `bg-brand`. Same colour on the light theme; on the dark
-       * one it drops to a deep navy, because the fill that is right for a button is too
-       * loud across a whole band. See --brand-band in globals.css.
+       * `bg-nav` — #000035, and SQUARE. Both come straight from the VISION handoff,
+       * which marks the navy as a brand requirement not to be substituted and sets the
+       * radius on chrome to zero. That reverses two things this band has been through
+       * recently: the machined black face it wore before, and the rounded bottom it has
+       * had since it was navy. `.metal-band` is retired with it.
+       *
+       * THE TOP PADDING IS MEASURED, NOT FIXED — and that is a correction.
+       *
+       * The handoff specifies 52px of top clearance, which is the iPhone status bar it
+       * was drawn on plus a few pixels of air. Hard-coded, that 52px is dead navy space
+       * everywhere there is no status bar to clear: in a browser tab, in a desktop
+       * window narrowed to phone width, and on every Android whose bar is nearer 24px.
+       * It read as a large empty band above the wordmark, which is what it was.
+       *
+       * `env(safe-area-inset-top)` is the number the handoff was approximating. It is
+       * the notch on an installed iPhone (~47px), the status bar on Android, and ZERO in
+       * a browser — so the band is 52-ish where it needs to be and 14px where it does
+       * not. The sides, bottom and row gap stay exactly as specified.
+       */}
+      {/*
+       * (`viewport-fit: cover` in the root layout is what makes that inset non-zero on an
+       * installed phone — without it the browser reports 0 and the header would sit under
+       * the clock.)
        *
        * Written as its own element instead of responsive classes on the desktop one:
        * the two differ in structure, not in size, and one element trying to be both
        * ends up with a class list nobody can read.
        */}
-      <header className="rounded-b-[20px] bg-brand-band px-4 pb-3.5 pt-3 print:hidden lg:hidden">
+      {/*
+       * PINNED, so it does not scroll away.
+       *
+       * The band carries the only two facts that are true of every screen — which
+       * product, and whose records — plus the bell, which is the one control that has to
+       * be reachable from wherever somebody has scrolled to. All three used to leave the
+       * viewport on the first flick of a month-long list.
+       *
+       * `sticky`, not `fixed`: sticky keeps the header in the flow, so the content below
+       * starts underneath it without anyone having to maintain a magic top padding that
+       * matches its height. z-30 puts it over the page and under the drawers.
+       */}
+      {/*
+       * SQUARE, AND EDGE TO EDGE. The corners were rounded off at 28px over a near-black
+       * bezel, and the result was the thing that reads worst of all: two empty triangles
+       * at the top of the screen and two more at the bottom, framing nothing.
+       *
+       * The lesson, having now tried it both ways, is that an app filling a phone screen
+       * has no outer corners of its own to round. The rounding belongs to the DISPLAY,
+       * whose radius is a different number on every handset and is applied by the
+       * hardware as a mask. Anything the app draws inside that mask is either hidden by
+       * it or, if the app rounds itself as well, leaves a gap between the two curves.
+       *
+       * So the chrome runs to the edge and the phone's own curve crops it — which is what
+       * every native app on the device does, and why none of them has a visible corner.
+       * The one radius left is the content sheet's, which is an interior edge between two
+       * surfaces rather than the outside of the app.
+       */}
+      <header className="sticky top-0 z-30 flex flex-col gap-[14px] bg-nav px-[18px] pb-4 pt-[calc(env(safe-area-inset-top)+14px)] print:hidden lg:hidden">
         {/*
          * PURE IDENTITY: what product, then whose data. The band used to carry the sync
          * pill and a sign-out chip as well; both now live in the More sheet, because on
@@ -209,16 +297,21 @@ export function AppShell({
         <div className="flex items-center justify-between gap-3">
           <Link
             href={nav[0]?.href ?? ("/" as Route)}
-            className="flex min-w-0 items-center gap-1.5 text-white/70"
+            className="flex min-w-0 items-center gap-2 text-white"
           >
             <img
               src={env.NEXT_PUBLIC_APP_LOGO_URL}
               alt=""
               width={20}
-              height={14}
-              className="h-3.5 w-auto shrink-0"
+              height={20}
+              className="h-5 w-auto shrink-0"
             />
-            <span className="truncate font-display text-label font-semibold uppercase tracking-wide">
+            {/*
+             * THE WORDMARK, at the handoff's 19px / .22em. That tracking is most of the
+             * effect — a condensed face set wide is the whole "engineering document"
+             * idiom, and at the old label size it read as a caption instead.
+             */}
+            <span className="truncate font-display text-[19px] font-semibold uppercase leading-none tracking-[0.22em]">
               {env.NEXT_PUBLIC_APP_NAME}
             </span>
           </Link>
@@ -235,32 +328,111 @@ export function AppShell({
            * So when there is no bar, the band keeps them. onFill: this is the brand
            * field, not a page surface.
            */}
-          {!hasNav && showSync && <SyncPill onFill />}
+          <div className="flex shrink-0 items-center gap-1">
+            {!hasNav && showSync && <SyncPill onFill />}
+
+            {/*
+             * THE BELL — the handoff's 34px hairline square, with the red count
+             * overlapping its top-right corner.
+             *
+             * ROUNDED AT `ctl` (10px), which the handoff draws square. On a 34px box that
+             * radius is enough to soften the corner without turning it into a lozenge,
+             * and it is the same value every field and control in the console already
+             * takes — so the one bordered box on the band matches the rest of the app
+             * rather than the one plate it was drawn on.
+             *
+             * DRAWN AT 34px AND HIT AT 44px. §9's tap target is not negotiable on a
+             * shop-floor phone, and the handoff's square is 10px short of it. The
+             * `::before` inset resolves that without changing a pixel of the drawing:
+             * the box stays 34px, the touch area extends 5px past it on every side. A
+             * design and an ergonomic minimum disagreeing is not a reason to drop
+             * either — it is a reason for the visible box and the pressable box to stop
+             * being the same box.
+             *
+             * The count is the accessible name, not a decoration beside it. "Notices"
+             * with a 3 hanging off it announces as "Notices 3", which says nothing about
+             * what the 3 counts — so the label spells it out and the badge is hidden.
+             */}
+            {notices && (
+              <Link
+                href={notices.href}
+                aria-current={pathname === notices.href ? "page" : undefined}
+                aria-label={
+                  notices.badge
+                    ? `${notices.label}, ${notices.badge} unread`
+                    : notices.label
+                }
+                className="relative flex h-[34px] w-[34px] items-center justify-center rounded-ctl border border-white/[0.18] text-white transition-colors duration-micro before:absolute before:-inset-[5px] before:content-[''] hover:bg-white/[0.08]"
+              >
+                {(() => {
+                  const Bell = NAV_ICONS[notices.icon];
+                  return <Bell className="h-[17px] w-[17px]" />;
+                })()}
+
+                {/*
+                 * OVERLAPPING THE CORNER, not tucked inside it — the handoff hangs the
+                 * badge 6px off the top and right of the square, which is what makes it
+                 * read as applied to the button rather than as part of its contents.
+                 *
+                 * The one round object on this screen apart from the Live disc, and the
+                 * handoff says so explicitly: radius 0 everywhere, "only the badge (8px
+                 * pill) and Live FAB (circle) are round".
+                 */}
+                {notices.badge ? (
+                  <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-[8px] bg-badge px-1 text-[10px] font-bold leading-none text-white">
+                    <span aria-hidden="true">
+                      {notices.badge > 9 ? "9+" : notices.badge}
+                    </span>
+                  </span>
+                ) : null}
+              </Link>
+            )}
+          </div>
         </div>
 
-        <div className="mt-2 flex items-center gap-2">
-          {tenantLogoUrl && (
-            /*
-             * `object-contain` on a fixed box, never `cover`: a logo is a mark, and a
-             * cropped mark is a defaced one. A plain <img> because the src is a
-             * short-lived signed link to a private bucket — the one thing next/image
-             * cannot fetch and cache.
-             */
-            <img
-              src={tenantLogoUrl}
-              alt=""
-              className="h-7 w-7 shrink-0 object-contain"
-            />
-          )}
-          <p className="truncate font-display text-xl font-bold uppercase leading-tight tracking-wide text-white">
-            {tenantName}
-          </p>
-        </div>
+        {/*
+         * THE IDENTITY BLOCK — the person over the company, at the handoff's sizes: 24px
+         * condensed at .06em over 11px at .28em. The two rows are one unit with a 2px
+         * gap, which is why they are no longer two separately-margined blocks.
+         */}
+        <div className="flex flex-col gap-0.5">
+          <div className="flex items-center gap-2">
+            {tenantLogoUrl && (
+              /*
+               * `object-contain` on a fixed box, never `cover`: a logo is a mark, and a
+               * cropped mark is a defaced one. A plain <img> because the src is a
+               * short-lived signed link to a private bucket — the one thing next/image
+               * cannot fetch and cache.
+               */
+              <img
+                src={tenantLogoUrl}
+                alt=""
+                /*
+                 * ROUNDED, and `object-contain` is why it is safe to round. The image is
+                 * fitted inside the 24px box rather than cropped to fill it, so the
+                 * corners being clipped removes empty box, not artwork — the mark itself
+                 * never touches them. `bg-white/10` gives a logo with a transparent
+                 * ground something to sit on, so a dark mark does not vanish into the
+                 * band.
+                 */
+                className="h-6 w-6 shrink-0 rounded-pill bg-white/10 object-contain"
+              />
+            )}
+            <p className="truncate font-display text-2xl font-semibold uppercase leading-none tracking-[0.06em] text-white">
+              {tenantName}
+            </p>
+          </div>
 
-        <div className="mt-0.5 flex items-center justify-between gap-3">
-          <span className="min-w-0 truncate font-mono text-label uppercase tracking-[0.08em] text-white/70">
-            {tenantSub}
-          </span>
+          <div className="flex items-center justify-between gap-3">
+            {/*
+             * `nav-muted`, and NOT the mono face any more. The company line is set in the
+             * body face at 11px/.28em — wide tracking is what carries the "plate
+             * annotation" reading, and a monospace was doing that job with letterforms
+             * instead of with space.
+             */}
+            <span className="min-w-0 truncate text-[11px] uppercase leading-none tracking-[0.28em] text-nav-muted">
+              {tenantSub}
+            </span>
           {/*
            * Same fallback as the pill above: only when there is no tab bar, and so no
            * More sheet, to hold it.
@@ -270,7 +442,8 @@ export function AppShell({
            * nearly invisible. The default is now a filled `btn-danger`, which carries
            * its own white label and needs nothing special to sit on a coloured field.
            */}
-          {!hasNav && <SignOutButton />}
+            {!hasNav && <SignOutButton />}
+          </div>
         </div>
       </header>
 
@@ -345,7 +518,8 @@ export function AppShell({
               <img
                 src={tenantLogoUrl}
                 alt=""
-                className="h-8 w-8 shrink-0 object-contain"
+                // Rounded to match the phone band's copy of the same mark.
+                className="h-8 w-8 shrink-0 rounded-pill bg-line/30 object-contain"
               />
             )}
             <div className="max-w-[45vw] text-right leading-tight sm:max-w-none">
@@ -426,7 +600,9 @@ export function AppShell({
                         // discoverable without seeing the highlight.
                         aria-current={active ? "page" : undefined}
                         title={collapsed ? item.label : undefined}
-                        className={`mx-2 flex min-h-[44px] items-center gap-3 px-3 text-body transition-colors duration-micro ${
+                        // The same geometry as RAIL_ROW below it, radius included — the
+                        // hover and active fills are what the corner is for.
+                        className={`mx-2 flex min-h-[44px] items-center gap-3 rounded-ctl px-3 text-body transition-colors duration-micro ${
                           collapsed ? "justify-center" : ""
                         } ${
                           active
@@ -499,9 +675,32 @@ export function AppShell({
 
         <main
           id="main"
-          // Bottom padding clears the mobile tab bar AND the home indicator below it.
-          className={`min-w-0 flex-1 px-4 py-6 lg:pb-8 ${
-            hasNav ? "pb-[calc(env(safe-area-inset-bottom)+80px)]" : "pb-8"
+          /*
+           * 18px sides and 96px of bottom clearance on a phone, both from the handoff —
+           * the 96 is what keeps the last row of a list clear of the tab bar AND of the
+           * Live disc hanging 38px above it. `env()` is added on top for the home
+           * indicator, which the handoff's fixed 26px cannot know about.
+           */
+          /*
+           * THE LIGHT SHEET, with its top corners rounded off the navy above it.
+           *
+           * The ground is a separate surface from the band now that the band is pinned,
+           * and the 20px radius is what says so — it reads as a page lifted onto the
+           * chrome rather than as a colour change halfway down the screen. It is also
+           * the one radius the handoff's square language leaves room for: the same
+           * "only the badge and the disc are round" clause covers the shell itself,
+           * which is chrome rather than a card.
+           *
+           * 18px sides, and the bottom clears the tab bar plus the Live disc hanging 38px
+           * above it. It came down from 96px with the bar's own padding: the clearance
+           * has to track the height of the thing being cleared, or trimming the bar just
+           * moves the dead space from under the labels to under the last row of the list.
+           * `env()` is added on top for the home indicator.
+           */
+          className={`no-scrollbar min-w-0 flex-1 rounded-t-[20px] bg-ground px-[18px] py-[18px] lg:rounded-none lg:bg-transparent lg:px-4 lg:py-6 lg:pb-8 ${
+            hasNav
+              ? "pb-[calc(env(safe-area-inset-bottom)+80px)]"
+              : "pb-[calc(env(safe-area-inset-bottom)+32px)]"
           }`}
         >
           {/*
@@ -519,12 +718,38 @@ export function AppShell({
       {/* §3.1 — bottom tab bar below lg. Thumb-reachable, and it does not scroll away. */}
       {hasNav && (
         <>
+          {/*
+           * `bg-nav` — the same navy as the header, per the handoff, and no border or
+           * blur. The bar used to be a translucent pale surface with a hairline over it;
+           * against a solid navy band at the top of the screen that read as an unrelated
+           * strip. Two solid navy fields, top and bottom, is the frame the design is.
+           *
+           * `items-end` and the 26px bottom padding are the handoff's, and the padding is
+           * ON TOP of the safe-area inset rather than instead of it: 26px is the home
+           * indicator on the phone this was drawn for, and `env()` is what makes it right
+           * on the ones it was not.
+           */}
           <nav
             aria-label="Console"
-            className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-surface/95 backdrop-blur print:hidden lg:hidden"
-            style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
+            /*
+             * Square and full-bleed, for the reason set out on the header above.
+             *
+             * THE BOTTOM PADDING IS MEASURED, NOT FIXED — the same correction the header
+             * needed, and it was still wrong here in both directions at once. The
+             * handoff's 26px is home-indicator clearance for the iPhone it was drawn on,
+             * and it was being added ON TOP of `env(safe-area-inset-bottom)`: on a phone
+             * that is the indicator counted twice, and in a browser — where the inset is
+             * 0 and there is no indicator to clear — it was 26px of dead navy under the
+             * labels, which is the strip that looked like a gap.
+             *
+             * 8px is the real padding the bar wants under its labels. The inset supplies
+             * the clearance where a home indicator actually exists and nothing where it
+             * does not.
+             */
+            className="fixed inset-x-0 bottom-0 z-30 bg-nav px-1.5 pt-2.5 print:hidden lg:hidden"
+            style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 8px)" }}
           >
-            <ul className="flex items-stretch">
+            <ul className="flex items-end justify-around">
               {left.map((item) => (
                 <Tab
                   key={item.href}
@@ -543,25 +768,65 @@ export function AppShell({
                * overflow clipping.
                */}
               {primary && (
-                <li className="flex shrink-0 items-start justify-center px-1">
+                <li className="flex w-16 shrink-0 justify-center">
+                  {/*
+                   * THE LIVE DISC — 58px, domed accent, two thirds of it clear of the bar.
+                   *
+                   * The shading is `.live-disc` in globals.css: a lit dome, a gloss, a
+                   * rim and a cast shadow, plus a press that flattens all four. It is a
+                   * class rather than utilities because none of those four can be written
+                   * as one — and `bg-accent`, `shadow-lift` and the colour transition are
+                   * gone from here because the class now owns all three.
+                   *
+                   * A MARGIN AND A TRANSFORM, and the pair is the whole trick. The lift
+                   * was a negative margin alone, raised from 38px to 52px, and the disc
+                   * barely moved either time — because this bar is `items-end`. Under
+                   * flex-end every item's margin box is placed against the BOTTOM of the
+                   * line, so a negative top margin does not lift anything: it only shrinks
+                   * what the item contributes to the line's height. The disc's foot stayed
+                   * pinned to the row whatever number went in.
+                   *
+                   * So the two jobs are split. `-mt-[14px]` is layout: it takes the disc's
+                   * 58px contribution down to the tabs' own 44px, so the bar does not grow
+                   * a taller row to hold it. `-translate-y-[34px]` is the lift, and a
+                   * transform moves paint without touching layout — nothing reflows, and
+                   * the number means exactly what it says.
+                   *
+                   * 34px is the tuning knob. Larger floats the disc further off the bar;
+                   * past ~54 it detaches entirely and the navy collar stops reading as the
+                   * bar swelling up to carry it.
+                   *
+                   * NOT `.btn` any more. That stack brings a 999px pill, a metal rim, a
+                   * gloss and a bloom; the handoff's disc is a flat accent circle, and the
+                   * one thing on this screen allowed to be round at all. Overriding four
+                   * of `.btn`'s layers to arrive at a plain circle is how a component ends
+                   * up unreadable.
+                   *
+                   * THE RING IS THE BAR'S OWN NAVY, not the page's ground.
+                   *
+                   * A ground-coloured ring drew a pale halo around the disc — correct if
+                   * the disc were floating over the page, wrong for one that belongs to
+                   * the bar. In the bar's colour the ring reads as the navy swelling up
+                   * to carry it: continuous with the bar where they meet, and a navy
+                   * collar against the ground where the disc overhangs. That collar is
+                   * the point rather than a side effect — it is what keeps the disc
+                   * attached to the bar now that only its foot overlaps.
+                   */}
                   <Link
                     href={primary.href}
                     aria-current={
                       pathname === primary.href ? "page" : undefined
                     }
                     aria-label={primary.label}
-                    // A 56px SQUARE box, so the pill's 999px radius resolves to a
-                    // circle rather than a stadium — the same reason the punch tiles
-                    // step their radius down instead of inheriting it.
-                    className={`btn btn-primary -mt-5 h-14 w-14 flex-col gap-0.5 px-0 ${
+                    className={`live-disc -mt-[14px] flex h-[58px] w-[58px] -translate-y-[32px] flex-col items-center justify-center gap-px rounded-pill border-4 border-nav text-white ${
                       pathname === primary.href ? "brightness-110" : ""
                     }`}
                   >
                     {(() => {
                       const Icon = NAV_ICONS[primary.icon];
-                      return <Icon className="h-6 w-6" />;
+                      return <Icon className="h-[18px] w-[18px]" />;
                     })()}
-                    <span className="text-[10px] font-semibold leading-none">
+                    <span className="text-[9px] font-semibold leading-none">
                       {primary.label}
                     </span>
                   </Link>
@@ -586,28 +851,36 @@ export function AppShell({
                * so a console small enough to fit every page in the bar would otherwise
                * render no More tab and take sign-out off the phone entirely.
                */}
-              <li className="flex-1">
+              <li className="w-16 shrink-0">
                 <button
                   type="button"
                   onClick={() => setMoreOpen(true)}
                   aria-haspopup="dialog"
                   aria-expanded={moreOpen}
-                  className={`flex min-h-[56px] w-full flex-col items-center justify-center gap-1 px-1 py-2 transition-colors duration-micro ${
-                    overflowActive ? "text-brand-ink" : "text-ink3"
+                  className={`flex min-h-[44px] w-full flex-col items-center gap-[3px] transition-colors duration-micro ${
+                    overflowActive ? "text-white" : "text-nav-idle hover:text-white"
                   }`}
                 >
+                  {/* An ellipsis, per the handoff — three dots rather than the three
+                      rules this drew before. A hamburger promises a full menu; this
+                      opens the leftovers, and the ellipsis is the glyph for that. */}
                   <svg
-                    viewBox="0 0 20 20"
+                    viewBox="0 0 24 24"
                     className="h-5 w-5"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth={1.6}
-                    strokeLinecap="round"
+                    fill="currentColor"
                     aria-hidden="true"
                   >
-                    <path d="M3 6h14M3 10h14M3 14h14" />
+                    <circle cx="5" cy="12" r="1.4" />
+                    <circle cx="12" cy="12" r="1.4" />
+                    <circle cx="19" cy="12" r="1.4" />
                   </svg>
-                  <span className="text-[11px] leading-none">More</span>
+                  <span
+                    className={`text-[10px] leading-none tracking-[0.06em] ${
+                      overflowActive ? "font-bold" : ""
+                    }`}
+                  >
+                    More
+                  </span>
                 </button>
               </li>
             </ul>
@@ -677,6 +950,21 @@ export function AppShell({
              * the footer. An unguarded list would render as a band of empty padding
              * under the title.
              */}
+            {/*
+             * THE ACCOUNT ROW, under the destinations and above the footer's actions —
+             * the same order the desktop rail puts it in, where Settings unfolds into
+             * sync, password and sign-out beneath the nav list.
+             *
+             * A phone had no route to this at all before: the rail's Settings block is
+             * `lg:` only and this sheet, which stands in for it, listed pages, install
+             * and sign-out. Somebody who works from a phone — which is most of the staff
+             * this product is for — could not change their own password.
+             *
+             * IN THE BODY, NOT THE FOOTER, and that is not arbitrary. The footer holds
+             * sync and sign-out; a third control there wraps at 390px and, worse, puts
+             * "reset my password" beside the button that ends the session. It reads as a
+             * row here because it IS one: it opens a sheet, like every row above it.
+             */}
             {overflow.length === 0 ? null : (
               <ul className="divide-y divide-line">
                 {overflow.map((item) => {
@@ -710,6 +998,32 @@ export function AppShell({
                 })}
               </ul>
             )}
+
+            {/*
+             * THE ACCOUNT ROW, under the destinations and above the footer's actions —
+             * the same order the desktop rail puts it in, where Settings unfolds into
+             * sync, password and sign-out beneath the nav list.
+             *
+             * A phone had no route to this at all before: the rail's Settings block is
+             * `lg:` only, and this sheet, which stands in for it, listed pages, install
+             * and sign-out. Somebody who works from a phone — which is most of the staff
+             * this product is for — could not change their own password.
+             *
+             * IN THE BODY, NOT THE FOOTER, and that is not arbitrary. The footer holds
+             * sync and sign-out; a third control there wraps at 390px and, worse, puts
+             * "reset my password" beside the button that ends the session. It reads as a
+             * row here because it IS one: it opens a sheet, like every row above it.
+             */}
+            <div
+              className={
+                overflow.length === 0 ? "" : "mt-1 border-t border-line pt-1"
+              }
+            >
+              <ChangePasswordButton sheet />
+              {/* The phone's only route to this — the rail that holds it on a desktop
+                  is `lg:` only, exactly as with the password control above. */}
+              <ThemeToggle sheet />
+            </div>
           </Drawer>
         </>
       )}
@@ -721,26 +1035,42 @@ export function AppShell({
 function Tab({ item, active }: { item: NavItem; active: boolean }) {
   const Icon = NAV_ICONS[item.icon];
   return (
-    <li className="flex-1">
+    /*
+     * ON THE NAVY BAR: idle is #8A92B8, the selected tab is white AND bold. Two cues for
+     * one state, deliberately — at 10px on a navy field the weight is what a glance
+     * catches and the colour is what confirms it, and `aria-current` carries it for
+     * anyone reading neither.
+     *
+     * A FIXED 64px SLOT rather than `flex-1`. The five slots are equal in the handoff,
+     * and equal slots keep the Live disc dead centre however long "Attendance" is in
+     * whatever language it has been translated into.
+     */
+    <li className="w-16 shrink-0">
       <Link
         href={item.href}
         aria-current={active ? "page" : undefined}
-        className={`flex min-h-[56px] flex-col items-center justify-center gap-1 px-1 py-2 transition-colors duration-micro ${
-          active ? "text-brand-ink" : "text-ink3"
+        className={`flex min-h-[44px] flex-col items-center gap-[3px] transition-colors duration-micro ${
+          active ? "text-white" : "text-nav-idle hover:text-white"
         }`}
       >
-        {/* Pinned to the icon, not the label: a tab is ~70px wide and the label often
+        {/* Pinned to the icon, not the label: a tab is 64px wide and the label often
             truncates, so a count beside it would be the first thing clipped. */}
         <span className="relative">
           <Icon className="h-5 w-5" />
           {item.badge ? (
-            <NavBadge
-              count={item.badge}
-              className="absolute -right-2.5 -top-1.5"
-            />
+            <span className="absolute -right-2 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-[8px] bg-badge px-1 text-[10px] font-bold leading-none text-white">
+              <span aria-hidden="true">{item.badge > 9 ? "9+" : item.badge}</span>
+              <span className="sr-only">{item.badge} waiting</span>
+            </span>
           ) : null}
         </span>
-        <span className="truncate text-[11px] leading-none">{item.label}</span>
+        <span
+          className={`w-full truncate text-center text-[10px] leading-none tracking-[0.06em] ${
+            active ? "font-bold" : ""
+          }`}
+        >
+          {item.label}
+        </span>
       </Link>
     </li>
   );
@@ -754,7 +1084,7 @@ export function ShellLoading() {
     <div className="min-h-screen bg-canvas print:min-h-0">
       <div className="h-header border-b border-line bg-surface" />
       <div className="px-4 py-6">
-        <div className="grid gap-px border border-line/60 bg-line/60 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-px overflow-hidden rounded-card border border-line/60 bg-line/60 sm:grid-cols-2 lg:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className="min-h-[96px] bg-surface p-4">
               <div className="skeleton h-3 w-20 bg-line/25" />

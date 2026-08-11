@@ -102,8 +102,8 @@ export default function EmployeeSignupPage() {
   if (joined) {
     return (
       <AuthCard title="Request sent" subtitle={`${joined.companyName} has been notified.`}>
-        <div className="border border-line bg-surface p-5">
-          <p className="inline-flex items-center gap-2 bg-absent-soft/18 px-3 py-1 text-body font-medium text-absent">
+        <div className="rounded-card border border-line bg-surface p-5">
+          <p className="inline-flex items-center gap-2 bg-warn-soft/18 px-3 py-1 text-body font-medium text-warn">
             {/* A letter alongside the colour, per §4's accessibility rule. */}
             <span aria-hidden="true">●</span> Awaiting approval
           </p>
@@ -258,7 +258,7 @@ export default function EmployeeSignupPage() {
       {step === 2 && (
         <div className="space-y-6">
           <FormSection title="Review" description="Check this before you send it." meta="Step 2 / 4">
-            <dl className="divide-y divide-line border border-line bg-surface text-body">
+            <dl className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface text-body">
               {[
                 ['Name', details.name],
                 ['Email', details.email],

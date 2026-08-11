@@ -85,7 +85,9 @@ export function DownloadMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((was) => !was)}
-        className="btn btn-secondary shrink-0"
+        // `btn-accent`, so every download control in the product is the same colour as
+        // the other actions around it — see the variant's note in globals.css.
+        className="btn btn-accent shrink-0"
       >
         {label}
         <span aria-hidden="true" className="ml-1.5 text-[10px]">
@@ -102,7 +104,7 @@ export function DownloadMenu({
            * of a filter row that reaches the right edge of the console, and a
            * left-anchored panel would hang off the page on a narrow window.
            */
-          className="absolute right-0 z-50 mt-1 w-60 border border-line bg-surface shadow-lift"
+          className="absolute right-0 z-50 mt-1 w-60 overflow-hidden rounded-card border border-line bg-surface shadow-lift"
         >
           {options.map((option, index) => (
             <button

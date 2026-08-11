@@ -167,7 +167,7 @@ export default function RequestsPage() {
           than appearing in a banner above a list the owner has already scrolled past. */}
 
       {/* The three counts, in the console's joined-cell grid. */}
-      <ul className="grid grid-cols-3 gap-px border border-line bg-line/60">
+      <ul className="grid grid-cols-3 gap-px overflow-hidden rounded-card border border-line bg-line/60">
         <li className="bg-surface p-4">
           <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
             Staff to approve
@@ -204,7 +204,7 @@ export default function RequestsPage() {
         )}
 
         {waiting.length > 0 && (
-          <ul className="mt-4 divide-y divide-line border border-line">
+          <ul className="mt-4 divide-y divide-line overflow-hidden rounded-ctl border border-line">
             {waiting.map((person) => (
               <li key={person.id} className="flex flex-wrap items-start justify-between gap-4 p-4">
                 <div className="min-w-0">
@@ -269,7 +269,7 @@ export default function RequestsPage() {
             {pendingLeave.map((request) => {
               const days = dayCount(request.fromDate, request.toDate);
               return (
-                <li key={request.id} className="border border-line p-4">
+                <li key={request.id} className="rounded-ctl border border-line p-4">
                   <div className="flex flex-wrap items-start justify-between gap-4">
                     <div className="min-w-0">
                       <p className="font-medium text-ink">{request.name}</p>
@@ -351,7 +351,7 @@ export default function RequestsPage() {
                     )}
                   </div>
                   <span
-                    className={`shrink-0 border border-line px-2 py-0.5 text-label font-medium ${
+                    className={`shrink-0 rounded-pill border border-line px-2 py-0.5 text-label font-medium ${
                       request.status === 'approved'
                         ? 'bg-present-soft/18 text-present'
                         : 'bg-leave-soft/18 text-leave'
@@ -398,7 +398,7 @@ export default function RequestsPage() {
         {pendingPhotos.length > 0 && (
           <ul className="mt-4 space-y-3">
             {pendingPhotos.map((request) => (
-              <li key={request.id} className="border border-line p-4">
+              <li key={request.id} className="rounded-ctl border border-line p-4">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="flex min-w-0 gap-3">
                     {/*
@@ -505,7 +505,7 @@ export default function RequestsPage() {
                     )}
                   </div>
                   <span
-                    className={`shrink-0 border border-line px-2 py-0.5 text-label font-medium ${
+                    className={`shrink-0 rounded-pill border border-line px-2 py-0.5 text-label font-medium ${
                       request.status === 'rejected'
                         ? 'bg-leave-soft/18 text-leave'
                         : 'bg-present-soft/18 text-present'

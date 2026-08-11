@@ -91,23 +91,28 @@ export default function manifest(): MetadataRoute.Manifest {
 
     /**
      * The status bar behind the phone header, and the title bar of the installed desktop
-     * window. #042D45 is --brand-band from globals.css, hand-copied because a manifest
-     * cannot read a CSS variable — it is the one colour in the palette declared identically
-     * for both themes, precisely so a band of it never has to be two values.
+     * window. #000035 is the VISION handoff's navy, hand-copied because a manifest
+     * cannot read a CSS variable — the band is one value on both themes precisely so a
+     * strip of it never has to be two.
+     *
+     * KEEP THIS IN STEP WITH THE BAND, which has now moved twice. A manifest left behind
+     * paints the installed window's title bar in the old colour, and that shows up only
+     * after somebody installs the app.
      *
      * The matching <meta name="theme-color"> lives in the root layout's viewport export;
      * both are needed, because iOS reads the meta tag and ignores this.
      */
-    theme_color: '#042D45',
+    theme_color: '#000035',
     /**
-     * The splash screen Android paints while the app boots. --canvas on the light theme,
-     * so the splash hands over to the real first paint without a flash.
+     * The splash screen Android paints while the app boots. #F2F2F3 is --ground, the
+     * phone's own light technical ground, so the splash hands over to the real first
+     * paint without a flash.
      *
      * A manifest gets ONE value and cannot media-query it, so a dark-theme launch does
      * flash light for the moment before CSS applies. Choosing the navy instead would trade
      * that for a flash on every LIGHT launch, and would not match the app on either.
      */
-    background_color: '#C9CFD4',
+    background_color: '#F2F2F3',
 
     /**
      * Two purposes, four files, and the split matters.

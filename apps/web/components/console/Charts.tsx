@@ -99,7 +99,7 @@ function MixTooltip({ active, payload, label }: {
     point.headcount > 0 ? `${Math.round((n / point.headcount) * 100)}%` : '—';
 
   return (
-    <div className="border border-line bg-surface p-3 text-label shadow-lg">
+    <div className="rounded-ctl border border-line bg-surface p-3 text-label shadow-lg">
       <p className="font-semibold text-ink">{label}</p>
       <dl className="mt-2 space-y-1">
         {[
@@ -202,7 +202,7 @@ function PayrollTooltip({ active, payload }: { active?: boolean; payload?: { pay
     new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Number(value));
 
   return (
-    <div className="border border-line bg-surface p-3 text-label shadow-lg">
+    <div className="rounded-ctl border border-line bg-surface p-3 text-label shadow-lg">
       <p className="font-semibold text-ink">{point.period}</p>
       <dl className="mt-2 space-y-1">
         <Row label="Salary" value={money(point.salary)} />

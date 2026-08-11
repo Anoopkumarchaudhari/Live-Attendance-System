@@ -1192,13 +1192,14 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
   });
 
   /**
-   * Changing a password you still know — the signed-in path, from the sidebar.
+   * Resetting the password from inside the console — the signed-in path, from the rail.
    *
-   * THE CURRENT PASSWORD IS REQUIRED, which the reset flow deliberately does not ask
-   * for. The difference is what each one proves: a reset proves control of the mailbox
-   * and is the recovery route; this proves the person at the keyboard is the account
-   * holder rather than somebody who found a screen left unlocked. Without it, an
-   * unattended laptop is a permanent account takeover.
+   * THE EMAILED CODE IS THE PROOF, and it is the only one asked for. The old password
+   * used to be required as well, on the argument that it proved the person at the
+   * keyboard was the account holder; the code proves that too, and proves it against an
+   * attacker who has both the screen AND the password, which is the case the old check
+   * could not see. What the old check did do reliably was strand people who came here
+   * precisely because they could no longer remember it.
    */
   fastify.post(
     '/auth/password/change',
@@ -1209,27 +1210,18 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       const body = ChangePasswordRequest.parse(req.body);
 
       const current = await fastify.withTenant(tenant, async (client) => {
-        const { rows } = await client.query<{ password_hash: string; email: string }>(
-          `SELECT password_hash, email FROM users WHERE id = $1`,
+        const { rows } = await client.query<{ email: string }>(
+          `SELECT email FROM users WHERE id = $1`,
           [tenant.userId],
         );
         return rows[0] ?? null;
       });
       if (!current) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
 
-      if (!(await verifyPassword(current.password_hash, body.currentPassword))) {
-        throw new AppError(
-          400,
-          'PASSWORD_INCORRECT',
-          'That is not your current password. Use "Forgot password" if you cannot remember it.',
-        );
-      }
-
       /*
-       * A code as well as the current password — the second factor this account already
-       * uses to sign in, applied to the one change that would let somebody keep the
-       * account. `ChangePasswordRequest` has always required it; nothing implemented it
-       * until now.
+       * THE ADDRESS COMES FROM THE ROW, never from the request — the code is only worth
+       * anything if it was sent to the account being changed, and letting the caller name
+       * the mailbox would let them nominate one they can read.
        */
       const result = await verifyOtp(
         pool,
@@ -1277,7 +1269,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
         );
         /*
          * OTHER sessions only — this one keeps working. The person is standing here and
-         * has proved both factors; signing them out of the screen they are looking at
+         * has proved control of the mailbox; signing them out of the screen they are looking at
          * teaches them that changing a password is disruptive, which is how people stop
          * doing it. Every other device goes, which is the part that matters.
          */

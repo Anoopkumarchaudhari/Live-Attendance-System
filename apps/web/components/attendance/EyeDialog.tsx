@@ -89,7 +89,7 @@ function verificationOf(punch: PunchEvidence): {
 
 const TONE = {
   good: "bg-present-soft/18 text-present",
-  warn: "bg-absent-soft/18 text-absent",
+  warn: "bg-warn-soft/18 text-warn",
   neutral: "bg-raised text-ink3",
 } as const;
 
@@ -143,7 +143,7 @@ export function EyeDialog({
            * were judged against, so it belongs at the top of the comparison rather
            * than on another screen the owner has to go and find.
            */}
-          <div className="flex items-center gap-3 border border-line bg-raised p-3">
+          <div className="flex items-center gap-3 rounded-ctl border border-line bg-raised p-3">
             <Avatar
               src={evidence.profilePhotoUrl}
               name={evidence.employeeName}
@@ -162,7 +162,7 @@ export function EyeDialog({
           </div>
 
           {evidence.punches.length === 0 ? (
-            <p className="border border-line/60 bg-surface p-6 text-center text-body text-ink2">
+            <p className="rounded-card border border-line/60 bg-surface p-6 text-center text-body text-ink2">
               No punches were recorded on this day. The record was created another way —
               approved leave, or a correction.
             </p>
@@ -195,7 +195,7 @@ function PunchPanel({
   const isCheckIn = punch.direction === "in";
 
   return (
-    <section className="border border-line/60">
+    <section className="overflow-hidden rounded-ctl border border-line/60">
       <header
         className={`flex items-center justify-between gap-3 px-3 py-2 ${
           isCheckIn ? "bg-brand-wash" : "bg-leave-soft/12"
@@ -270,7 +270,7 @@ function PunchPanel({
           <span
             className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-label font-medium ${
               punch.flagged
-                ? "bg-absent-soft/18 text-absent"
+                ? "bg-warn-soft/18 text-warn"
                 : "bg-present-soft/18 text-present"
             }`}
           >

@@ -266,7 +266,7 @@ export function PunchCard(props: PunchCardProps) {
   const active = enabledAction(state);
 
   return (
-    <section className="rounded-card border border-line/60 bg-surface p-5 shadow-card lg:rounded-none lg:shadow-none">
+    <section className="rounded-card border border-line/60 bg-surface p-5 shadow-card lg:shadow-none">
       <Header state={state} now={now} {...props} />
 
       {/* The action slot. Both buttons in every punchable state, so nothing moves. */}
@@ -310,7 +310,7 @@ export function PunchCard(props: PunchCardProps) {
         <p className="mt-2 flex items-center gap-2 text-label text-ink3">
           <span
             aria-hidden="true"
-            className="h-1.5 w-1.5 rounded-pill bg-absent animate-[pulse-dot_1.6s_ease-in-out_infinite] motion-reduce:animate-none"
+            className="h-1.5 w-1.5 rounded-pill bg-warn animate-[pulse-dot_1.6s_ease-in-out_infinite] motion-reduce:animate-none"
           />
           {props.pendingCount} punch{props.pendingCount === 1 ? "" : "es"} saved
           on this device, syncing when you are back online.

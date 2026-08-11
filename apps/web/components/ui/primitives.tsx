@@ -28,10 +28,13 @@ export function Card({
   className?: string;
 }) {
   return (
-    // Rounded and lifted on a phone, square and flat from lg up: a phone reads as an
-    // app, a desktop as the drafting sheet. One component, two idioms, no duplication.
+    // Rounded on every screen, and flat from lg up: a phone reads as an app, a desktop
+    // as the drafting sheet. The corner used to drop with the shadow — the sheet went
+    // hard-edged above lg — but a square card holding rounded fields was the one place
+    // the two idioms met and disagreed. The lift is what separates them now; the shape
+    // is constant.
     <section
-      className={`rounded-card border border-line/60 bg-surface p-5 shadow-card lg:rounded-none lg:shadow-none ${className ?? ""}`}
+      className={`rounded-card border border-line/60 bg-surface p-5 shadow-card lg:shadow-none ${className ?? ""}`}
     >
       {title && (
         <header className="mb-4 flex items-center justify-between gap-4 border-b border-line pb-3">
@@ -77,7 +80,7 @@ export function KpiTile({
       <span className="tnum mt-2 block text-kpi text-ink">{value}</span>
       {delta && (
         <span
-          className={`mt-1 inline-flex items-center gap-1 px-2 py-0.5 text-label ${
+          className={`mt-1 inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-label ${
             delta.direction === "up"
               ? "bg-present-soft/18 text-present"
               : "bg-leave-soft/18 text-leave"
@@ -95,6 +98,11 @@ export function KpiTile({
    * lg up the border and radius drop away and the tiles sit in the dashboard's joined
    * grid instead, where the hairlines between cells come from the grid — exactly like
    * the step boxes on the signup forms.
+   *
+   * `lg:rounded-none` SURVIVED THE ROUND-EVERYTHING PASS, and deliberately: a cell in a
+   * joined sheet is not a card. The GRID carries the radius and clips its corner cells
+   * (see KPI_GRID on the dashboard); rounding each tile as well would bite four notches
+   * out of the sheet and break every hairline it meets.
    */
   const skin =
     "min-h-[96px] rounded-card border border-line/60 bg-surface p-4 shadow-card " +
@@ -154,7 +162,9 @@ export function StatusChip({
 }) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 border border-line px-2 py-0.5 text-label font-medium ${CHIP[status]}`}
+      // A pill, like every other chip in the app — the status chips were the last
+      // square ones, and they sit inside rounded cards next to rounded pills.
+      className={`inline-flex items-center gap-1.5 rounded-pill border border-line px-2 py-0.5 text-label font-medium ${CHIP[status]}`}
     >
       {/* The letter is the signal; the dot and the tint reinforce it. */}
       <span aria-hidden="true" className="text-[10px] leading-none">

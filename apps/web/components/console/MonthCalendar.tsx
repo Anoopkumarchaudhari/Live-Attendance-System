@@ -236,7 +236,7 @@ function MonthGrid({
       </h3>
 
       {/* One bordered sheet whose cells share hairlines, like a printed calendar. */}
-      <div className="grid grid-cols-7 gap-px border border-line bg-line/60">
+      <div className="grid grid-cols-7 gap-px overflow-hidden rounded-card border border-line bg-line/60">
         {WEEKDAYS.map((weekday, index) => (
           <div
             key={weekday.full}
@@ -418,14 +418,14 @@ function DayDrawer({
       {detail && (
         <>
           {detail.holidayName && (
-            <p className="mb-4 inline-flex items-center gap-1.5 border border-line bg-holiday/18 px-2 py-0.5 text-label font-medium text-holiday">
+            <p className="mb-4 inline-flex items-center gap-1.5 rounded-pill border border-line bg-holiday/18 px-2 py-0.5 text-label font-medium text-holiday">
               <span aria-hidden="true">F</span>
               {detail.holidayName}
             </p>
           )}
 
           {/* The summary §8.3 asks for, in the console's joined-cell grid. */}
-          <dl className="grid grid-cols-2 gap-px border border-line bg-line/60">
+          <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-card border border-line bg-line/60">
             <Cell label="Present" value={detail.summary.present} ink="text-present" />
             <Cell label="Half day" value={detail.summary.halfDay} ink="text-half" />
             <Cell label="Absent" value={detail.summary.absent} ink="text-absent" />

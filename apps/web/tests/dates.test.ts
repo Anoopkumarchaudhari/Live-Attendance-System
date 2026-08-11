@@ -3,6 +3,7 @@ import {
   formatDate,
   formatDateTime,
   formatHhMm,
+  formatWorkedDuration,
   formatWorkedHours,
   instantFromLocalTime,
   timeInZone,
@@ -205,5 +206,44 @@ describe('formatWorkedHours', () => {
     // Only reachable through a bug upstream — and "-1:-30" would be a second bug
     // printed on top of the first.
     expect(formatWorkedHours(-90)).toBe('00:00');
+  });
+});
+
+/**
+ * The same total, written for a place with no column heading over it.
+ *
+ * THE FAILURE THIS GUARDS AGAINST IS A MISREADING, not a wrong number. On a phone row
+ * the worked total sits beside the two clock times it came from — `09:12 – 18:04 · …` —
+ * and in that sentence a bare `08:52` is a third time of day. The units are the only
+ * thing making it a length, so an edit that "tidied" them back to the padded form would
+ * produce a row that is entirely correct and reads as a shift ending at ten to nine in
+ * the morning.
+ */
+describe('formatWorkedDuration', () => {
+  it('spells the units, because there is no heading to carry them', () => {
+    expect(formatWorkedDuration(532)).toBe('8h 52m');
+    expect(formatWorkedDuration(480)).toBe('8h 00m');
+  });
+
+  it('pads the minutes and not the hours', () => {
+    // '8h 5m' reads as a typo; '08h 05m' is a column format, and this is a sentence.
+    expect(formatWorkedDuration(485)).toBe('8h 05m');
+    expect(formatWorkedDuration(59)).toBe('0h 59m');
+    expect(formatWorkedDuration(0)).toBe('0h 00m');
+  });
+
+  it('does not wrap past 24 hours, and clamps a negative', () => {
+    expect(formatWorkedDuration(9870)).toBe('164h 30m');
+    expect(formatWorkedDuration(-90)).toBe('0h 00m');
+  });
+
+  it('agrees with the column format on the same minutes', () => {
+    // The two run side by side — the table uses one, the phone card the other — and a
+    // day that reported different totals in the two places would be unarguable proof to
+    // the reader that one of them is lying.
+    for (const minutes of [0, 1, 59, 60, 485, 532, 9870]) {
+      const [h, m] = formatWorkedHours(minutes).split(':') as [string, string];
+      expect(formatWorkedDuration(minutes)).toBe(`${Number(h)}h ${m}m`);
+    }
   });
 });

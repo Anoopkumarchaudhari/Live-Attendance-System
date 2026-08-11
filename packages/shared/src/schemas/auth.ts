@@ -109,8 +109,19 @@ export const OnboardingTokenClaims = z.object({
   typ: z.literal('onboarding'),
 });
 
+/**
+ * Resetting a password from inside the console.
+ *
+ * NO CURRENT PASSWORD. The emailed code is the whole proof: it is the second factor the
+ * account already signs in with, and it is what stands between this route and an
+ * unattended screen. Anyone who cannot read the mailbox cannot finish, whether or not
+ * they know the old password — so asking for the old one bought a person who has
+ * forgotten it nothing but a trip to the sign-in page.
+ *
+ * The confirmation field is a typo guard, not a credential, so it stays on the client
+ * where the mismatch can be shown next to the box that caused it.
+ */
 export const ChangePasswordRequest = z.object({
-  currentPassword: Password,
   newPassword: Password,
   code: OtpCode,
 });

@@ -107,7 +107,7 @@ export function GeofencePicker({
       </label>
 
       {hasKey ? (
-        <div className="border border-line">
+        <div className="overflow-hidden rounded-ctl border border-line">
           <APIProvider apiKey={env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY}>
             <Map
               // Uncontrolled camera: `defaultCenter` rather than `center`, so panning
@@ -138,7 +138,7 @@ export function GeofencePicker({
           </p>
         </div>
       ) : (
-        <p className="border-l-4 border-absent bg-absent-soft/18 px-4 py-3 text-body text-absent">
+        <p className="border-l-4 border-warn bg-warn-soft/18 px-4 py-3 text-body text-warn">
           The map needs <span className="font-mono">NEXT_PUBLIC_GOOGLE_MAPS_API_KEY</span>{" "}
           to be set. You can still set the centre by entering its coordinates below.
         </p>

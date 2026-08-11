@@ -139,14 +139,14 @@ export default function EmployeeHolidaysPage() {
          * add one — so this says who to ask rather than leaving an empty page that reads
          * as something failing to load.
          */
-        <p className="border border-line bg-surface px-4 py-6 text-body text-ink3">
+        <p className="rounded-card border border-line bg-surface px-4 py-6 text-body text-ink3">
           No holidays are set for {shownYear} yet. Your employer adds them; ask them if
           you are expecting one.
         </p>
       ) : (
         <div className="space-y-5">
           {months.map(([month, list]) => (
-            <section key={month} className="border border-line bg-surface">
+            <section key={month} className="overflow-hidden rounded-card border border-line bg-surface">
               <h2 className="border-b border-line px-4 py-2 font-display text-body font-semibold uppercase tracking-wide text-ink">
                 {MONTHS[month]}
               </h2>
@@ -182,7 +182,7 @@ export default function EmployeeHolidaysPage() {
                         )}
                         {TYPE_LABEL[holiday.holidayType]}
                         {!holiday.isPaid && (
-                          <span className="text-absent">· unpaid</span>
+                          <span className="text-warn">· unpaid</span>
                         )}
                       </span>
                     </li>

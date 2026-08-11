@@ -60,7 +60,7 @@ export default function EmployeeDashboardPage() {
 
       {/* Row 1 */}
       <div className="grid gap-4 sm:grid-cols-2">
-        <section className="border border-line bg-surface p-5">
+        <section className="rounded-card border border-line bg-surface p-5">
           <h2 className="font-mono text-label uppercase tracking-[0.08em] text-ink3">Today</h2>
           {data.todayStatus ? (
             <>
@@ -83,7 +83,7 @@ export default function EmployeeDashboardPage() {
           )}
         </section>
 
-        <section className="border border-line bg-surface p-5">
+        <section className="rounded-card border border-line bg-surface p-5">
           <h2 className="font-mono text-label uppercase tracking-[0.08em] text-ink3">Leave requests</h2>
           {data.pendingLeave.length === 0 ? (
             <p className="mt-2 text-body text-ink3">Nothing awaiting a decision.</p>
@@ -91,7 +91,7 @@ export default function EmployeeDashboardPage() {
             <ul className="mt-2 space-y-2">
               {data.pendingLeave.map((leave) => (
                 <li key={leave.id} className="text-body">
-                  <span className="inline-flex items-center gap-1.5 rounded-pill bg-absent-soft/18 px-2 py-0.5 text-label font-medium text-absent">
+                  <span className="inline-flex items-center gap-1.5 rounded-pill bg-warn-soft/18 px-2 py-0.5 text-label font-medium text-warn">
                     <span aria-hidden="true">●</span> Awaiting approval
                   </span>
                   <span className="ml-2 text-ink2">
@@ -106,7 +106,7 @@ export default function EmployeeDashboardPage() {
       </div>
 
       {/* Row 2 */}
-      <section className="border border-line bg-surface p-5">
+      <section className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
           Totals for {monthName(data.period)}
         </h2>
@@ -136,7 +136,7 @@ export default function EmployeeDashboardPage() {
       </section>
 
       {/* Row 3 */}
-      <section className="border border-line bg-surface p-5">
+      <section className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Your calendar</h2>
         <PersonalCalendar days={data.calendar} />
         <p className="mt-3 text-[11px] text-ink3">

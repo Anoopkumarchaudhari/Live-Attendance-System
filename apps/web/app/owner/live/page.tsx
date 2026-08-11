@@ -189,7 +189,7 @@ export default function LivePage() {
 
       {/* Spaced cards on a phone, one joined sheet from lg up — the tiles carry their
           own border below lg, so a hairline grid there would double every edge. */}
-      <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-px lg:border lg:border-line lg:bg-line/60">
+      <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-px lg:overflow-hidden lg:rounded-card lg:border lg:border-line lg:bg-line/60">
         {(
           [
             [

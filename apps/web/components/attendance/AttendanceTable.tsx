@@ -2,7 +2,13 @@
 
 import type { DayStatus } from "@liveattendance/shared";
 import { StatusChip } from "../ui/primitives";
-import { formatDate, formatWorkedHours, weekdayName } from "../../lib/dates";
+import {
+  formatDate,
+  formatWorkedDuration,
+  formatWorkedHours,
+  weekdayName,
+} from "../../lib/dates";
+import { noPunchLine } from "../../lib/dayLine";
 import type { AttendanceGroup } from "../../lib/attendanceGroups";
 
 /**
@@ -218,7 +224,7 @@ export function AttendanceTable({
 }) {
   if (rows.length === 0) {
     return (
-      <div className="border border-line/60 bg-surface p-8 text-center">
+      <div className="rounded-card border border-line/60 bg-surface p-8 text-center">
         <p className="text-body text-ink2">{emptyMessage}</p>
       </div>
     );
@@ -257,7 +263,7 @@ export function AttendanceTable({
   return (
     <>
       {/* ── Desktop: a real table ── */}
-      <div className="hidden overflow-hidden border border-line/60 bg-surface md:block">
+      <div className="hidden overflow-hidden rounded-card border border-line/60 bg-surface md:block">
         <table className="w-full text-body">
           <thead className="bg-raised text-left text-label uppercase tracking-[0.04em] text-ink3">
             <tr>
@@ -319,7 +325,7 @@ export function AttendanceTable({
                   // A corrected row is tinted, not badged: the owner is scanning for the
                   // ones somebody touched, and a tint reads down a column faster.
                   className={`transition-colors duration-micro hover:bg-raised ${
-                    row.edited ? "bg-absent-soft/12" : ""
+                    row.edited ? "bg-warn-soft/12" : ""
                   }`}
                 >
                   <td className="tnum whitespace-nowrap px-4 py-3 text-ink2">
@@ -401,8 +407,8 @@ export function AttendanceTable({
               {section.rows.map((row) => (
             <li
               key={row.id}
-              className={`border border-line/60 bg-surface p-4 ${
-                row.edited ? "bg-absent-soft/12" : ""
+              className={`rounded-card border border-line/60 bg-surface p-4 ${
+                row.edited ? "bg-warn-soft/12" : ""
               }`}
             >
               <div className="flex items-start justify-between gap-3">
@@ -411,7 +417,7 @@ export function AttendanceTable({
                     {row.name}
                   </p>
                   <p className="tnum text-label text-ink3">
-                    {formatDate(row.workDate)} · {weekdayName(row.workDate).slice(0, 3)}
+                    {weekdayName(row.workDate).slice(0, 3)} {formatDate(row.workDate)}
                     {row.employeeCode ? ` · ${row.employeeCode}` : ""}
                   </p>
                 </div>
@@ -420,11 +426,38 @@ export function AttendanceTable({
                 )}
               </div>
 
-              <dl className="mt-3 grid grid-cols-3 gap-2">
-                <Cell label="In" value={formatTime(row.firstIn)} />
-                <Cell label="Out" value={formatTime(row.lastOut)} />
-                <Cell label="Hours (h:m)" value={hours(row.workedMinutes)} />
-              </dl>
+              {/*
+               * THE DAY ON ONE LINE — the same change the employee's own list got, and
+               * for the same reason: this was a three-cell grid whose IN / OUT / HOURS
+               * headings were reprinted on every card, captioning six numbers with
+               * ninety-three words over a month of rows.
+               *
+               * Here it matters twice over. An owner's card already carries a name, a
+               * code, a correction note, a reason and two buttons; the labelled grid was
+               * the third block of a card that has to stay readable at 360px, and it was
+               * the only one saying nothing the line beneath it could not.
+               */}
+              <p className="tnum mt-2 text-body text-ink2">
+                {row.firstIn ? (
+                  <>
+                    {formatTime(row.firstIn)}
+                    {" – "}
+                    {row.lastOut ? (
+                      formatTime(row.lastOut)
+                    ) : (
+                      <span className="text-ink3">still in</span>
+                    )}
+                    {row.workedMinutes > 0 && (
+                      <span className="text-ink3">
+                        {" · "}
+                        {formatWorkedDuration(row.workedMinutes)}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="text-ink3">{noPunchLine(row.dayStatus)}</span>
+                )}
+              </p>
 
               {row.edited && (
                 <p className="mt-2 text-label text-ink3">
@@ -560,17 +593,6 @@ function OwnerNote({
   );
 }
 
-function Cell({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <dt className="text-label uppercase tracking-[0.04em] text-ink3">
-        {label}
-      </dt>
-      <dd className="tnum text-body text-ink">{value}</dd>
-    </div>
-  );
-}
-
 function RowActions({
   row,
   onCorrect,
@@ -604,7 +626,7 @@ function RowActions({
           {row.needsReview && (
             <span
               aria-hidden="true"
-              className="absolute right-1 top-1 h-1.5 w-1.5 rounded-pill bg-absent"
+              className="absolute right-1 top-1 h-1.5 w-1.5 rounded-pill bg-warn"
             />
           )}
         </button>

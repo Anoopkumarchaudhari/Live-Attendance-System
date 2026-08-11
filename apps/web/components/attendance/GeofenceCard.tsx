@@ -33,7 +33,7 @@ export function GeofenceCard({
   const offset = ratio * RADIUS_PX;
 
   return (
-    <section className="border border-line/60 bg-surface p-5">
+    <section className="rounded-card border border-line/60 bg-surface p-5">
       <header className="mb-4">
         <h2 className="text-h2 text-ink">Where you are</h2>
         <p className="mt-0.5 text-label text-ink3">{officeName}</p>
@@ -82,7 +82,7 @@ export function GeofenceCard({
               <span
                 aria-hidden="true"
                 className={`absolute left-1/2 top-1/2 h-3 w-3 rounded-pill ring-2 ring-surface ${
-                  inside ? "bg-present" : "bg-absent"
+                  inside ? "bg-present" : "bg-warn"
                 }`}
                 style={{
                   transform: `translate(calc(-50% + ${offset}px), -50%)`,
@@ -103,7 +103,7 @@ export function GeofenceCard({
           ) : (
             <>
               <p
-                className={`tnum text-display ${inside ? "text-present" : "text-absent"}`}
+                className={`tnum text-display ${inside ? "text-present" : "text-warn"}`}
               >
                 {Math.round(distanceMetres)} m
               </p>
@@ -134,7 +134,7 @@ export function GeofenceCard({
        * where they are standing.
        */}
       {accuracyMetres !== null && accuracyMetres > radiusMetres && (
-        <p className="mt-4 bg-absent-soft/18 px-3 py-2 text-label text-absent">
+        <p className="mt-4 bg-warn-soft/18 px-3 py-2 text-label text-warn">
           Your phone is only accurate to ± {Math.round(accuracyMetres)} m right
           now, which is wider than the {radiusMetres} m radius — step outside or
           near a window for a better fix.

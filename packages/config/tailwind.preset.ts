@@ -20,7 +20,16 @@ import type { PresetsConfig } from 'tailwindcss/types/config';
 const channel = (name: string) => `rgb(var(--${name}) / <alpha-value>)`;
 
 export const preset = {
-  darkMode: 'media',
+  /**
+   * The theme is a CHOICE now, not a system reading — `data-theme="dark"` on <html>,
+   * set before first paint by the script in the root layout. `media` meant a person on
+   * a phone permanently in dark mode had no way to disagree with it.
+   *
+   * Nothing in the app writes `dark:` utilities (the palette swaps its own tokens
+   * instead), so this exists for the day something needs one and to keep the strategy
+   * declared in one place rather than implied.
+   */
+  darkMode: ['selector', '[data-theme="dark"]'],
   theme: {
     extend: {
       colors: {
@@ -55,7 +64,8 @@ export const preset = {
          *
          * §1.1: never render text or a 1px icon stroke in a `-soft` value. Measured on
          * the card surface, every -soft fails WCAG AA as text — blue 4.37, green 2.86,
-         * amber 2.09, red 4.11. The unsuffixed sibling is the text-safe one.
+         * gold 2.09, the two reds 4.12 and 4.11, yellow 1.44. The unsuffixed sibling is
+         * the text-safe one.
          *
          * There is an ESLint rule enforcing this; see packages/config/eslint.config.mjs.
          */
@@ -63,6 +73,37 @@ export const preset = {
         present: channel('present'),
         'absent-soft': channel('absent-soft'),
         absent: channel('absent'),
+        /**
+         * The warning gold — what `absent` was before an absence became red.
+         *
+         * A STATUS AND A SEVERITY ARE DIFFERENT THINGS, which is the whole reason this
+         * exists. `absent` names a day; `warn` names how much attention something needs.
+         * Every surface that meant the second and wrote the first — pending sync, a late
+         * arrival, an unpaid holiday, a form notice — is on this now.
+         */
+        'warn-soft': channel('warn-soft'),
+        warn: channel('warn'),
+
+        /**
+         * ── VISION: the phone's own palette ──
+         *
+         * A SECOND SET, not a replacement. The handoff specifies this screen and this
+         * chrome to the hex, and two of its values — the navy and the steel accent —
+         * are brand requirements marked "do not substitute". They are separate tokens
+         * rather than a retune of `brand` because the desktop console is not being
+         * restyled: one token serving two design languages would mean neither could be
+         * corrected without breaking the other.
+         */
+        nav: channel('nav'),
+        'nav-muted': channel('nav-muted'),
+        'nav-idle': channel('nav-idle'),
+        accent: channel('accent'),
+        'accent-600': channel('accent-600'),
+        'accent-700': channel('accent-700'),
+        'accent-100': channel('accent-100'),
+        hairline: channel('hairline'),
+        badge: channel('badge'),
+        ground: channel('ground'),
         'leave-soft': channel('leave-soft'),
         leave: channel('leave'),
         'half-soft': channel('half-soft'),
@@ -104,7 +145,17 @@ export const preset = {
       },
 
       fontFamily: {
+        /**
+         * Barlow, self-hosted by next/font in the root layout — the VISION body face.
+         *
+         * The system stack behind it is not decoration: it is what renders for the few
+         * hundred milliseconds before the file lands (`display: swap`) and permanently
+         * for anyone who blocks webfonts. Barlow is narrow for a grotesque, so the
+         * fallback runs slightly wider — which is a reflow, not a broken layout,
+         * because nothing in this app is sized to a glyph.
+         */
         sans: [
+          'var(--font-body)',
           'Inter',
           '-apple-system',
           'BlinkMacSystemFont',
@@ -119,7 +170,7 @@ export const preset = {
          * a variable set by next/font in the root layout, so the font is self-hosted
          * and never a render-blocking third-party request.
          */
-        display: ['var(--font-display)', 'Oswald', 'Arial Narrow', 'sans-serif'],
+        display: ['var(--font-display)', 'Barlow Condensed', 'Arial Narrow', 'sans-serif'],
       },
 
       // §3.2 — 8px base. The scale is explicit so nothing invents a 15px gap.

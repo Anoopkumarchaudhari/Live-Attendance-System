@@ -116,7 +116,9 @@ const TILES = [
  */
 const KPI_GRID =
   "grid grid-cols-2 gap-3 sm:grid-cols-3 " +
-  "lg:grid-cols-5 lg:gap-px lg:border lg:border-line lg:bg-line/60";
+  // The sheet is what gets the corner; the cells inside stay square and are clipped by
+  // it, or the shared hairlines would be notched at all four corners.
+  "lg:grid-cols-5 lg:gap-px lg:overflow-hidden lg:rounded-card lg:border lg:border-line lg:bg-line/60";
 
 export default function DashboardPage() {
   /**
