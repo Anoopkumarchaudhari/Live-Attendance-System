@@ -227,7 +227,7 @@ export function AppShell({
        * and a phone user already knows which product they opened — so the space goes
        * to WHOSE data this is, which is the thing worth confirming.
        *
-       * `bg-nav` — #000035, and SQUARE. Both come straight from the VISION handoff,
+       * `bg-nav` — #050E24, and SQUARE. Both come straight from the VISION handoff,
        * which marks the navy as a brand requirement not to be substituted and sets the
        * radius on chrome to zero. That reverses two things this band has been through
        * recently: the machined black face it wore before, and the rounded bottom it has
@@ -447,7 +447,24 @@ export function AppShell({
         </div>
       </header>
 
-      <header className="sticky top-0 z-30 hidden h-header border-b border-line bg-surface/85 backdrop-blur print:hidden lg:block">
+      {/*
+       * THE DESKTOP HEADER, ON THE SAME NAVY AS THE PHONE'S BAND.
+       *
+       * It was a pale translucent surface with a hairline under it, which made the two
+       * consoles two different products at two window widths: navy chrome top and bottom
+       * on a phone, a white bar and a white rail on a desktop. `bg-nav` is one token and
+       * one decision, and both ends of the app now frame the page the same way.
+       *
+       * SOLID, NOT `bg-nav/85 backdrop-blur`. Translucency is worth having over a light
+       * page, where the content showing through reads as depth; over a near-black it
+       * reads as the header having been printed slightly wrong. It also means the header
+       * is exactly the specified colour rather than a per-scroll-position average of it.
+       *
+       * The rule under it is `white/10` rather than `border-line`: a mid-grey hairline
+       * on navy is a light stripe, and the edge between the chrome and the page wants to
+       * be a shade of the chrome.
+       */}
+      <header className="sticky top-0 z-30 hidden h-header border-b border-white/10 bg-nav print:hidden lg:block">
         {/* Full-bleed: the console uses the whole window, not a centred column. */}
         <div className="flex h-header items-center justify-between gap-4 px-2">
           <div className="flex items-center gap-3">
@@ -458,7 +475,10 @@ export function AppShell({
               aria-label={
                 collapsed ? "Expand navigation" : "Collapse navigation"
               }
-              className={`btn btn-ghost btn-icon ${
+              // `btn-on-fill` is the ghost variant's on-a-coloured-field treatment: a
+              // white label and a white hairline instead of ink and `--line`, both of
+              // which disappear into navy.
+              className={`btn btn-ghost btn-on-fill btn-icon ${
                 hasNav ? "hidden lg:inline-flex" : "hidden"
               }`}
             >
@@ -491,7 +511,7 @@ export function AppShell({
                * two stacked lines inheriting the header's line-height overflow 56px.
                */}
               <span className="flex flex-col leading-none">
-                <span className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+                <span className="font-display text-body font-semibold uppercase tracking-wide text-white">
                   {env.NEXT_PUBLIC_APP_NAME}
                 </span>
                 {/*
@@ -504,7 +524,7 @@ export function AppShell({
                  */}
                 <span
                   aria-hidden="true"
-                  className="mt-1 font-mono text-[10px] leading-none tracking-[0.1em] text-ink3"
+                  className="mt-1 font-mono text-[10px] leading-none tracking-[0.1em] text-nav-muted"
                 >
                   By {env.NEXT_PUBLIC_FOUNDER_NAME}
                 </span>
@@ -518,15 +538,17 @@ export function AppShell({
               <img
                 src={tenantLogoUrl}
                 alt=""
-                // Rounded to match the phone band's copy of the same mark.
-                className="h-8 w-8 shrink-0 rounded-pill bg-line/30 object-contain"
+                // Rounded AND on `white/10`, to match the phone band's copy of the same
+                // mark exactly — both now sit on the same navy, so a logo with a
+                // transparent ground needs the same thing to sit on.
+                className="h-8 w-8 shrink-0 rounded-pill bg-white/10 object-contain"
               />
             )}
             <div className="max-w-[45vw] text-right leading-tight sm:max-w-none">
-              <span className="block truncate font-display text-body font-semibold uppercase tracking-wide text-ink">
+              <span className="block truncate font-display text-body font-semibold uppercase tracking-wide text-white">
                 {tenantName}
               </span>
-              <span className="block truncate font-mono text-label uppercase tracking-[0.08em] text-ink3">
+              <span className="block truncate font-mono text-label uppercase tracking-[0.08em] text-nav-muted">
                 {tenantSub}
               </span>
             </div>
@@ -562,7 +584,7 @@ export function AppShell({
             // Width is the only animated property here and it is deliberate: the rail is
             // a layout change, not a decoration, and 280ms of it reads as the panel
             // moving rather than the page reflowing.
-            className={`hidden shrink-0 border-r border-line bg-surface transition-[width] duration-panel ease-in-out motion-reduce:transition-none print:hidden lg:block ${
+            className={`hidden shrink-0 border-r border-white/10 bg-nav transition-[width] duration-panel ease-in-out motion-reduce:transition-none print:hidden lg:block ${
               collapsed ? "w-rail" : "w-sidebar"
             }`}
           >
@@ -589,9 +611,12 @@ export function AppShell({
                        * here in this list" rather than "this box is selected".
                        */}
                       {active && (
+                        // `accent`, not `brand`: #3D6FA5 against #050E24 is a 3px stripe
+                        // of one dark blue on another, and the marker's whole job is to
+                        // be caught peripherally. The steel reads at a glance.
                         <span
                           aria-hidden="true"
-                          className="absolute inset-y-1 left-0 w-[3px] bg-brand"
+                          className="absolute inset-y-1 left-0 w-[3px] bg-accent"
                         />
                       )}
                       <Link
@@ -605,9 +630,19 @@ export function AppShell({
                         className={`mx-2 flex min-h-[44px] items-center gap-3 rounded-ctl px-3 text-body transition-colors duration-micro ${
                           collapsed ? "justify-center" : ""
                         } ${
+                          /*
+                           * THE SAME TWO CUES THE PHONE TAB BAR USES — white AND a
+                           * heavier weight for the current page, `nav-idle` for the
+                           * rest. `bg-brand-wash`/`text-brand-ink` are a pale tint and a
+                           * dark blue built for a white rail; on navy the tint is
+                           * invisible and the label is unreadable. A translucent white
+                           * fill is the equivalent that works on a coloured field, and
+                           * it tints with whatever the rail is rather than needing its
+                           * own token.
+                           */
                           active
-                            ? "bg-brand-wash font-medium text-brand-ink"
-                            : "text-ink2 hover:bg-raised hover:text-ink"
+                            ? "bg-white/[0.12] font-medium text-white"
+                            : "text-nav-idle hover:bg-white/[0.08] hover:text-white"
                         }`}
                       >
                         {/* Decorative: the label beside it is the accessible name, and
@@ -619,7 +654,7 @@ export function AppShell({
                             <span className="relative shrink-0">
                               <Icon
                                 className={`h-5 w-5 ${
-                                  active ? "text-brand-ink" : "text-ink3"
+                                  active ? "text-white" : "text-nav-idle"
                                 }`}
                               />
                               {/* When the rail is collapsed the label is sr-only, so the
@@ -1082,7 +1117,10 @@ export function ShellLoading() {
     // `print:min-h-0` — see the note on the layout column below. A min-height of one
     // viewport is one BLANK SHEET when everything inside it is display:none.
     <div className="min-h-screen bg-canvas print:min-h-0">
-      <div className="h-header border-b border-line bg-surface" />
+      {/* The chrome's colour, not a pale placeholder for it: this strip is on screen for
+          the length of the session restore, and a white bar that turns navy a moment
+          later is a flash rather than a loading state. */}
+      <div className="h-header border-b border-white/10 bg-nav" />
       <div className="px-4 py-6">
         <div className="grid gap-px overflow-hidden rounded-card border border-line/60 bg-line/60 sm:grid-cols-2 lg:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (

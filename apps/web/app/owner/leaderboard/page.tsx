@@ -7,6 +7,13 @@ import { Button } from '../../../components/ui/primitives';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, useApi } from '../../../lib/useApi';
 import { formatDate, formatWorkedHours } from '../../../lib/dates';
+import {
+  countUp,
+  easeOutBack,
+  easeOutCubic,
+  progress,
+  useRevealClock,
+} from '../../../lib/reveal';
 
 /**
  * §8 Leaderboard — the month, ranked, and the record of who was recognised for it.
@@ -86,6 +93,77 @@ function monthLabel(month: string): string {
   return `${names[Number(index) - 1] ?? month} ${year}`;
 }
 
+/**
+ * HOW FAST THE WHOLE THING PLAYS. 1 is the tuned default; 2 is twice as fast, 0.5 half.
+ *
+ * One number rather than a pass over every duration below, which is the entire reason
+ * the reveal is driven by a clock instead of by timers. The schedule is written in
+ * seconds of TIMELINE time; the clock multiplies wall-clock seconds by this on the way
+ * in, so nothing in `SCHEDULE` moves when it changes.
+ */
+const SPEED = 1;
+
+/**
+ * The reveal, as times rather than as steps.
+ *
+ * THE ORDER IS LAST PLACE FIRST, which is the whole idea: a leaderboard that paints top
+ * to bottom has told you the answer in its first frame and the remaining eighteen
+ * seconds are decoration. Counting up from the bottom means the one name everybody
+ * opened the page for is the last thing to arrive.
+ *
+ * THE PODIUM IS DELIBERATELY SLOWER than the table — three seconds a place against one
+ * and a half a row. The gap is the drama; the table is the queue leading up to it.
+ *
+ * Every number is a second of timeline time. Nothing here reads the wall clock.
+ */
+const SCHEDULE = {
+  /** Title in, panels in — empty ones, so the shape of the page is settled before it fills. */
+  headerIn: 1.5,
+
+  /** The last table row (rank 4) lands here; the ones below it work backwards from it. */
+  tableLast: 6.5,
+  /** Gap between consecutive rows, compressed on a long list. See `rowRevealAt`. */
+  tableStep: 1.5,
+  rowSlide: 0.55,
+  rowCount: 0.9,
+  /** How far a row travels on its way in, in pixels. Up, so the list builds upward. */
+  rowRise: 26,
+
+  /** Rank 3, then 2, then 1 — three seconds apart. Keyed by PLACE, not by index. */
+  podium: { 3: 8, 2: 11, 1: 14 } as Record<number, number>,
+  podiumPop: 0.6,
+  podiumBar: 1,
+  podiumCount: 1.2,
+
+  winner: 15.7,
+  confetti: 3,
+
+  /** The clock stops here. Winner label + confetti + a beat = 19s. */
+  total: 19,
+} as const;
+
+/**
+ * When row `index` of the table appears, counting from rank 4 at index 0.
+ *
+ * BACKWARDS FROM `tableLast`, not forwards from the start, so that whatever the size of
+ * the company the row immediately below the podium always lands in the same place — with
+ * a beat of silence before rank 3 begins. Forwards, a four-person list would finish early
+ * and leave a hole, and a forty-person one would run straight into the podium.
+ *
+ * THE STEP COMPRESSES ON A LONG LIST for the same reason. At a fixed 1.5s, a company of
+ * eighty would take two minutes to reach the podium, which is not suspense, it is a
+ * screensaver. The whole table is fitted into the window between the header settling and
+ * `tableLast`; at four rows that works out to exactly the 1.5s the design asks for, and
+ * past about five it becomes a cascade instead of a queue.
+ */
+function rowRevealAt(index: number, count: number): number {
+  const window = SCHEDULE.tableLast - SCHEDULE.headerIn;
+  const step = count > 1 ? Math.min(SCHEDULE.tableStep, window / (count - 1)) : 0;
+  // Clamped so a very long list piles up at the start rather than running before the
+  // table header it is supposed to be filling.
+  return Math.max(SCHEDULE.headerIn, SCHEDULE.tableLast - index * step);
+}
+
 export default function LeaderboardPage() {
   const [month, setMonth] = useState<string | null>(null);
   const { data, error, loading, reload } = useApi<Payload>(
@@ -93,6 +171,25 @@ export default function LeaderboardPage() {
   );
   /** Whose overview is open. One person at a time — it is a detail view, not a filter. */
   const [inspecting, setInspecting] = useState<Row | null>(null);
+
+  /**
+   * KEYED ON THE MONTH, AND ONLY ONCE ITS DATA HAS LANDED.
+   *
+   * A `null` key HOLDS the clock wherever it is rather than resetting it, and both ends
+   * of that matter. On first load it holds at zero, so nothing is revealed to an empty
+   * page. On a month change it holds the previous month's finished frame while the new
+   * request is in flight — start the run on the picker's change event instead and a slow
+   * network reveals the OLD month's ranks one at a time under the NEW month's heading.
+   *
+   * `reload()` after giving an award deliberately does NOT replay: the month has not
+   * changed, and nineteen seconds of ceremony after a form submit is a punishment rather
+   * than a flourish. That is what the Replay button is for.
+   */
+  const { t, replay } = useRevealClock(
+    data && !loading ? (month ?? data.month) : null,
+    SCHEDULE.total,
+    SPEED,
+  );
 
   if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
   if (error)
@@ -110,6 +207,11 @@ export default function LeaderboardPage() {
   const podium = ranked.slice(0, 3);
   const rest = data.rows.filter((row) => !podium.includes(row));
 
+  /** 0 → 1 over the opening beat. The title, the empty podium panel, the empty table. */
+  const opening = easeOutCubic(progress(t, 0, SCHEDULE.headerIn));
+  /** The awards note names the winner, so it waits for the winner. */
+  const awardsIn = easeOutCubic(progress(t, SCHEDULE.winner, 0.5));
+
   return (
     /*
      * `relative` so the page-wide celebration below can be `absolute inset-0 -z-10`
@@ -121,7 +223,14 @@ export default function LeaderboardPage() {
       <Celebration spread="page" />
 
       <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
+        {/*
+          THE TITLE FADES, THE CONTROLS DO NOT. A month picker and a Replay button that
+          are invisible for the first second and a half are still clickable, which is
+          worse than either showing them or hiding them properly — and Replay in
+          particular has to be reachable at the one moment somebody most wants it, which
+          is while the run they want to restart is still going.
+        */}
+        <div style={{ opacity: opening, transform: `translateY(${(1 - opening) * -8}px)` }}>
           <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
             Leaderboard
           </h1>
@@ -130,23 +239,37 @@ export default function LeaderboardPage() {
           </p>
         </div>
 
-        <label className="block w-[11rem]">
-          <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
-            Month
-          </span>
-          <input
-            type="month"
-            value={shown}
-            onChange={(event) => setMonth(event.target.value)}
-            className="mt-1 h-11 w-full border border-line bg-surface px-3 text-body text-ink"
-          />
-        </label>
+        <div className="flex items-end gap-3">
+          <label className="block w-[11rem]">
+            <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
+              Month
+            </span>
+            <input
+              type="month"
+              value={shown}
+              onChange={(event) => setMonth(event.target.value)}
+              className="mt-1 h-11 w-full border border-line bg-surface px-3 text-body text-ink"
+            />
+          </label>
+
+          <Button variant="secondary" size="sm" onClick={replay}>
+            Replay
+          </Button>
+        </div>
       </header>
 
-      {podium.length > 0 && <Podium rows={podium} onPick={setInspecting} />}
+      {podium.length > 0 && <Podium rows={podium} onPick={setInspecting} t={t} />}
 
       {awardsThisMonth.length > 0 && (
-        <section className="border-l-4 border-gold bg-surface p-4">
+        <section
+          className="border-l-4 border-gold bg-surface p-4"
+          /*
+            Held back until the winner is on the podium. It prints the winner's NAME —
+            revealed at the top of the page, it answers the question the countdown below
+            it is still building towards.
+          */
+          style={{ opacity: awardsIn, pointerEvents: awardsIn < 1 ? 'none' : undefined }}
+        >
           <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
             Awarded this month
           </h2>
@@ -175,7 +298,13 @@ export default function LeaderboardPage() {
         other figure is one press away, which is where it belongs: it answers a question
         about ONE person that nobody has asked yet.
       */}
-      <div className="overflow-hidden rounded-card border border-line bg-surface">
+      <div
+        className="overflow-hidden rounded-card border border-line bg-surface"
+        // The empty box and its column headings arrive with the title; the rows inside
+        // it are on their own clock below. A table that draws itself row by row with no
+        // frame around it reads as a page still loading, not as a countdown.
+        style={{ opacity: opening }}
+      >
         <table className="w-full text-body">
           <thead className="bg-raised text-left text-label uppercase tracking-[0.04em] text-ink3">
             <tr>
@@ -186,40 +315,63 @@ export default function LeaderboardPage() {
             </tr>
           </thead>
           <tbody className="divide-y divide-line">
-            {rest.map((row) => (
-              <tr
-                key={row.userId}
-                /*
-                 * The whole ROW is the control, not a button in a fourth column: the
-                 * target is then the full width of the table on a phone, and there is
-                 * nothing to hunt for. `cursor-pointer` because a <tr> gives no hint by
-                 * itself that it can be pressed.
-                 */
-                onClick={() => setInspecting(row)}
-                className={`cursor-pointer transition-colors duration-micro hover:bg-raised ${
-                  row.ranked ? '' : 'opacity-60'
-                }`}
-              >
-                <td className="tnum px-4 py-3 text-ink3">{row.rank ?? '—'}</td>
-                <td className="px-4 py-3 font-mono text-mono text-ink3">
-                  {row.employeeCode ?? '—'}
-                </td>
-                <td className="px-4 py-3">
-                  <span className="font-medium text-ink">{row.name}</span>
-                  {!row.ranked && (
-                    <span className="block text-label text-ink3">
-                      {/* Listed rather than hidden: an owner hunting for a new joiner
-                          who is missing entirely concludes the page is broken. */}
-                      Too few working days this month to rank fairly (needs{' '}
-                      {data.minRankedDays})
-                    </span>
-                  )}
-                </td>
-                <td className="tnum px-4 py-3 text-right text-h2 font-semibold text-ink">
-                  {row.score ?? '—'}
-                </td>
-              </tr>
-            ))}
+            {rest.map((row, index) => {
+              const at = rowRevealAt(index, rest.length);
+              const enter = easeOutCubic(progress(t, at, SCHEDULE.rowSlide));
+              const counting = progress(t, at, SCHEDULE.rowCount);
+
+              return (
+                <tr
+                  key={row.userId}
+                  /*
+                   * The whole ROW is the control, not a button in a fourth column: the
+                   * target is then the full width of the table on a phone, and there is
+                   * nothing to hunt for. `cursor-pointer` because a <tr> gives no hint by
+                   * itself that it can be pressed.
+                   */
+                  onClick={() => setInspecting(row)}
+                  className={`cursor-pointer transition-colors duration-micro hover:bg-raised ${
+                    row.ranked ? '' : 'opacity-60'
+                  }`}
+                  style={{
+                    /*
+                     * The row keeps its space in the flow the whole time — it is
+                     * transparent, not absent — so the table never reflows as it fills
+                     * and the rows above do not jump down onto the pointer.
+                     *
+                     * `opacity-60` on an unranked row is a CLASS, and this multiplies
+                     * into it rather than replacing it: inline opacity on the element
+                     * and the class on the same element would fight, so the class is
+                     * left to lose deliberately and the 0.6 is folded in here.
+                     */
+                    opacity: row.ranked ? enter : enter * 0.6,
+                    transform: `translateY(${(1 - enter) * SCHEDULE.rowRise}px)`,
+                    // A fully transparent row is still a click target. Without this,
+                    // pressing empty space during the reveal opens somebody's drawer.
+                    pointerEvents: enter < 1 ? 'none' : undefined,
+                  }}
+                >
+                  <td className="tnum px-4 py-3 text-ink3">{row.rank ?? '—'}</td>
+                  <td className="px-4 py-3 font-mono text-mono text-ink3">
+                    {row.employeeCode ?? '—'}
+                  </td>
+                  <td className="px-4 py-3">
+                    <span className="font-medium text-ink">{row.name}</span>
+                    {!row.ranked && (
+                      <span className="block text-label text-ink3">
+                        {/* Listed rather than hidden: an owner hunting for a new joiner
+                            who is missing entirely concludes the page is broken. */}
+                        Too few working days this month to rank fairly (needs{' '}
+                        {data.minRankedDays})
+                      </span>
+                    )}
+                  </td>
+                  <td className="tnum px-4 py-3 text-right text-h2 font-semibold text-ink">
+                    {row.score === null ? '—' : countUp(row.score, counting)}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
 
@@ -294,7 +446,15 @@ export default function LeaderboardPage() {
  * a single centred portrait — the order is built by pulling ranks out of a sorted list
  * rather than by assuming three of them exist.
  */
-function Podium({ rows, onPick }: { rows: Row[]; onPick: (row: Row) => void }) {
+function Podium({
+  rows,
+  onPick,
+  t,
+}: {
+  rows: Row[];
+  onPick: (row: Row) => void;
+  t: number;
+}) {
   const RING: Record<number, string> = {
     1: 'ring-gold',
     2: 'ring-silver',
@@ -310,11 +470,18 @@ function Podium({ rows, onPick }: { rows: Row[]; onPick: (row: Row) => void }) {
    * How far each place stands above the baseline. First is highest; the gap between
    * second and third is smaller than the gap to first, which is how a real podium is
    * built — the step up to the winner is the one worth seeing across a room.
+   *
+   * THIS IS THE BAR, and it used to be a bottom margin. Same pixels, same final layout —
+   * 40/48px, 16/20px, 0 are exactly what `mb-10 sm:mb-12`, `mb-4 sm:mb-5` and `mb-0`
+   * resolved to — but a margin cannot be animated from a number computed per frame
+   * without either fighting a class or hard-coding the breakpoint in JavaScript. As a
+   * real element scaled by a custom property, the responsive pair stays in CSS where it
+   * belongs and the growth is one multiplication.
    */
-  const LIFT: Record<number, string> = {
-    1: 'mb-10 sm:mb-12',
-    2: 'mb-4 sm:mb-5',
-    3: 'mb-0',
+  const BAR: Record<number, string> = {
+    1: 'h-[calc(40px*var(--grow))] sm:h-[calc(48px*var(--grow))]',
+    2: 'h-[calc(16px*var(--grow))] sm:h-[calc(20px*var(--grow))]',
+    3: 'h-0',
   };
 
   /*
@@ -327,58 +494,225 @@ function Podium({ rows, onPick }: { rows: Row[]; onPick: (row: Row) => void }) {
     (row): row is Row => Boolean(row),
   );
 
+  /** The empty panel, with the title. It is a stage; it is set before anyone walks on. */
+  const opening = easeOutCubic(progress(t, 0, SCHEDULE.headerIn));
+
+  /** The label under first place, and the only new thing on this podium. */
+  const crownAt = progress(t, SCHEDULE.winner, 0.6);
+  const crown = easeOutBack(crownAt);
+  const crownFade = easeOutCubic(progress(t, SCHEDULE.winner, 0.3));
+
   return (
     <section
       aria-label="Top three"
       className="relative overflow-hidden rounded-card border border-line bg-gradient-to-b from-brand-wash to-surface"
+      style={{ opacity: opening }}
     >
       <Celebration />
 
       {/*
         `items-end` is what makes the lifts above read as a podium: every column sits on
-        one baseline and the bottom margin is how far it stands off it. Aligned any other
-        way, three different margins would just be three different gaps.
+        one baseline and the bar is how far it stands off it. Aligned any other way,
+        three different bars would just be three different gaps.
       */}
       <div className="relative flex h-52 items-end justify-center gap-2 px-4 pb-6 sm:h-60 sm:gap-6">
         {arranged.map((row, index) => {
           const place = row.rank ?? index + 1;
+          // Fewer than three ranked employees still works: a place with no time of its
+          // own falls back to third's, so a two-person podium plays 3 then 2 rather than
+          // waiting for a slot nobody is standing in.
+          const at = SCHEDULE.podium[place] ?? SCHEDULE.podium[3] ?? 8;
+
+          /*
+           * Three curves off one start time. The pop overshoots (back), the bar and the
+           * counter settle (cubic) — a bar that overshot would rise past its own height
+           * and drop back, which reads as a mistake rather than as energy.
+           */
+          const pop = easeOutBack(progress(t, at, SCHEDULE.podiumPop));
+          const fade = easeOutCubic(progress(t, at, SCHEDULE.podiumPop * 0.75));
+          const grow = easeOutCubic(progress(t, at, SCHEDULE.podiumBar));
+          const counting = progress(t, at, SCHEDULE.podiumCount);
+
           return (
-            <button
+            <div
               key={row.userId}
-              type="button"
-              onClick={() => onPick(row)}
-              className={`flex w-24 flex-col items-center gap-1 sm:w-28 ${LIFT[place] ?? ''}`}
-              aria-label={`${row.name}, rank ${place}, scored ${row.score}. Press for details.`}
+              className="relative flex w-24 flex-col items-center sm:w-28"
+              // Consumed by BAR's calc(). A bare number, because calc multiplies by a
+              // scalar — a value with a unit here produces px² and the rule is dropped.
+              style={{ '--grow': String(grow) } as React.CSSProperties}
             >
-              <span className="relative">
-                <span
-                  className={`inline-flex rounded-pill ring-4 ring-offset-2 ring-offset-surface transition-transform duration-base ease-out hover:scale-105 ${RING[place]}`}
-                >
-                  <span className="overflow-hidden rounded-pill">
-                    <Avatar src={row.photoUrl} name={row.name} size="lg" />
+              <button
+                type="button"
+                onClick={() => onPick(row)}
+                className="flex w-full flex-col items-center gap-1"
+                aria-label={`${row.name}, rank ${place}, scored ${row.score}. Press for details.`}
+                style={{
+                  opacity: fade,
+                  // From the bar, not from the middle: the person rises off the podium
+                  // they are standing on. `scale` only — transforms do not reflow, so
+                  // the column keeps its width and the row keeps its baseline.
+                  transform: `scale(${0.6 + 0.4 * pop})`,
+                  transformOrigin: 'bottom center',
+                  pointerEvents: fade < 1 ? 'none' : undefined,
+                  visibility: fade <= 0 ? 'hidden' : undefined,
+                }}
+                // Not in the tab order until it is on screen. A button nobody can see
+                // taking focus is the reveal handing the keyboard somewhere blank.
+                tabIndex={fade < 1 ? -1 : undefined}
+              >
+                <span className="relative">
+                  <span
+                    className={`inline-flex rounded-pill ring-4 ring-offset-2 ring-offset-surface transition-transform duration-base ease-out hover:scale-105 ${RING[place]}`}
+                  >
+                    <span className="overflow-hidden rounded-pill">
+                      <Avatar src={row.photoUrl} name={row.name} size="lg" />
+                    </span>
+                  </span>
+
+                  <span
+                    className={`tnum absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-pill font-display text-body font-bold shadow-card ${MEDAL[place]}`}
+                  >
+                    {place}
                   </span>
                 </span>
 
-                <span
-                  className={`tnum absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-pill font-display text-body font-bold shadow-card ${MEDAL[place]}`}
-                >
-                  {place}
+                <span className="w-full truncate text-center text-label font-medium text-ink">
+                  {row.name}
                 </span>
-              </span>
+                <span className="tnum font-display text-body font-bold text-ink">
+                  {row.score === null ? '—' : countUp(row.score, counting)}
+                </span>
+              </button>
 
-              <span className="w-full truncate text-center text-label font-medium text-ink">
-                {row.name}
-              </span>
-              <span className="tnum font-display text-body font-bold text-ink">
-                {row.score}
-              </span>
-            </button>
+              {/* The bar. Grows from nothing; at rest it is the lift it always was. */}
+              <span aria-hidden="true" className={`block w-full ${BAR[place] ?? 'h-0'}`} />
+
+              {place === 1 && (
+                /*
+                 * ABSOLUTE, sitting in the space the bar has just made. In the flow it
+                 * would make the middle column taller than the other two by a line and
+                 * push the whole arrangement up against the panel's fixed height — a
+                 * label that changes the podium is a label that has changed the layout.
+                 */
+                <span
+                  className="absolute inset-x-0 bottom-0 text-center font-display text-label font-bold uppercase tracking-[0.12em] text-gold"
+                  style={{
+                    opacity: crownFade,
+                    transform: `scale(${0.6 + 0.4 * crown})`,
+                    visibility: crownAt <= 0 ? 'hidden' : undefined,
+                  }}
+                >
+                  Winner
+                </span>
+              )}
+            </div>
           );
         })}
       </div>
+
+      <PodiumConfetti t={t} />
     </section>
   );
 }
+
+/**
+ * The burst that lands with the winner.
+ *
+ * NOT THE `Celebration` ABOVE, and it was worth checking before adding a second thing
+ * that throws shapes around: `Celebration` is an AMBIENT loop — petals and balloons on
+ * infinite CSS animations, running the whole time the page is open, deliberately faint
+ * and deliberately behind everything. This is a one-off, three seconds long, on top, and
+ * it has to start on a specific frame of a timeline a CSS animation knows nothing about.
+ * Reusing it would have meant giving an infinite decorative loop a start time, which is
+ * the opposite of what it is for.
+ *
+ * DETERMINISTIC, NOT RANDOM, for the same reason `Celebration` is: `Math.random()` places
+ * a piece differently on the server and the client, and React resolves that mismatch by
+ * throwing the markup away. The hash below is a fixed function of the index — unpatterned
+ * to look at, identical on both sides of the wire.
+ *
+ * EVERY PIECE IS A PURE FUNCTION OF `t`. There is no per-piece state and nothing to reset:
+ * Replay rewinds the clock and the confetti is simply back in the air.
+ */
+function PodiumConfetti({ t }: { t: number }) {
+  const life = progress(t, SCHEDULE.winner, SCHEDULE.confetti);
+  // Nothing in the DOM before it starts or after it has finished — the panel is not
+  // carrying two dozen invisible spans for the rest of the session.
+  if (life <= 0 || life >= 1) return null;
+
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-10 print:hidden">
+      {CONFETTI.map((piece, index) => {
+        /*
+         * Staggered emission. Without it all twenty-four leave the same line on the same
+         * frame, which is a curtain; with it, the panel keeps producing them for the
+         * first third of a second and it reads as a burst.
+         */
+        const q = progress(t, SCHEDULE.winner + piece.delay, SCHEDULE.confetti - piece.delay);
+        if (q <= 0) return null;
+
+        // Out fast, then down under gravity — the horizontal spread decelerates while
+        // the fall accelerates, which is what separates a burst from a snowfall.
+        const x = piece.drift * easeOutCubic(q);
+        const y = piece.rise + piece.fall * (0.25 * q + 0.75 * q * q);
+
+        return (
+          <span
+            key={index}
+            className={`absolute block ${piece.size} ${piece.tint}`}
+            style={{
+              left: `${piece.origin}%`,
+              top: 0,
+              transform: `translate3d(${x}px, ${y}px, 0) rotate(${piece.spin * q}deg)`,
+              // Full brightness until the last third, then out. Confetti that vanishes
+              // mid-air at full opacity reads as a dropped frame.
+              opacity: q < 0.65 ? 1 : 1 - (q - 0.65) / 0.35,
+            }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Twenty-four squares, placed by a hash of their own index.
+ *
+ * The tints are the existing palette — the two medals, the brand, and the three status
+ * fills the ambient petals already use. No colour is introduced by this feature.
+ */
+const CONFETTI = Array.from({ length: 24 }, (_, i) => {
+  /** A fixed, portable hash. Same bits in Node and in the browser, so no hydration gap. */
+  const hash = (salt: number) => {
+    const x = Math.sin((i + 1) * 12.9898 + salt * 78.233) * 43758.5453;
+    return x - Math.floor(x);
+  };
+
+  const tints = [
+    'bg-gold',
+    'bg-silver',
+    'bg-bronze',
+    'bg-brand',
+    'bg-present-soft',
+    'bg-leave-soft',
+    'bg-holiday',
+  ];
+
+  return {
+    /** Emitted from the middle third, which is where the winner is standing. */
+    origin: 34 + hash(1) * 32,
+    /** Signed, so the spread is outward from that middle rather than a lean. */
+    drift: (hash(2) - 0.5) * 260,
+    /** A little above the panel, so nothing is seen appearing out of nowhere. */
+    rise: -12 - hash(3) * 24,
+    /** Past the tall breakpoint's 240px; `overflow-hidden` on the panel does the rest. */
+    fall: 250 + hash(4) * 90,
+    spin: (hash(5) - 0.5) * 1080,
+    delay: hash(6) * 0.35,
+    size: hash(7) > 0.5 ? 'h-2 w-2' : 'h-1.5 w-1.5',
+    tint: tints[Math.floor(hash(8) * tints.length)],
+  };
+});
 
 /**
  * Falling petals and rising balloons.

@@ -91,9 +91,8 @@ export default function manifest(): MetadataRoute.Manifest {
 
     /**
      * The status bar behind the phone header, and the title bar of the installed desktop
-     * window. #000035 is the VISION handoff's navy, hand-copied because a manifest
-     * cannot read a CSS variable — the band is one value on both themes precisely so a
-     * strip of it never has to be two.
+     * window. #050E24 is the chrome navy — `--nav` in globals.css — hand-copied because
+     * a manifest cannot read a CSS variable.
      *
      * KEEP THIS IN STEP WITH THE BAND, which has now moved twice. A manifest left behind
      * paints the installed window's title bar in the old colour, and that shows up only
@@ -102,7 +101,7 @@ export default function manifest(): MetadataRoute.Manifest {
      * The matching <meta name="theme-color"> lives in the root layout's viewport export;
      * both are needed, because iOS reads the meta tag and ignores this.
      */
-    theme_color: '#000035',
+    theme_color: '#050E24',
     /**
      * The splash screen Android paints while the app boots. #F2F2F3 is --ground, the
      * phone's own light technical ground, so the splash hands over to the real first

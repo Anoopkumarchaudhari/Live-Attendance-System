@@ -70,7 +70,13 @@ export function RailSettings({
      * above the button on screen while leaving the DOM in button-then-panel order for
      * the tab key; the sheet portals to <body>, so there is nothing left to invert.
      */
-    <div className="mt-auto border-t border-line py-2">
+    /*
+     * ON THE NAVY RAIL. Every colour below is the on-a-coloured-field pair, matching the
+     * nav list directly above it — the row is the last item in that list and has to read
+     * as one. `border-line` here would draw a light-grey stripe across the navy, so the
+     * rule separating the foot from the list is a shade of the rail itself.
+     */
+    <div className="mt-auto border-t border-white/10 py-2">
       <button
         type="button"
         aria-haspopup="dialog"
@@ -79,16 +85,18 @@ export function RailSettings({
         onClick={() => setOpen(true)}
         className={
           collapsed
-            ? "btn btn-ghost btn-sm btn-icon mx-auto"
+            ? "btn btn-ghost btn-on-fill btn-sm btn-icon mx-auto"
             : `${RAIL_ROW} ${
                 open
-                  ? "bg-raised text-ink"
-                  : "text-ink2 hover:bg-raised hover:text-ink"
+                  ? "bg-white/[0.12] text-white"
+                  : "text-nav-idle hover:bg-white/[0.08] hover:text-white"
               }`
         }
       >
         <span className={collapsed ? "relative" : `${RAIL_ICON} relative`}>
-          <SettingsIcon className={`h-5 w-5 ${open ? "text-ink" : "text-ink3"}`} />
+          <SettingsIcon
+            className={`h-5 w-5 ${open ? "text-white" : "text-nav-idle"}`}
+          />
 
           {/*
            * THE STATE, WHEN IT IS NOT THE BORING ONE. Only while shut — with the panel
@@ -97,11 +105,13 @@ export function RailSettings({
            *
            * A ring in the rail's own colour keeps a 6px dot legible where it overlaps the
            * icon's strokes; without it the amber lands on a grey line and reads as part
-           * of the drawing.
+           * of the drawing. `ring-nav` because that IS the rail's own colour now — a
+           * `ring-surface` halo would be a white ring on navy, which draws more attention
+           * than the dot it is meant to isolate.
            */}
           {badge && (
             <span
-              className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-pill ring-2 ring-surface ${badge.tone}`}
+              className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-pill ring-2 ring-nav ${badge.tone}`}
               aria-hidden="true"
             />
           )}
@@ -115,7 +125,7 @@ export function RailSettings({
             {/* An ellipsis, not a chevron: a chevron promises the thing below it is
                 about to move, and nothing on the rail moves any more — this opens a
                 sheet over the page. */}
-            <span aria-hidden="true" className="ml-auto text-ink3">
+            <span aria-hidden="true" className="ml-auto text-nav-idle">
               &hellip;
             </span>
           </>

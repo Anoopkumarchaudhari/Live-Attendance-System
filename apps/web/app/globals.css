@@ -25,7 +25,7 @@
   /**
    * #042D45 — the brand's full-bleed navy, and the ONE value for both themes.
    *
-   * IT NO LONGER PAINTS THE PHONE HEADER. That band is `--nav` (#000035) in the VISION
+   * IT NO LONGER PAINTS THE PHONE HEADER. That band is `--nav` (#050E24) in the VISION
    * set below, which the handoff marks as a brand requirement not to be substituted.
    * This token stays because the RULE it encodes is still the right one for any
    * full-bleed brand field added later — see the dark-theme note below, where it is the
@@ -108,17 +108,23 @@
    * `--ground` must: #F2F2F3 is the handoff's "light technical ground", and a light grey
    * page under a navy bar is not a darker version of this design, it is a broken one.
    *
-   * `--nav` does too, which is the later correction. #000035 is a saturated blue-black
-   * chosen to sit under a LIGHT page; against the dark theme's #12171B canvas — a cool
-   * neutral grey — the same navy reads as a colour cast rather than as chrome, two
-   * near-blacks from different families meeting at the edge of the header. The dark
+   * `--nav` does too, which is the later correction. The light value is a saturated
+   * blue-black chosen to sit under a LIGHT page; against the dark theme's #12171B canvas
+   * — a cool neutral grey — the same navy reads as a colour cast rather than as chrome,
+   * two near-blacks from different families meeting at the edge of the header. The dark
    * value keeps the blue tint but drops into the canvas's own key, so the band still
    * reads as the frame around the page rather than as a panel sitting on it.
    *
    * The accent, the badge and the two muted greys stay put on both themes: they are
    * marks ON the band, and they were chosen against a near-black either way.
+   *
+   * #050E24, up from #000035. Slightly lighter and slightly less saturated, which
+   * matters now that this token paints the DESKTOP header and rail as well as the
+   * phone's band: #000035 is very nearly a pure blue primary at full depth, and across
+   * a 232px sidebar running the height of a monitor that read as a block of colour
+   * rather than as chrome. The same value on a phone band is only ever seen in strips.
    */
-  --nav: 0 0 53; /* #000035  the header and the tab bar   */
+  --nav: 5 14 36; /* #050E24  header, rail and tab bar     */
   --nav-muted: 154 163 192; /* #9AA3C0  the company line on the band */
   --nav-idle: 138 146 184; /* #8A92B8  an unselected tab            */
   --accent: 89 128 166; /* #5980A6  the one solid object         */
