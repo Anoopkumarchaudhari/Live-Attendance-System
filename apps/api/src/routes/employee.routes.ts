@@ -30,11 +30,26 @@ import {
   spendPhotoChangeApproval,
 } from '../db/queries/photoRequest.queries.js';
 import { writeAudit } from '../services/audit.service.js';
+import {
+  leaveRequestedPush,
+  photoRequestedPush,
+  type Push,
+} from '../services/push.service.js';
 
 interface Options {
   rulesCache: RulesCache;
   /** Needed to sign a short-lived URL for the profile photo. */
   storage: Storage;
+  /**
+   * Tells the owner's phone that something is waiting for them.
+   *
+   * BOTH USES BELOW ARE FIRE-AND-FORGET, AFTER THE COMMIT. The request row is the
+   * record; the notification is a courtesy on top of it, and an employee whose leave was
+   * saved must not be shown an error because a push service was slow. See push.service.ts
+   * — `notify` already swallows its own failures, and the `void` at each call site is
+   * what stops the response waiting on it.
+   */
+  push: Push;
   /** For PHOTO_RETENTION_DAYS — what "the photo was deleted on schedule" means. */
   env: Env;
 }
@@ -56,7 +71,7 @@ interface Options {
  * — enforced on the SERVER, not by hiding links.
  */
 export async function employeeRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { rulesCache, storage, env } = opts;
+  const { rulesCache, storage, push, env } = opts;
   const approved = { preHandler: fastify.requireApproved };
 
   function context(req: FastifyRequest) {
@@ -572,6 +587,12 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           reason: body.reason,
         }),
       );
+      // Same shape as the leave request above: committed first, announced after, and
+      // never awaited. The queue this lands in is the one the owner already has a badge
+      // for; this is what makes the badge arrive rather than wait to be found.
+      const who = await actor(req);
+      void push.notifyOwner(tenant.companyId, photoRequestedPush(who.name));
+
       reply.code(201);
       return { ok: true, request };
     } catch (err) {
@@ -966,6 +987,24 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           reason: body.reason,
         }),
       );
+      /*
+       * AFTER THE COMMIT, AND NOT AWAITED.
+       *
+       * Until now an owner learned about this from `/owner/requests/count`, which their
+       * console polls once a minute while it is open — so a request filed at six in the
+       * evening was found the next morning. This is the same fact, delivered to the
+       * device rather than left for it to discover.
+       *
+       * `void` rather than `await`: the row is already committed and the employee is
+       * waiting on this response. A push service having a slow minute must cost the
+       * notification, never the confirmation that the leave was filed.
+       */
+      const who = await actor(req);
+      void push.notifyOwner(
+        tenant.companyId,
+        leaveRequestedPush(who.name, body.fromDate, body.toDate),
+      );
+
       return reply.status(201).send({ id, status: 'pending' });
     } catch (err) {
       // 23P01 is the no_overlapping_leave exclusion constraint. The database refuses

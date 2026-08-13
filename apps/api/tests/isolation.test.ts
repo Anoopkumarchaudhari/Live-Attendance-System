@@ -41,6 +41,7 @@ const TENANT_TABLES = [
   'payroll_snapshots',
   'audit_log',
   'refresh_sessions',
+  'push_subscriptions',
 ];
 
 let container: StartedTestContainer;

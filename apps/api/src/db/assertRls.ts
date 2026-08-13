@@ -24,6 +24,14 @@ export const TENANT_TABLES = [
   'payroll_snapshots',
   'audit_log',
   'refresh_sessions',
+  /*
+   * Push subscriptions hold a handle on a named person's personal phone, and the policy
+   * on them is NARROWER than anything above — not even the company owner may read the
+   * list (0021). A missing FORCE or a dropped policy here would expose which devices
+   * each employee carries and when each was last used, so it is checked at boot with
+   * the rest.
+   */
+  'push_subscriptions',
 ] as const;
 
 export interface RlsCheckResult {

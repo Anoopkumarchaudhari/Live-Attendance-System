@@ -15,6 +15,7 @@ import { authPlugin } from './plugins/auth.plugin.js';
 import { rateLimitPlugin } from './plugins/rateLimit.plugin.js';
 import { createCompanyCache } from './services/company.service.js';
 import { createMailer, type Mailer } from './services/mail.service.js';
+import { createPush } from './services/push.service.js';
 import { createRulesCache } from './services/rules.service.js';
 import { createStorage, type Storage } from './services/storage.service.js';
 import { startScheduler } from './jobs/scheduler.js';
@@ -24,6 +25,7 @@ import { attendanceRoutes } from './routes/attendance.routes.js';
 import { syncRoutes } from './routes/sync.routes.js';
 import { ownerRoutes } from './routes/owner.routes.js';
 import { employeeRoutes } from './routes/employee.routes.js';
+import { pushRoutes } from './routes/push.routes.js';
 import { openOutbox } from './offline/sqlite.js';
 import { WriteRouter } from './offline/writeRouter.js';
 
@@ -105,6 +107,24 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
   const storage = overrides.storage ?? createStorage(env);
   const mailer = overrides.mailer ?? createMailer(env, (msg) => app.log.info(msg));
 
+  /**
+   * Created here beside the mailer, and given `withCompany` rather than the pool.
+   *
+   * A send reads the RECIPIENT's devices while the request being served belongs to
+   * somebody else — the employee who filed the leave, not the owner being told about it
+   * — and prunes rows for people who are making no request at all. `withCompany` is the
+   * 'system' context that exists for exactly that (0006), and it is already decorated
+   * onto the instance by the time this line runs.
+   *
+   * Not in `overrides`: unlike the mailer, there is nothing here a test needs to read
+   * back. With no VAPID keypair configured — which is the case in every test — this is
+   * already an inert object that logs and returns.
+   */
+  const push = createPush(env, {
+    withCompany: (companyId, fn) => app.withCompany(companyId, fn),
+    log: (message, meta) => app.log.info(meta ?? {}, message),
+  });
+
   await app.register(authPlugin, { pool, companyCache, jwtSecret: env.JWT_SECRET });
 
   // The API's own SQLite handle. The sync worker opens its own, in its own process —
@@ -120,11 +140,12 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
   await app.register(
     async (instance) => {
       await authRoutes(instance, { pool, env, mailer, companyCache, storage });
-      await onboardingRoutes(instance, { pool, env, mailer, companyCache });
+      await onboardingRoutes(instance, { pool, env, mailer, push, companyCache });
       await attendanceRoutes(instance, { writeRouter, rulesCache, storage, env });
       await syncRoutes(instance, { db: outbox, pool });
-      await ownerRoutes(instance, { rulesCache, companyCache, storage, env });
-      await employeeRoutes(instance, { rulesCache, storage, env });
+      await ownerRoutes(instance, { rulesCache, companyCache, storage, push, env });
+      await employeeRoutes(instance, { rulesCache, storage, push, env });
+      await pushRoutes(instance, { push });
     },
     { prefix: '/api' },
   );

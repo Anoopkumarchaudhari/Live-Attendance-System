@@ -1,10 +1,16 @@
 /**
  * The service worker.
  *
- * Two jobs, and only two. It is the technical precondition for Chrome offering to install
- * the app at all — no worker with a fetch handler, no install prompt on Android, Windows
- * or macOS — and it is what makes the installed app open to something other than the
- * dinosaur when the phone is on a factory floor with no signal.
+ * Three jobs. It is the technical precondition for Chrome offering to install the app at
+ * all — no worker with a fetch handler, no install prompt on Android, Windows or macOS —
+ * and it is what makes the installed app open to something other than the dinosaur when
+ * the phone is on a factory floor with no signal.
+ *
+ * THE THIRD IS THE ONE THAT RUNS WHEN NOBODY HAS THE APP OPEN. Caching only matters while
+ * somebody is looking at the screen; a `push` event is delivered to a worker the operating
+ * system STARTS for the purpose, with every tab closed. That is what turns a leave request
+ * from a badge waiting to be discovered into a line on a lock screen. See the notification
+ * section below the update handshake.
  *
  * WHAT IT DELIBERATELY DOES NOT DO: queue writes. A punch that happens offline is not
  * held here. The API owns that queue (apps/api/src/offline/) and it is durable, ordered
@@ -46,7 +52,7 @@ const sw = /** @type {ServiceWorkerGlobalScope} */ (/** @type {unknown} */ (self
  * differs — so editing anything in this file ships an update — but the CACHE CONTENTS
  * survive that update unless the names change. Old versions are deleted on activate.
  */
-const VERSION = 'v3';
+const VERSION = 'v4';
 
 /**
  * DEVELOPMENT MODE, switched on by the `?dev` on the registration URL.
@@ -148,6 +154,154 @@ sw.addEventListener('activate', (event) => {
  */
 sw.addEventListener('message', (event) => {
   if (event.data?.type === 'SKIP_WAITING') sw.skipWaiting();
+});
+
+/**
+ * ---------------------------------------------------------------------------
+ * NOTIFICATIONS — the only part of this file that runs when nobody has the app open.
+ * ---------------------------------------------------------------------------
+ *
+ * This is the whole reason a service worker can do something a page cannot. Everything
+ * above is caching, and caching only matters while somebody is looking at the app. A
+ * `push` event is delivered to a worker the operating system STARTS for the purpose:
+ * the tab is closed, the browser may be closed, the phone is in a pocket, and this
+ * function runs anyway. It is the difference between a badge somebody has to go and
+ * find and a line on a lock screen.
+ *
+ * THE ONE RULE THE PLATFORM ENFORCES: every push MUST result in a visible notification.
+ * The subscription is created `userVisibleOnly: true` — the browsers require it — and a
+ * push handler that finishes without calling `showNotification()` gets a generic "This
+ * site has been updated in the background" drawn on its behalf, and repeat offenders
+ * have their subscription revoked. So there is no early return anywhere below: every
+ * path ends in a notification, including the ones where the payload was unreadable.
+ */
+
+/** Shown when a payload cannot be read, so the platform's rule above is still met. */
+const PUSH_FALLBACK = {
+  title: 'Something needs your attention',
+  body: 'Open the app to see what it is.',
+  url: '/',
+  tag: 'generic',
+};
+
+sw.addEventListener('push', (event) => {
+  /*
+   * DEFENSIVE PARSE, and not out of habit. This payload is decrypted by the browser from
+   * bytes that arrived over the network, and the handler that reads it runs with no page,
+   * no error boundary and nowhere to report a throw. A `JSON.parse` that threw here would
+   * mean the notification is simply never drawn — which is indistinguishable, from the
+   * outside, from the push never having been sent.
+   */
+  let payload = PUSH_FALLBACK;
+  try {
+    const data = event.data ? event.data.json() : null;
+    if (data && typeof data.title === 'string' && data.title.length > 0) {
+      payload = {
+        title: data.title,
+        body: typeof data.body === 'string' ? data.body : '',
+        // Root-relative only. A payload naming an absolute URL would let anything able
+        // to reach this subscription open a page of its choosing from a notification
+        // that wears our icon; `notificationclick` resolves this against our own origin.
+        url: typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/',
+        tag: typeof data.tag === 'string' ? data.tag : 'generic',
+      };
+    }
+  } catch {
+    // payload stays as the fallback — see above for why there is no early return.
+  }
+
+  /**
+   * ASSERTED, and for one property: `renotify`.
+   *
+   * It is not in lib.dom's `NotificationOptions` — TypeScript's DOM types lag the
+   * Notifications spec here — while being shipped and load-bearing on Android, which is
+   * where most of these land. Dropping it to satisfy the checker would mean the second
+   * urgent notice of the day silently replaces the first with no buzz at all, which is
+   * the failure this whole file exists to avoid.
+   *
+   * The assertion is narrow on purpose: one object literal, written out in full, rather
+   * than an `any` that would switch checking off for the call. Same reasoning as the
+   * `sw` cast at the top of the file.
+   */
+  const options = /** @type {NotificationOptions} */ ({
+    body: payload.body,
+    // The full-colour app icon in the tray. `badge` is the small monochrome glyph
+    // Android draws in the status bar; it is silhouetted, so the maskable icon is the
+    // closest thing this app has and is better than the browser's default globe.
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    // Read back by notificationclick — the only channel between the two handlers.
+    data: { url: payload.url },
+    /*
+     * THE COLLAPSE KEY. A second notification with the same tag REPLACES the first
+     * rather than stacking beside it, which is what stops three employees filing leave
+     * before breakfast becoming three identical rows to dismiss one at a time. The
+     * server chooses the tags per KIND for exactly that reason (push.service.ts).
+     */
+    tag: payload.tag,
+    /*
+     * `renotify` makes a REPLACEMENT alert again — buzz, sound, light — instead of
+     * swapping silently. Without it, collapsing by tag would mean the second urgent
+     * notice of the day arrives with no signal at all, which is worse than stacking.
+     */
+    renotify: true,
+    // Not `requireInteraction`: a notification that will not go away until it is
+    // tapped is an app that thinks it is more important than the phone it is on.
+  });
+
+  event.waitUntil(sw.registration.showNotification(payload.title, options));
+});
+
+/**
+ * The tap.
+ *
+ * WHAT MAKES THIS WORTH MORE THAN A BADGE. A notification that opens the app somewhere
+ * arbitrary has cost somebody a tap and told them to go looking; this lands on the screen
+ * that answers it — Requests for the owner, Live for the employee whose leave was decided.
+ *
+ * FOCUS AN EXISTING WINDOW BEFORE OPENING A NEW ONE. On a phone the installed app is
+ * usually already running in the background, and `openWindow` unconditionally would leave
+ * two copies of a single-window app. Matched by pathname rather than by identity because
+ * a client already sitting on the target screen needs neither a navigation nor a new
+ * window — just focus.
+ */
+sw.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+
+  const target = new URL(event.notification.data?.url || '/', sw.location.origin);
+
+  event.waitUntil(
+    (async () => {
+      const clients = await sw.clients.matchAll({
+        type: 'window',
+        // Windows that this worker does not yet control — one opened before the worker
+        // activated — are still this app's windows, and focusing one beats opening a
+        // second copy beside it.
+        includeUncontrolled: true,
+      });
+
+      for (const client of clients) {
+        if (new URL(client.url).pathname === target.pathname) {
+          await client.focus();
+          return;
+        }
+      }
+
+      const existing = clients[0];
+      if (existing) {
+        /*
+         * `navigate()` is not implemented everywhere and rejects on a client this worker
+         * does not control. Focusing regardless is the honest fallback: the person ends
+         * up in the app rather than nowhere, one screen from where the tap promised.
+         */
+        await existing.focus();
+        await existing.navigate(target.href).catch(() => {});
+        return;
+      }
+
+      await sw.clients.openWindow(target.href);
+    })(),
+  );
 });
 
 /**

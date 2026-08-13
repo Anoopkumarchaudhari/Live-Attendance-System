@@ -8,6 +8,7 @@ import { SyncPill } from "./SyncPill";
 import { NAV_ICONS, type NavIconName } from "./NavIcons";
 import { SignOutButton } from "./SignOutButton";
 import { ChangePasswordButton } from "./ChangePasswordButton";
+import { NotificationToggle } from "./NotificationToggle";
 import { ThemeToggle } from "./ThemeToggle";
 import { RailSettings } from "./RailSettings";
 import { Drawer } from "../ui/Drawer";
@@ -1055,6 +1056,13 @@ export function AppShell({
               }
             >
               <ChangePasswordButton sheet />
+              {/*
+               * THE PHONE IS THE DEVICE THIS ONE IS ACTUALLY FOR. The desktop rail
+               * carries the same row, but a notification's whole value is reaching a
+               * handset in a pocket — so of the two places this appears, this is the
+               * one that matters, and it must not be `lg:`-only like the rail.
+               */}
+              <NotificationToggle sheet />
               {/* The phone's only route to this — the rail that holds it on a desktop
                   is `lg:` only, exactly as with the password control above. */}
               <ThemeToggle sheet />

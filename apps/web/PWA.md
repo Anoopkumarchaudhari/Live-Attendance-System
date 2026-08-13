@@ -114,12 +114,60 @@ that cannot work.
 
 ---
 
+## Notifications
+
+Requests and decisions arrive on the device while the app is closed: a leave
+request or a join request to the owner, an approval or rejection back to the
+employee, an urgent notice to whoever it is addressed to. Implemented with **Web
+Push and a VAPID keypair** — no Firebase, no vendor SDK, nothing in the bundle.
+
+**Installing is not optional on iPhone.** Apple delivers push only to a web app
+that has been **added to the Home Screen**; in a Safari *tab* the `PushManager`
+constructor does not exist, so the switch under Settings reports the browser as
+unable rather than pretending. Android Chrome needs no install. This is the same
+rule that drives the rest of this document, applied to a second feature — and it
+is why the install banner matters more than it looks.
+
+| Platform | Tab | Installed |
+|---|---|---|
+| Android — Chrome, Edge, Samsung, Opera | **Yes** | Yes |
+| Windows / macOS — Chrome, Edge | **Yes** | Yes |
+| **iPhone / iPad — Safari** | **No** | **Yes** (iOS 16.4+) |
+| iPhone / iPad — Chrome, Firefox, in-app browsers | No | Cannot install |
+| Anywhere — Firefox desktop | **Yes** | n/a |
+
+**Nothing asks on load.** `Notification.requestPermission()` is in practice a
+once-per-origin question: dismiss it and the browser will not ask again, and
+undoing that means a settings page most people never open. So the only way to be
+shown the browser's dialog is to tap the switch under **Settings → Notifications**
+yourself.
+
+**Switched off by default at the deployment level.** With no `VAPID_PUBLIC_KEY` /
+`VAPID_PRIVATE_KEY` in the environment the API serves `{"key": null}` from
+`/api/push/key`, the client never asks for permission, and every send is a logged
+no-op. Generate a pair with `npx web-push generate-vapid-keys`. **Rotating them
+invalidates every existing subscription** — that is the protocol, not a limitation
+here — and every device has to be switched on again.
+
+The key is **fetched from the API rather than inlined** as a `NEXT_PUBLIC_` value,
+so a rotation that updates the API without rebuilding the web app cannot leave the
+two halves of the pair disagreeing. That failure is invisible at subscribe time
+and shows up weeks later as a 403 from the push service.
+
+**A subscription belongs to the browser, not the account.** Signing out deletes it
+(see `SignOutButton`), which is what stops a shared shop-floor handset delivering
+the previous person's leave decisions to whoever is holding it now.
+
+---
+
 ## The pieces
 
 | File | What it is |
 |---|---|
 | [`app/manifest.ts`](app/manifest.ts) | The web app manifest, served at `/manifest.webmanifest`. Name, icons, colours, `display: standalone`. |
-| [`public/sw.js`](public/sw.js) | The service worker: caching rules and the offline fallback. |
+| [`public/sw.js`](public/sw.js) | The service worker: caching rules, the offline fallback, and the `push` / `notificationclick` handlers. |
+| [`lib/push.ts`](lib/push.ts) | Subscribing this browser to notifications, and keeping the server's copy in step. |
+| [`components/console/NotificationToggle.tsx`](components/console/NotificationToggle.tsx) | The Notifications switch under Settings, in the rail and the phone's More sheet. |
 | [`public/offline.html`](public/offline.html) | Self-contained offline page. No CSS, font or script from the network. |
 | [`lib/pwa.ts`](lib/pwa.ts) | Pure device detection and per-platform instructions. Unit-tested. |
 | [`components/pwa/useServiceWorker.ts`](components/pwa/useServiceWorker.ts) | Registers the worker; detects and applies updates. |

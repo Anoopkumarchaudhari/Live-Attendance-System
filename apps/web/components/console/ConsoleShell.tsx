@@ -3,6 +3,7 @@
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { authedFetch, restoreSession } from "../../lib/useApi";
+import { syncPushSubscription } from "../../lib/push";
 import { NoticeBanner, type Notices } from "./NoticeBanner";
 import {
   AppShell,
@@ -182,6 +183,20 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
       clearInterval(timer);
     };
   }, [state, pathname, refreshNotices]);
+
+  /**
+   * Keep the server's idea of this device in step with the browser's — see the twin of
+   * this effect in EmployeeShell for what drifts and why.
+   *
+   * A DELEGATE REACHES THIS TOO, and the request is refused: they have no row in `users`
+   * for a subscription to point at (0019). It costs one 403 per session and nothing else,
+   * because `syncPushSubscription` swallows its own failures — and the toggle in Settings
+   * reports the refusal honestly rather than showing a switch that would do nothing.
+   */
+  useEffect(() => {
+    if (state !== "ready") return;
+    void syncPushSubscription();
+  }, [state]);
 
   if (state === "loading") return <ShellLoading />;
   if (state === "signed-out")

@@ -79,6 +79,42 @@ const EnvSchema = z.object({
   SMTP_PASSWORD: z.string().default(''),
   SMTP_FROM: required('SMTP_FROM'),
 
+  /**
+   * WEB PUSH — the keypair the browser vendors' push services verify a send against.
+   *
+   * OPTIONAL, AND THE ONLY OPTIONAL CREDENTIAL IN THIS FILE. Every other secret here is
+   * load-bearing: an API with no JWT_SECRET cannot authenticate anybody, so refusing to
+   * boot is the correct response. Push is an ENHANCEMENT over surfaces that already
+   * exist — the requests badge, the notices bell, the approval email — and a deployment
+   * that has not generated a keypair yet must keep running exactly as it did before this
+   * feature was added, not fall over on restart.
+   *
+   * So blank means OFF, checked in one place (createPush) rather than at forty call
+   * sites, and every notify() becomes a logged no-op.
+   *
+   * Generate with:  npx web-push generate-vapid-keys
+   *
+   * ROTATING THEM INVALIDATES EVERY EXISTING SUBSCRIPTION. A subscription is bound to
+   * the public key it was created with, so the push service answers 403 for sends signed
+   * by a new one — which the sender treats as dead and prunes, and every device has to
+   * subscribe again. There is no migration path; that is the protocol, not a limitation
+   * here.
+   */
+  VAPID_PUBLIC_KEY: z.string().default(''),
+  VAPID_PRIVATE_KEY: z.string().default(''),
+  /**
+   * Who to contact about a misbehaving sender — required by the VAPID spec to be a
+   * `mailto:` or `https:` URL. A push service may throttle or block a sender it cannot
+   * reach, so this is not decoration.
+   */
+  VAPID_SUBJECT: z
+    .string()
+    .default('')
+    .refine(
+      (value) => value === '' || /^(mailto:|https:\/\/)/.test(value),
+      'VAPID_SUBJECT must be a mailto: address or an https:// URL',
+    ),
+
   DEV_CONSOLE_PATH: z.string().min(16, 'DEV_CONSOLE_PATH should be at least 16 characters'),
   DEV_CONSOLE_USERNAME: required('DEV_CONSOLE_USERNAME'),
   DEV_CONSOLE_PASSWORD_HASH: required('DEV_CONSOLE_PASSWORD_HASH'),

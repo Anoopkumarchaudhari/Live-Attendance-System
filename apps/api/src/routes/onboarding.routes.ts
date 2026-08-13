@@ -36,11 +36,22 @@ import {
   approvalRequestMessage,
   type Mailer,
 } from "../services/mail.service.js";
+import { joinRequestedPush, type Push } from "../services/push.service.js";
 
 interface Options {
   pool: Pool;
   env: Env;
   mailer: Mailer;
+  /**
+   * The second half of "somebody wants to join".
+   *
+   * NOT A REPLACEMENT FOR THE EMAIL, and both are sent. They fail in different ways and
+   * reach different places: the email survives a phone that has never registered a
+   * device, and the push reaches an owner who does not read email on the shop floor. An
+   * owner who gets both sees one message and one notification about the same request,
+   * which is the price of the request never being missed.
+   */
+  push: Push;
   companyCache: CompanyCache;
 }
 
@@ -98,7 +109,7 @@ export async function onboardingRoutes(
   fastify: FastifyInstance,
   opts: Options,
 ): Promise<void> {
-  const { pool, env, mailer, companyCache } = opts;
+  const { pool, env, mailer, push, companyCache } = opts;
 
   // -------------------------------------------------------------------------
   // OWNER — step 1 of 4: details
@@ -622,6 +633,14 @@ export async function onboardingRoutes(
         .catch((err: unknown) =>
           req.log.error({ err }, "owner approval email failed"),
         );
+
+      // Not awaited, unlike the mail above — the mailer's own error is caught and
+      // logged, whereas `notify` never rejects at all, so there is nothing here to
+      // wait for except latency on a response the new employee is watching.
+      void push.notifyOwner(
+        company.id,
+        joinRequestedPush(String(details.name ?? ""), company.name),
+      );
 
       return reply.status(201).send({
         companyName: company.name,

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { apiFetch } from "../../lib/api";
 import { forgetSessionHint, setAccessToken } from "../../lib/useApi";
+import { forgetPushOnSignOut } from "../../lib/push";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { RAIL_ICON, RAIL_ROW } from "./railRow";
 
@@ -162,7 +163,22 @@ export function SignOutButton({
         onCancel={() => setAsking(false)}
         onConfirm={() => {
           setBusy(true);
-          void apiFetch("/auth/logout", { method: "POST" })
+          /*
+           * A FOURTH THING, AND IT HAS TO HAPPEN FIRST.
+           *
+           * A push subscription belongs to the BROWSER, not the session — so without
+           * this, the person signing out keeps receiving their own leave decisions on a
+           * handset that is now in somebody else's hands. On the shared shop-floor
+           * devices this product runs on, that is the same class of leak the full page
+           * reload below exists to prevent, delivered to a lock screen instead of a tab.
+           *
+           * Before the logout because deleting the row needs a live access token, and
+           * `/auth/logout` revokes the session it would be sent with. It never throws
+           * and never blocks: a person who has decided to leave must always be able to,
+           * so a failure here still falls through to the three steps that matter.
+           */
+          void forgetPushOnSignOut()
+            .then(() => apiFetch("/auth/logout", { method: "POST" }))
             .catch(() => {})
             .finally(() => {
               setAccessToken(null);

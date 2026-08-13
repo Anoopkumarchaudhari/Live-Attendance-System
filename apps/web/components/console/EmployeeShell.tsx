@@ -10,6 +10,7 @@ import {
   type NavItem,
 } from "./AppShell";
 import { authedFetch, restoreSession } from "../../lib/useApi";
+import { syncPushSubscription } from "../../lib/push";
 
 /**
  * §9 — the employee console.
@@ -158,6 +159,26 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
     const timer = setInterval(() => void refreshNotices(), NOTICES_POLL_MS);
     return () => clearInterval(timer);
   }, [state, me?.status, pathname, refreshNotices]);
+
+  /**
+   * Keep the server's idea of this device in step with the browser's.
+   *
+   * NOT GATED ON `approved`, unlike the poll above, and that is the point. A pending
+   * employee is precisely the person waiting on a notification they cannot get any other
+   * way — "you are on the roster" — and their console is the one screen that says nothing
+   * but "waiting". The subscribe route is behind requireAuth rather than requireApproved
+   * for the same reason.
+   *
+   * NEVER PROMPTS. `syncPushSubscription` returns immediately unless permission has
+   * already been granted, so this cannot put a browser dialog over somebody's dashboard;
+   * it exists to repair a subscription that expired, was pruned, or belongs to whoever
+   * used this device last. Once per session rather than per navigation — nothing it
+   * repairs changes between screens.
+   */
+  useEffect(() => {
+    if (state !== "ready") return;
+    void syncPushSubscription();
+  }, [state]);
 
   if (state === "loading") return <ShellLoading />;
   if (state === "signed-out")

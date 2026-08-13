@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ChangePasswordButton } from "./ChangePasswordButton";
+import { NotificationToggle } from "./NotificationToggle";
 import { ThemeToggle } from "./ThemeToggle";
 import { SettingsIcon } from "./NavIcons";
 import { SignOutButton } from "./SignOutButton";
@@ -174,6 +175,12 @@ export function RailSettings({
         }
       >
         <div className="flex flex-col gap-1">
+          {/*
+           * FIRST, above appearance. It is the only row here that changes what the app
+           * does when nobody is looking at it, and it is the one a person comes looking
+           * for — the other two are settled once and never revisited.
+           */}
+          <NotificationToggle sheet />
           <ThemeToggle sheet />
           <ChangePasswordButton sheet />
         </div>

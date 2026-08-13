@@ -35,6 +35,7 @@
     "node-cron": "^4.2.1",
     "nodemailer": "^7.0.9",
     "pg": "^8.16.3",
+    "web-push": "^3.6.7",
     "zod": "^4.1.13"
   },
   "devDependencies": {
@@ -44,6 +45,7 @@
     "@types/node": "^22.18.11",
     "@types/nodemailer": "^7.0.12",
     "@types/pg": "^8.15.6",
+    "@types/web-push": "^3.6.4",
     "node-pg-migrate": "^8.0.4",
     "testcontainers": "^11.7.1",
     "tsx": "^4.20.6",

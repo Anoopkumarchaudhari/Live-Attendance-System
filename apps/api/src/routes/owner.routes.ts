@@ -67,6 +67,13 @@ import {
   fetchPhotoChangeRequests,
 } from '../db/queries/photoRequest.queries.js';
 import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
+import {
+  announcementPush,
+  joinDecidedPush,
+  leaveDecidedPush,
+  photoDecidedPush,
+  type Push,
+} from '../services/push.service.js';
 // The same engine and the same filter resolver the employee's own salary screen uses,
 // so month/year/custom mean exactly the same thing on both sides.
 import { computeSalary, resolveSalaryRange } from '../services/salary.service.js';
@@ -155,6 +162,15 @@ interface Options {
   companyCache: CompanyCache;
   /** Signs the short-lived links for every photo this console shows. */
   storage: Storage;
+  /**
+   * Tells an employee's phone what the owner decided.
+   *
+   * THIS IS THE HALF OF NOTIFICATIONS THAT DID NOT EXIST IN ANY FORM. An employee had no
+   * badge for a decision — no count, no strip, nothing — so the only way to find out
+   * whether leave was approved was to open the app and look, repeatedly, until it
+   * changed. Every send below is fire-and-forget after the decision has committed.
+   */
+  push: Push;
   /** For PHOTO_RETENTION_DAYS — the one place that decides what "expired" means. */
   env: Env;
 }
@@ -167,7 +183,7 @@ interface Options {
  * authorisation layer on top of it, and both are load-bearing.
  */
 export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { rulesCache, companyCache, storage, env } = opts;
+  const { rulesCache, companyCache, storage, push, env } = opts;
   const owner = { preHandler: fastify.requireOwner };
 
   function context(req: FastifyRequest) {
@@ -406,7 +422,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   });
 
   fastify.post('/owner/employees/:id/approve', owner, async (req, reply) => {
-    const { tenant } = context(req);
+    const { tenant, company } = context(req);
     const { id } = req.params as { id: string };
     const body = ApproveEmployeeRequest.parse(req.body ?? {});
     const who = await actor(req);
@@ -424,6 +440,18 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           userAgent: who.userAgent,
         }),
       );
+
+      /*
+       * THE ONE NOTIFICATION SOMEBODY IS ACTIVELY WAITING FOR.
+       *
+       * A pending employee has no console — /employee/pending is the only screen they can
+       * reach, and it says nothing but "waiting". Before this the only way to learn they
+       * had been let in was to keep opening the app. That is why the subscribe route is
+       * behind requireAuth rather than requireApproved (see push.routes.ts): the device
+       * that receives this had to be registered while the account was still pending.
+       */
+      void push.notify(tenant.companyId, [id], joinDecidedPush(company.name, true));
+
       return reply.status(200).send(result);
     } catch (err) {
       if (err instanceof AlreadyDecidedError) {
@@ -434,7 +462,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   });
 
   fastify.post('/owner/employees/:id/reject', owner, async (req) => {
-    const { tenant } = context(req);
+    const { tenant, company } = context(req);
     const { id } = req.params as { id: string };
     const body = RejectEmployeeRequest.parse(req.body);
     const who = await actor(req);
@@ -451,6 +479,18 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           userAgent: who.userAgent,
         }),
       );
+
+      /*
+       * A REJECTION IS NOTIFIED TOO, and that is a choice rather than an oversight.
+       *
+       * Silence would be kinder to write and worse to receive: somebody who has been
+       * turned down keeps checking an app that will never change, and the reason — which
+       * is often "wrong company code" or "use your work email" — sits on a screen they
+       * have stopped opening. The message says nothing about why; that is on the screen
+       * it opens, not on a lock screen a colleague can read over their shoulder.
+       */
+      void push.notify(tenant.companyId, [id], joinDecidedPush(company.name, false));
+
       return { ok: true };
     } catch (err) {
       if (err instanceof AlreadyDecidedError) {
@@ -1748,10 +1788,51 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         userAgent: who.userAgent,
       });
 
-      return id;
+      /**
+       * WHOSE PHONE THIS SHOULD BUZZ — resolved here, and only for an URGENT notice.
+       *
+       * A board where every notice interrupts every phone is a board whose notifications
+       * get switched off within a week, and then the burst pipe does not reach anybody
+       * either. Urgency is already the flag that decides whether a notice takes the strip
+       * across the top of the console (see /me/notices), so this is the same rule applied
+       * to the same judgement rather than a second one that could disagree with it.
+       *
+       * Read back from `announcement_recipients` rather than from `body.recipientIds`,
+       * because replaceRecipients filters those ids through `users` — an id for somebody
+       * who is not on this roster never becomes a row, and it must not become a
+       * notification either. `status = 'approved'` excludes a pending account, who has no
+       * console to open the notice in.
+       *
+       * `u.id <> writer` for the same reason the bell excludes it: a notification for
+       * words you have just typed is one that teaches people to ignore the channel.
+       */
+      const recipients = body.urgent
+        ? (
+            await client.query<{ id: string }>(
+              `SELECT u.id
+                 FROM users u
+                WHERE u.status = 'approved'
+                  AND u.id <> $2
+                  AND ($3 = 'everyone'
+                       OR EXISTS (SELECT 1 FROM announcement_recipients ar
+                                   WHERE ar.announcement_id = $1 AND ar.user_id = u.id))`,
+              [id, who.id, body.audience],
+            )
+          ).rows.map((row) => row.id)
+        : [];
+
+      return { id, recipients };
     });
 
-    return reply.status(201).send({ id: created });
+    if (created.recipients.length > 0) {
+      void push.notify(
+        tenant.companyId,
+        created.recipients,
+        announcementPush(body.title, body.body, who.name),
+      );
+    }
+
+    return reply.status(201).send({ id: created.id });
   });
 
   /**
@@ -2707,6 +2788,30 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           userAgent: who.userAgent,
         }),
       );
+
+      /*
+       * The dates are read back rather than taken from the request, because the request
+       * does not carry them — a decision names the leave id and a verdict, and the days
+       * it covers are whatever the employee asked for. Read AFTER the decision so a
+       * refused one costs no query at all, and under the owner's own context, where the
+       * row is plainly visible.
+       */
+      const when = await fastify.withTenant(tenant, async (client) => {
+        const { rows } = await client.query<{ from_date: string; to_date: string }>(
+          `SELECT from_date::text, to_date::text FROM leave_requests WHERE id = $1`,
+          [id],
+        );
+        return rows[0] ?? null;
+      });
+
+      if (when) {
+        void push.notify(
+          tenant.companyId,
+          [result.userId],
+          leaveDecidedPush(body.status, when.from_date, when.to_date),
+        );
+      }
+
       return { ok: true, daysMarked: result.daysMarked };
     } catch (err) {
       if (err instanceof LeaveConflictError) {
@@ -2782,6 +2887,15 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
 
         return result;
       });
+
+      /*
+       * Approving does not change the photo — it opens a WINDOW in which the employee may
+       * capture a new one, and the window closes the moment it is used. So this is not a
+       * receipt, it is an instruction with an expiry, and it is the case where a
+       * notification earns its place most clearly: an approval nobody knows about is a
+       * window that closes unused.
+       */
+      void push.notify(tenant.companyId, [decided.userId], photoDecidedPush(body.status));
 
       return { ok: true, name: decided.name, status: body.status };
     } catch (err) {

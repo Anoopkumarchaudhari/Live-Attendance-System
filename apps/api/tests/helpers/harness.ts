@@ -105,6 +105,25 @@ export async function startHarness(): Promise<Harness> {
     SMTP_USER: '',
     SMTP_PASSWORD: '',
     SMTP_FROM: 'LiveAttendance <no-reply@example.test>',
+    /*
+     * A REAL, THROWAWAY VAPID KEYPAIR — generated once for this file and committed,
+     * because it authorises nothing. A VAPID public key is handed to Google and Apple by
+     * every browser that subscribes, and the private half only signs requests to push
+     * services that have never been told about it.
+     *
+     * Present rather than blank so the push code path is EXERCISED. With these unset the
+     * sender short-circuits to a log line, and every test touching a leave request or an
+     * approval would be proving the disabled branch works. `setVapidDetails` also
+     * validates the pair, so a placeholder string would throw at boot.
+     *
+     * No test ever reaches a real push service: a send needs a subscription row, and the
+     * only rows any suite creates carry endpoints on hosts that do not resolve. The
+     * sender swallows the resulting failure by design — see push.service.ts.
+     */
+    VAPID_PUBLIC_KEY:
+      'BEi0r1-frIkL2BpPv0lI-We_YDMy_KpKf4lWv1yyFBzTr00U9y5T764PZZd-CtkuNI42jpY310xPO6fGzZ-NZNM',
+    VAPID_PRIVATE_KEY: '_LMz-p4Ti7kWx-fF3q6lYOX5V-C2SqWja0Rtf28yVXI',
+    VAPID_SUBJECT: 'mailto:test@example.test',
     DEV_CONSOLE_PATH: '0123456789abcdef',
     DEV_CONSOLE_USERNAME: 'root',
     DEV_CONSOLE_PASSWORD_HASH: 'x',
