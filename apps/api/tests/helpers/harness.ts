@@ -18,6 +18,28 @@ import { freePort, waitForPostgres } from './postgres.js';
 
 const MIGRATIONS_DIR = join(__dirname, '..', '..', 'migrations');
 const APP_PASSWORD = 'app_test_password';
+const RO_PASSWORD = 'ro_test_password';
+
+/**
+ * Real developer-console credentials for the tests.
+ *
+ * THE HASH IS PRECOMPUTED AND CHECKED IN, deliberately. Hashing 'console-test-password'
+ * at the production argon2 parameters costs ~100ms, and startHarness runs once per test
+ * FILE — so generating it would add a second and a half to the suite to arrive at a
+ * value that is identical every time. It is a fixture for a password that is printed
+ * three lines below it; there is nothing here to protect.
+ *
+ * The TOTP secret is real base32, so tests generate genuine codes through the same
+ * `codeForStep` the login verifies with. A stubbed second factor would test nothing.
+ */
+export const CONSOLE = {
+  path: '0123456789abcdef',
+  username: 'root',
+  password: 'console-test-password',
+  passwordHash:
+    '$argon2id$v=19$m=65536,t=3,p=1$axSI/vlWiujybmkuCe2AMA$sfu2ag+jG+YHIPnt2dasa+DL+Hl37zxdNghdR/ib/Sg',
+  totpSecret: 'FBDFGVPQWCSM5PG2R2UL4WAV7L357JWH',
+} as const;
 
 export interface Harness {
   app: FastifyInstance;
@@ -77,6 +99,12 @@ export async function startHarness(): Promise<Harness> {
     await superuser.query(await readFile(join(MIGRATIONS_DIR, f), 'utf8'));
   }
   await superuser.query(`ALTER ROLE liveattendance_app PASSWORD '${APP_PASSWORD}'`);
+  // The console role, and the attributes bootstrap.sql would normally strip. Without
+  // NOBYPASSRLS the console's policies would be bypassed and the tests asserting what it
+  // cannot see would pass for the wrong reason.
+  await superuser.query(`ALTER ROLE liveattendance_ro PASSWORD '${RO_PASSWORD}'`);
+  await superuser.query(`ALTER ROLE liveattendance_ro NOSUPERUSER NOBYPASSRLS`);
+  await superuser.query(`GRANT CONNECT ON DATABASE liveattendance TO liveattendance_ro`);
   await superuser.query(`
     DO $$ DECLARE t text;
     BEGIN
@@ -86,6 +114,7 @@ export async function startHarness(): Promise<Harness> {
   `);
 
   const databaseUrl = `postgres://liveattendance_app:${APP_PASSWORD}@${base.host}:${base.port}/liveattendance`;
+  const consoleUrl = `postgres://liveattendance_ro:${RO_PASSWORD}@${base.host}:${base.port}/liveattendance`;
 
   const env = loadEnv({
     NODE_ENV: 'test',
@@ -124,12 +153,17 @@ export async function startHarness(): Promise<Harness> {
       'BEi0r1-frIkL2BpPv0lI-We_YDMy_KpKf4lWv1yyFBzTr00U9y5T764PZZd-CtkuNI42jpY310xPO6fGzZ-NZNM',
     VAPID_PRIVATE_KEY: '_LMz-p4Ti7kWx-fF3q6lYOX5V-C2SqWja0Rtf28yVXI',
     VAPID_SUBJECT: 'mailto:test@example.test',
-    DEV_CONSOLE_PATH: '0123456789abcdef',
-    DEV_CONSOLE_USERNAME: 'root',
-    DEV_CONSOLE_PASSWORD_HASH: 'x',
-    DEV_CONSOLE_TOTP_SECRET: 'x',
+    DEV_CONSOLE_PATH: CONSOLE.path,
+    DEV_CONSOLE_USERNAME: CONSOLE.username,
+    DEV_CONSOLE_PASSWORD_HASH: CONSOLE.passwordHash,
+    DEV_CONSOLE_TOTP_SECRET: CONSOLE.totpSecret,
     DEV_CONSOLE_IP_ALLOWLIST: '',
-    DEV_CONSOLE_DATABASE_URL: databaseUrl,
+    /*
+     * The console pool connects as `liveattendance_ro`, whose narrow grants ARE the
+     * feature under test — pointing this at the app's URL would make every "the console
+     * cannot read attendance" assertion vacuously pass.
+     */
+    DEV_CONSOLE_DATABASE_URL: consoleUrl,
     S3_ENDPOINT: 'http://127.0.0.1:9000',
     S3_BUCKET: 'test',
     S3_ACCESS_KEY_ID: 'x',

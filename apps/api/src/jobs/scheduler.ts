@@ -1,6 +1,7 @@
 import cron, { type ScheduledTask } from 'node-cron';
 import type { Pool } from 'pg';
 
+import { runActivityRollup } from './activityRollup.job.js';
 import { runMarkAbsent } from './markAbsent.job.js';
 import { runPurgePhotos } from './purgePhotos.job.js';
 import { previousPeriod, runPayrollSnapshot } from './payrollSnapshot.job.js';
@@ -41,7 +42,9 @@ export interface SchedulerDeps {
 export interface Scheduler {
   stop(): void;
   /** Exposed so tests and an operator can run a job on demand. */
-  runNow(job: 'markAbsent' | 'purgePhotos' | 'payrollSnapshot' | 'cleanOtp'): Promise<unknown>;
+  runNow(
+    job: 'markAbsent' | 'purgePhotos' | 'payrollSnapshot' | 'cleanOtp' | 'activityRollup',
+  ): Promise<unknown>;
 }
 
 /**
@@ -59,6 +62,15 @@ const SCHEDULES = {
   cleanOtp: '15 20 * * *',
   /** 1st of the month, freezing the month before (§5.6). */
   payrollSnapshot: '0 21 1 * *',
+  /**
+   * HOURLY, at seven minutes past — the only job here that is not daily.
+   *
+   * It feeds the developer console's activity graph, which is the one screen whose
+   * whole value is being current: a chart refreshed once a day would answer "is anybody
+   * using this product today" with yesterday's answer. Seven past keeps it clear of the
+   * top of the hour, where everything else on a host tends to be scheduled.
+   */
+  activityRollup: '7 * * * *',
 } as const;
 
 export function startScheduler(deps: SchedulerDeps): Scheduler {
@@ -108,6 +120,18 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
       const deleted = await purgeOtpChallenges(pool);
       log('cleanOtp complete', { deleted });
       return deleted;
+    },
+
+    async activityRollup() {
+      const results = await runActivityRollup(pool, log);
+      // Logged at the same level as the rest, but note this one runs 24 times a day.
+      // It stays because a silent rollup is one nobody notices has stopped, and the
+      // console's graph would just look like a quiet month.
+      log('activityRollup complete', {
+        companies: results.length,
+        days: results.reduce((sum, r) => sum + r.days, 0),
+      });
+      return results;
     },
   } as const;
 

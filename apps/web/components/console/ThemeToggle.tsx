@@ -44,7 +44,25 @@ function apply(choice: Choice): void {
   else document.documentElement.removeAttribute("data-theme");
 }
 
-export function ThemeToggle({ sheet = false }: { sheet?: boolean }) {
+export function ThemeToggle({
+  sheet = false,
+  /**
+   * Just the three segments — no icon, no "Appearance" label, no row padding.
+   *
+   * FOR A PAGE WITH NO SETTINGS SHEET TO PUT THIS IN. The developer console is the one
+   * screen in the product outside both consoles: it has no rail, no More menu and no
+   * AppShell, so the two variants above have nowhere to sit. Adding a third rendering
+   * beats copying the logic into that page — what must never drift is the localStorage
+   * key and the `system` media-query listener below, not the markup around them.
+   *
+   * The label moves to `aria-label` on the group, so the control is still named for a
+   * screen reader when the visible word is gone.
+   */
+  compact = false,
+}: {
+  sheet?: boolean;
+  compact?: boolean;
+}) {
   /*
    * Starts on 'system' and corrects itself after mount rather than reading
    * localStorage during render — the server has no idea what this browser chose, and
@@ -80,6 +98,41 @@ export function ThemeToggle({ sheet = false }: { sheet?: boolean }) {
     apply(next);
   };
 
+  /*
+   * The segments, shared by all three renderings. Extracted rather than duplicated
+   * because this is the part that carries the behaviour — a second copy is a second
+   * place for the `aria-checked` state to fall out of step with `choice`.
+   */
+  const segments = (
+    <div
+      role="radiogroup"
+      aria-label="Appearance"
+      className={`flex rounded-ctl border border-line ${compact ? "p-px" : "p-0.5"}`}
+    >
+      {OPTIONS.map((option) => {
+        const active = choice === option.value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            onClick={() => pick(option.value)}
+            className={`rounded-[8px] text-label transition-colors duration-micro ${
+              // 28px rather than 36, and sized to its text rather than stretched: this
+              // one sits in a page header beside a button, not in a full-width row.
+              compact ? "min-h-[28px] px-2.5" : "min-h-[36px] flex-1 px-2"
+            } ${active ? "bg-brand-wash font-medium text-brand-ink" : "text-ink3 hover:text-ink2"}`}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  if (compact) return segments;
+
   return (
     <div className={sheet ? "py-2" : `${RAIL_ROW} !mx-2 flex-col !items-stretch gap-2`}>
       <div className="flex items-center gap-3">
@@ -107,31 +160,7 @@ export function ThemeToggle({ sheet = false }: { sheet?: boolean }) {
        * following their phone rather than pinning it today and forgetting why it never
        * changes again.
        */}
-      <div
-        role="radiogroup"
-        aria-label="Appearance"
-        className="flex rounded-ctl border border-line p-0.5"
-      >
-        {OPTIONS.map((option) => {
-          const active = choice === option.value;
-          return (
-            <button
-              key={option.value}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              onClick={() => pick(option.value)}
-              className={`min-h-[36px] flex-1 rounded-[8px] px-2 text-label transition-colors duration-micro ${
-                active
-                  ? "bg-brand-wash font-medium text-brand-ink"
-                  : "text-ink3 hover:text-ink2"
-              }`}
-            >
-              {option.label}
-            </button>
-          );
-        })}
-      </div>
+      {segments}
     </div>
   );
 }

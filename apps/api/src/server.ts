@@ -7,7 +7,7 @@ import type { Pool } from 'pg';
 import type { Database as Db } from 'better-sqlite3';
 
 import { loadEnv, type Env } from './env.js';
-import { createPool } from './db/pool.js';
+import { createConsolePool, createPool } from './db/pool.js';
 import { assertRls } from './db/assertRls.js';
 import { errorHandlerPlugin } from './plugins/errorHandler.plugin.js';
 import { tenantContextPlugin } from './plugins/tenantContext.plugin.js';
@@ -26,6 +26,7 @@ import { syncRoutes } from './routes/sync.routes.js';
 import { ownerRoutes } from './routes/owner.routes.js';
 import { employeeRoutes } from './routes/employee.routes.js';
 import { pushRoutes } from './routes/push.routes.js';
+import { devConsoleRoutes } from './routes/devConsole.routes.js';
 import { openOutbox } from './offline/sqlite.js';
 import { WriteRouter } from './offline/writeRouter.js';
 
@@ -78,6 +79,21 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
 
   const pool = createPool(env, (err) =>
     app.log.warn({ err }, 'idle database client errored; pool will replace it'),
+  );
+
+  /**
+   * The developer console's own connection, as `liveattendance_ro`.
+   *
+   * A SECOND POOL RATHER THAN A SECOND CODE PATH. What stops the console reading
+   * attendance is that this role has no GRANT on it — so the guarantee holds even if a
+   * console route is written carelessly, which is the only kind of guarantee worth having
+   * on a surface with no tenant boundary behind it.
+   *
+   * Created unconditionally, and connecting lazily: `pg` opens nothing until the first
+   * query, so a deployment that never opens the console never opens a connection.
+   */
+  const consolePool = createConsolePool(env, (err) =>
+    app.log.warn({ err }, 'idle console database client errored; pool will replace it'),
   );
 
   await app.register(errorHandlerPlugin);
@@ -146,6 +162,7 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
       await ownerRoutes(instance, { rulesCache, companyCache, storage, push, env });
       await employeeRoutes(instance, { rulesCache, storage, push, env });
       await pushRoutes(instance, { push });
+      await devConsoleRoutes(instance, { consolePool, companyCache, env });
     },
     { prefix: '/api' },
   );
@@ -170,6 +187,7 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
     scheduler?.stop();
     outbox.close();
     await pool.end();
+    await consolePool.end();
   });
 
   return { app, pool, outbox };

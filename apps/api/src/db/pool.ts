@@ -40,5 +40,38 @@ export function createPool(env: Env, onError?: (err: Error) => void): pg.Pool {
   return pool;
 }
 
+/**
+ * The developer console's own pool, connecting as `liveattendance_ro`.
+ *
+ * A SEPARATE POOL IS THE POINT, not an implementation detail. What stops the console
+ * reading somebody's attendance is not a WHERE clause in a route — it is that this
+ * connection has no GRANT on `attendance`, `punches` or `compensation`, so the query
+ * fails with 42501 whatever the route asks for. Sharing the API's pool would move that
+ * guarantee from the database into the handlers, where it would last until the first
+ * person who added a convenient join.
+ *
+ * TINY, AND WITH A SHORT TIMEOUT. One person uses this console occasionally; two
+ * connections is generous. Capping it means a runaway console query cannot starve the
+ * pool that punches in a factory's morning shift.
+ */
+export function createConsolePool(env: Env, onError?: (err: Error) => void): pg.Pool {
+  const pool = new Pool({
+    connectionString: env.DEV_CONSOLE_DATABASE_URL,
+    max: 2,
+    statement_timeout: env.PG_STATEMENT_TIMEOUT_MS,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 5_000,
+    // Distinct in pg_stat_activity, so a slow query can be attributed to the console
+    // rather than blamed on the app.
+    application_name: 'liveattendance-console',
+  });
+
+  pool.on('error', (err) => {
+    onError?.(err);
+  });
+
+  return pool;
+}
+
 export type Pool = pg.Pool;
 export type PoolClient = pg.PoolClient;

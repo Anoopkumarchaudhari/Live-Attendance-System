@@ -257,4 +257,33 @@ warning until it is filled in.
 - `NATIONAL_HOLIDAYS` holds the three gazetted fixed-date holidays only. Festival
   dates are lunar and regional; seeding guesses would put wrong holidays on real
   calendars and change `day_status`.
-- `DEV_CONSOLE_PASSWORD_HASH` is a placeholder until Phase 10.
+- `DEV_CONSOLE_PASSWORD_HASH` is left as an unusable placeholder by
+  `make-dev-env.mjs`. The developer console is built; generate real credentials with
+  `node scripts/make-console-credentials.mjs` when you want to use it. Until then the
+  console simply refuses every sign-in.
+
+## The developer console
+
+Served at `/ctrl/{DEV_CONSOLE_PATH}` — the one cross-tenant surface in the product.
+
+```bash
+node scripts/make-console-credentials.mjs   # prints the .env block + an otpauth:// URI
+```
+
+It shows every company, its owner, its headcount, a graph of check-ins and check-outs
+across all tenants, and a change log; it can activate, deactivate and soft-delete a
+company. **It cannot read attendance, punches or pay** — not by convention, but because
+it connects as `liveattendance_ro`, which has no `GRANT` on those tables. Migration 0022
+adds the three things it *can* read; `apps/api/tests/devConsole.test.ts` asserts the rest
+fails with `42501`.
+
+Four layers guard it: argon2 password, TOTP second factor, an optional IP allow-list
+(`DEV_CONSOLE_IP_ALLOWLIST`), and a 5-failure lockout. Sessions are in memory, bound to
+the address that created them, 30-minute idle and 8-hour absolute — so a restart signs
+everybody out. The hidden path is a filter to keep it out of scanner logs, not a control;
+a wrong segment is a 404 rather than a 403 so it cannot be probed.
+
+**Honest note, carried from the spec:** under the v1 bring-your-own-database model this
+console *architecturally could not* read tenant records. It can now. The guarantee is
+access control, not architecture — so the privacy policy must describe what it can
+actually see.

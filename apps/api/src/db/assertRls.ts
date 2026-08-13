@@ -32,6 +32,13 @@ export const TENANT_TABLES = [
    * the rest.
    */
   'push_subscriptions',
+  /*
+   * Holds only per-company counts, and is checked here anyway. It is the one table the
+   * developer console reads across every tenant, so it is exactly the table where a
+   * dropped policy would be least likely to be noticed — the console is SUPPOSED to see
+   * all of it, and only the app's own access would have quietly widened.
+   */
+  'activity_daily',
 ] as const;
 
 export interface RlsCheckResult {
