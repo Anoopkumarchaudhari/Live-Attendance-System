@@ -11,6 +11,7 @@ import {
   OtpRequestBody,
   OtpVerifyBody,
   OwnerLoginRequest,
+  OwnerLoginVerifyRequest,
   ResetPasswordRequest,
   type OtpPurpose,
 } from '@liveattendance/shared';
@@ -43,7 +44,9 @@ import {
   SESSION_HINT_COOKIE_NAME,
   sessionHintCookieOptions,
   signAccessToken,
+  signMfaToken,
   signRefreshToken,
+  verifyMfaToken,
   verifyRefreshToken,
   TokenError,
 } from '../services/token.service.js';
@@ -96,6 +99,36 @@ function invalidCredentials(): AppError {
 export async function authRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
   const { pool, env, mailer, companyCache, storage } = opts;
   const isProduction = env.NODE_ENV === 'production';
+
+  /**
+   * Reads the receipt the first leg issued, or refuses.
+   *
+   * A MISSING OR STALE TICKET IS ANSWERED LIKE A WRONG CODE — same status, same shape —
+   * because the alternative tells a caller holding only an email address that the
+   * address is real and that somebody is mid-sign-in on it. The one thing worth saying
+   * plainly is that the step has expired, since that is a fact about their own attempt
+   * and the fix ("start again") is not otherwise guessable.
+   *
+   * `kind` is checked, so an owner's ticket cannot be spent on the delegate leg. The
+   * account it names is checked by the caller, against the row it resolved.
+   */
+  function readMfaTicket(token: string, kind: 'owner' | 'delegate') {
+    let ticket;
+    try {
+      ticket = verifyMfaToken(env.JWT_SECRET, token);
+    } catch (e) {
+      if (e instanceof TokenError && e.reason === 'expired') {
+        throw new AppError(
+          401,
+          'MFA_EXPIRED',
+          'That sign-in step has expired. Enter your password again to get a new code.',
+        );
+      }
+      throw invalidCredentials();
+    }
+    if (ticket.kind !== kind) throw invalidCredentials();
+    return ticket;
+  }
 
   /** Reads the credential row for an email inside a proper tenant transaction. */
   async function findUser(
@@ -425,6 +458,16 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
 
     return reply.status(200).send({
       mfaRequired: true,
+      /*
+       * THE PASSWORD'S RECEIPT, and the only place it is ever issued. The second leg
+       * refuses to run without one, which is what puts argon2 back on the sign-in path:
+       * before this, a code obtained from /auth/otp/request was the whole credential.
+       */
+      mfaToken: signMfaToken(env.JWT_SECRET, {
+        sub: user.id,
+        companyId,
+        kind: 'owner',
+      }),
       expiresIn: otp.expiresIn,
       resendAfter: otp.resendAfter,
     });
@@ -432,7 +475,8 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
 
   /** Second leg of owner login: exchange a verified OTP for the token pair. */
   fastify.post('/auth/login/owner/verify', { config: { rateLimit: LOGIN_LIMIT } }, async (req, reply) => {
-    const body = OtpVerifyBody.parse({ ...(req.body as object), purpose: 'login' });
+    const body = OwnerLoginVerifyRequest.parse(req.body);
+    const ticket = readMfaTicket(body.mfaToken, 'owner');
 
     const { rows: directory } = await pool.query<{ company_id: string }>(
       `SELECT company_id FROM owner_directory WHERE email = $1`,
@@ -440,6 +484,13 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     );
     const companyId = directory[0]?.company_id;
     if (!companyId) throw invalidCredentials();
+
+    /*
+     * The ticket must name the account this request is for. Checked BEFORE the code is
+     * spent, so a mismatched pair does not consume one of the five attempts on a
+     * challenge belonging to somebody else.
+     */
+    if (ticket.companyId !== companyId) throw invalidCredentials();
 
     const result = await verifyOtp(pool, env.OTP_PEPPER, body.email, 'login', body.code);
     if (!result.ok) {
@@ -454,6 +505,9 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
 
     const user = await findUser(companyId, body.email, 'owner');
     if (!user) throw invalidCredentials();
+
+    // The ticket was issued for THIS row, not merely for this company.
+    if (ticket.sub !== user.id) throw invalidCredentials();
 
     const accessToken = await establishSession(reply, req, user, companyId);
     return {
@@ -866,7 +920,18 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       );
     }
 
-    return { mfaRequired: true, expiresIn: otp.expiresIn, resendAfter: otp.resendAfter };
+    return {
+      mfaRequired: true,
+      // As on the owner leg: the receipt for the password, without which the verify
+      // route refuses to run. See readMfaTicket.
+      mfaToken: signMfaToken(env.JWT_SECRET, {
+        sub: row.id,
+        companyId: row.company_id,
+        kind: 'delegate',
+      }),
+      expiresIn: otp.expiresIn,
+      resendAfter: otp.resendAfter,
+    };
   });
 
   fastify.post(
@@ -874,8 +939,16 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     { config: { rateLimit: LOGIN_LIMIT } },
     async (req, reply) => {
       const body = DelegateLoginVerifyRequest.parse(req.body);
+      const ticket = readMfaTicket(body.mfaToken, 'delegate');
+
       const row = await findDelegate(body.username);
       if (!row || !row.is_active) throw invalidCredentials();
+
+      // Checked before the code is spent, so a mismatched pair cannot burn an attempt
+      // on a challenge belonging to somebody else.
+      if (ticket.sub !== row.id || ticket.companyId !== row.company_id) {
+        throw invalidCredentials();
+      }
 
       const company = await loadCompany(pool, companyCache, row.company_id, {
         skipCache: true,

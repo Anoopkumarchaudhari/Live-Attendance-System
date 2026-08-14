@@ -8,6 +8,8 @@ import {
   type MapMouseEvent,
 } from "@vis.gl/react-google-maps";
 import { env } from "../../lib/env";
+import { useOptionalPermission } from "../ui/PermissionDialog";
+import { currentPosition } from "../../lib/geolocate";
 
 /**
  * §8.7 rule 3 — the office centre, set on a map.
@@ -46,6 +48,8 @@ export function GeofencePicker({
 }) {
   const [locating, setLocating] = useState(false);
   const [locateError, setLocateError] = useState<string | null>(null);
+  /** Optional so this renders outside a console layout — /preview, and any future harness. */
+  const permission = useOptionalPermission();
 
   const hasKey = env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY.length > 0;
   const centre =
@@ -56,34 +60,44 @@ export function GeofencePicker({
   /**
    * "Use my current location" — the common case, because the owner is usually
    * standing in the office when they set this up.
+   *
+   * THROUGH `currentPosition` AND THE PERMISSION GUARD rather than a bare
+   * `getCurrentPosition`. This used to be the one geolocation call in the app that dead-ended
+   * on a refusal: it told the owner to drop a pin instead, which works, but it also meant
+   * that an owner who had blocked location for this site — and could therefore not punch
+   * either — was never told there was a switch to fix. Now the same dialog their staff get
+   * appears here, and the fence is set from their real position when they allow it.
+   *
+   * The map fallback stays exactly as it was for everything that is NOT a refusal: a bad
+   * signal indoors is not something a permission dialog can help with.
    */
-  const useCurrentLocation = () => {
-    if (!("geolocation" in navigator)) {
-      setLocateError("This device cannot report its location.");
-      return;
-    }
+  const useCurrentLocation = async () => {
     setLocating(true);
     setLocateError(null);
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        onChange({
-          // Six decimals is ~0.11 m — far finer than the fence and than GPS itself.
-          // Storing the full float would put meaningless precision in the audit log.
-          lat: Number(position.coords.latitude.toFixed(6)),
-          lng: Number(position.coords.longitude.toFixed(6)),
-        });
-        setLocating(false);
-      },
-      (error) => {
-        setLocateError(
-          error.code === error.PERMISSION_DENIED
-            ? "Location permission was refused. Drop a pin on the map instead, or type the coordinates."
-            : "Could not get a location fix. Drop a pin on the map instead.",
-        );
-        setLocating(false);
-      },
-      { enableHighAccuracy: true, timeout: 15_000 },
-    );
+    try {
+      const position = permission
+        ? await permission.guard("location", () => currentPosition())
+        : await currentPosition();
+      onChange({
+        // Six decimals is ~0.11 m — far finer than the fence and than GPS itself.
+        // Storing the full float would put meaningless precision in the audit log.
+        lat: Number(position.coords.latitude.toFixed(6)),
+        lng: Number(position.coords.longitude.toFixed(6)),
+      });
+    } catch (err) {
+      /*
+       * `currentPosition` has already turned every one of these into a sentence written for
+       * a person — permission, no fix, timeout, no geolocation at all — so it is shown as
+       * it stands rather than replaced. The one thing added is what to do on THIS screen,
+       * which the shared helper cannot know about.
+       */
+      setLocateError(
+        `${err instanceof Error ? err.message : "Could not get a location fix."} You can ` +
+          `also drop a pin on the map, or type the coordinates below.`,
+      );
+    } finally {
+      setLocating(false);
+    }
   };
 
   const setPoint = useCallback(
@@ -147,7 +161,7 @@ export function GeofencePicker({
       <div className="flex flex-wrap items-end gap-3">
         <button
           type="button"
-          onClick={useCurrentLocation}
+          onClick={() => void useCurrentLocation()}
           disabled={locating}
           className="btn btn-secondary"
         >

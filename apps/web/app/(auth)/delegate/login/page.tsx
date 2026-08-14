@@ -30,16 +30,23 @@ export default function DelegateLoginPage() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
+  /**
+   * The receipt the password step hands back, carried to the code step. In state, not
+   * storage: it is worth nothing without a code of the same age, and a reload correctly
+   * sends the person back to the password.
+   */
+  const [mfaToken, setMfaToken] = useState('');
   const [pending, setPending] = useState(false);
 
   const submitCredentials = async (event: React.FormEvent) => {
     event.preventDefault();
     setPending(true);
     await alert.run(async () => {
-      await apiFetch('/auth/login/delegate', {
+      const result = await apiFetch<{ mfaToken: string }>('/auth/login/delegate', {
         method: 'POST',
         body: { username, password },
       });
+      setMfaToken(result.mfaToken);
       setStage('code');
     });
     setPending(false);
@@ -51,7 +58,7 @@ export default function DelegateLoginPage() {
     await alert.run(async () => {
       const result = await apiFetch<{ accessToken: string }>(
         '/auth/login/delegate/verify',
-        { method: 'POST', body: { username, code } },
+        { method: 'POST', body: { username, code, mfaToken } },
       );
       /*
        * Held in memory, exactly as the other consoles hold theirs — never in
@@ -75,6 +82,8 @@ export default function DelegateLoginPage() {
             onBack={() => {
               setStage('credentials');
               setCode('');
+              // The old attempt's receipt must not survive to be paired with a new code.
+              setMfaToken('');
             }}
           />
         }

@@ -2,9 +2,11 @@ import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
 import {
   ACCESS_TOKEN_TTL_SECONDS,
+  MFA_TOKEN_TTL_SECONDS,
   ONBOARDING_TOKEN_TTL_SECONDS,
   REFRESH_TOKEN_TTL_SECONDS,
   AccessTokenClaims,
+  MfaTokenClaims,
   OnboardingTokenClaims,
   RefreshTokenClaims,
 } from '@liveattendance/shared';
@@ -48,6 +50,12 @@ export interface OnboardingPayload {
   step: number;
 }
 
+export interface MfaPayload {
+  sub: string;
+  companyId: string;
+  kind: 'owner' | 'delegate';
+}
+
 export class TokenError extends Error {
   constructor(
     message: string,
@@ -77,6 +85,20 @@ export function signRefreshToken(
     expiresIn: REFRESH_TOKEN_TTL_SECONDS,
   });
   return { token, jti, expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000) };
+}
+
+/**
+ * The receipt for a password that has already been accepted.
+ *
+ * Short-lived by construction — it expires with the code it accompanies — and worth
+ * nothing on its own: `typ` is 'mfa', so every other verify in this file rejects it.
+ */
+export function signMfaToken(secret: string, payload: MfaPayload): string {
+  return jwt.sign({ ...payload, typ: 'mfa' }, secret, {
+    algorithm: ALGORITHM,
+    issuer: ISSUER,
+    expiresIn: MFA_TOKEN_TTL_SECONDS,
+  });
 }
 
 export function signOnboardingToken(secret: string, payload: OnboardingPayload): string {
@@ -128,6 +150,12 @@ export function verifyRefreshToken(secret: string, token: string): RefreshPayloa
   const parsed = RefreshTokenClaims.safeParse(verify(secret, token));
   if (!parsed.success) throw new TokenError('Not a refresh token', 'invalid');
   return { sub: parsed.data.sub, companyId: parsed.data.companyId, jti: parsed.data.jti };
+}
+
+export function verifyMfaToken(secret: string, token: string): MfaPayload {
+  const parsed = MfaTokenClaims.safeParse(verify(secret, token));
+  if (!parsed.success) throw new TokenError('Not an MFA token', 'invalid');
+  return { sub: parsed.data.sub, companyId: parsed.data.companyId, kind: parsed.data.kind };
 }
 
 export function verifyOnboardingToken(secret: string, token: string): OnboardingPayload {

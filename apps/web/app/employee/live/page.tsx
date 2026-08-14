@@ -8,6 +8,7 @@ import { Drawer } from "../../../components/ui/Drawer";
 import { Button, Card } from "../../../components/ui/primitives";
 import { useFaceGate } from "../../../components/attendance/useFaceGate";
 import { useAlert } from "../../../components/ui/AlertDialog";
+import { usePermission } from "../../../components/ui/PermissionDialog";
 import { authedFetch, useApi } from "../../../lib/useApi";
 import { uploadPunchPhoto } from "../../../lib/punchPhoto";
 import { currentPosition } from "../../../lib/geolocate";
@@ -106,6 +107,17 @@ export default function EmployeeLivePage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   /**
+   * The second ask, for a permission somebody blocked by mistake.
+   *
+   * Location is the one that matters here: refuse it once — in a native dialog that appears
+   * under a thumb already moving towards CHECK IN — and the browser never asks again. The
+   * punch then fails instantly, for the rest of that person's employment, with a sentence
+   * about browser settings. `guard` turns that into a dialog that explains, offers the
+   * prompt again, and resumes the punch the moment the switch is flipped.
+   */
+  const permission = usePermission();
+
+  /**
    * The face gate. Verifies against the photo on the profile, in 'face' mode only.
    *
    * Passed UNDEFINED while /me/rules is still in flight rather than coerced to false —
@@ -165,8 +177,15 @@ export default function EmployeeLivePage() {
      * fix the watch below already has, rather than demanding a fresh one: on a late
      * check-in the punch happens a minute after the tap, and a cold high-accuracy fix
      * inside fifteen seconds is exactly the request that fails.
+     *
+     * WRAPPED IN `permission.guard`, which is what makes a refusal RECOVERABLE. A readable
+     * sentence about browser settings was still a dead end: the browser will not prompt
+     * again, so somebody who tapped Block once could never punch from this device. The
+     * guard checks the standing before spending twenty seconds on a fix that cannot
+     * arrive, shows the way to the switch, and re-runs this line — not the whole punch —
+     * the instant the permission is granted.
      */
-    const position = await currentPosition();
+    const position = await permission.guard("location", () => currentPosition());
 
     /**
      * The face check sits BETWEEN the location fix and the punch.

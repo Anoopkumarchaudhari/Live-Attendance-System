@@ -22,7 +22,45 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 
 async function plugin(fastify: FastifyInstance): Promise<void> {
   await fastify.register(rateLimit, {
-    global: false,
+    /**
+     * ON BY DEFAULT, keyed per user — because the alternative was 66 authenticated
+     * routes with no ceiling at all, several of which run multi-month aggregations.
+     * With PG_POOL_MAX at 20 and a 10-second statement timeout, one signed-in account
+     * looping an expensive report can hold every connection in the pool, and every
+     * other tenant waits behind it.
+     *
+     * Per-route `config.rateLimit` still wins, which is what keeps the tight limits
+     * below (and the punch limiter) exactly as they were. This is the floor under the
+     * routes nobody remembered to give one.
+     *
+     * DELIBERATELY GENEROUS. It is a runaway-loop backstop, not a quota: 240/minute is
+     * far above any console session and far below what it takes to starve the pool.
+     * The statement timeout remains the real defence against a single slow query.
+     */
+    global: true,
+    max: 240,
+    timeWindow: 60_000,
+    keyGenerator: (req: FastifyRequest) => req.tenant?.userId ?? `ip:${req.ip}`,
+
+    /**
+     * 'preHandler', NOT the default 'onRequest' — and without this every per-user
+     * limiter in this file is a per-IP one wearing the wrong name.
+     *
+     * `req.tenant` is populated by the auth preHandler. On 'onRequest' the limiter runs
+     * BEFORE that, so `byUser` found no tenant and silently took its `ip:` fallback:
+     * the punch limiter, written specifically so a factory behind one NAT is not
+     * throttled at 09:00, was keyed by exactly the address it was built to ignore. The
+     * fallback hid it — the limits still worked, just on the wrong key.
+     *
+     * The plugin PUSHES its handler onto a route's existing preHandler array
+     * (addRouteRateHook), so ordering is right by construction: `requireApproved` runs,
+     * then the limiter reads the tenant it established.
+     *
+     * The cost is that a rejected request has had its body parsed and its auth resolved
+     * before being turned away. Worth it: the routes where cheap early rejection matters
+     * most are the unauthenticated ones, and those are IP-keyed either way.
+     */
+    hook: 'preHandler',
     // Uniform error shape: the envelope is the same as every other error, and the
     // message says what to do next rather than scolding.
     errorResponseBuilder: (_req, context) => ({

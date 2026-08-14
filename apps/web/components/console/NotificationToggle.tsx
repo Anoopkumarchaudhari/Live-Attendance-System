@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { RAIL_ICON, RAIL_ROW } from "./railRow";
 import { disablePush, enablePush, pushState, type PushState } from "../../lib/push";
+import { useOptionalPermission } from "../ui/PermissionDialog";
 
 /**
  * The switch that decides whether this phone buzzes.
@@ -28,7 +29,10 @@ import { disablePush, enablePush, pushState, type PushState } from "../../lib/pu
  *   unavailable  this deployment has no VAPID keypair. Nothing the person can do, so the
  *                row is not rendered at all rather than teasing a control that cannot work.
  *   blocked      permission was refused. A switch here would be a lie — the browser will
- *                not ask again — so it becomes a sentence pointing at the address bar.
+ *                not ask again — so it becomes a BUTTON that opens the recovery dialog:
+ *                the sentence pointing vaguely at the address bar was true and useless,
+ *                because the route to that setting is different on every device in the
+ *                building. See components/ui/PermissionDialog.
  */
 export function NotificationToggle({ sheet = false }: { sheet?: boolean }) {
   /*
@@ -41,6 +45,8 @@ export function NotificationToggle({ sheet = false }: { sheet?: boolean }) {
    */
   const [state, setState] = useState<PushState | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Optional: this row is rendered inside both console shells, but not only there. */
+  const permission = useOptionalPermission();
 
   useEffect(() => {
     let cancelled = false;
@@ -68,6 +74,23 @@ export function NotificationToggle({ sheet = false }: { sheet?: boolean }) {
     setBusy(false);
   };
 
+  /**
+   * The way back from a refusal.
+   *
+   * `enablePush` cannot do this on its own: `requestPermission()` on a blocked origin
+   * resolves 'denied' without showing anything, so the switch would flicker and stay off.
+   * The dialog asks again where asking still works, names the setting otherwise, and
+   * resolves true once permission is actually granted — at which point this can go
+   * straight on and subscribe, with no second tap.
+   */
+  const unblock = async () => {
+    if (!permission) return;
+    if (!(await permission.reask("notifications"))) return;
+    setBusy(true);
+    setState(await enablePush().catch(() => pushState().catch(() => null)));
+    setBusy(false);
+  };
+
   // Nothing to offer and nothing to explain: this deployment cannot send at all.
   if (state === null || state === "unavailable") return null;
 
@@ -81,7 +104,11 @@ export function NotificationToggle({ sheet = false }: { sheet?: boolean }) {
         // one action that fixes the common case.
         "Install the app to your home screen to get notifications here."
       : state === "blocked"
-        ? "Notifications are blocked for this site. Allow them in your browser settings, then come back."
+        ? permission
+          ? // The steps are in the dialog the button opens, written for this device. Saying
+            // them here as well would be two sets of instructions to keep in step.
+            "Notifications are blocked for this app. Tap Fix to allow them again."
+          : "Notifications are blocked for this site. Allow them in your browser settings, then come back."
         : on
           ? "Requests and decisions arrive on this device, even when the app is closed."
           : "Get told about requests and decisions without opening the app.";
@@ -138,6 +165,24 @@ export function NotificationToggle({ sheet = false }: { sheet?: boolean }) {
               }`}
               aria-hidden="true"
             />
+          </button>
+        )}
+
+        {/*
+         * A BUTTON WHERE THE SWITCH CANNOT GO.
+         *
+         * A switch here would be a lie — flipping it does nothing, because the browser will
+         * not ask a blocked origin again. This is the one control that CAN change the
+         * outcome, so it takes the switch's place rather than sitting beside a dead one.
+         */}
+        {state === "blocked" && permission && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void unblock()}
+            className="btn btn-secondary btn-sm shrink-0"
+          >
+            Fix
           </button>
         )}
       </div>

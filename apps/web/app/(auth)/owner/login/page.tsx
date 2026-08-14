@@ -22,6 +22,14 @@ export default function OwnerLoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
+  /**
+   * The receipt the password step hands back, carried to the code step.
+   *
+   * IN STATE, NOT STORAGE. It lives exactly as long as this form does — a reload sends
+   * the person back to the password, which is correct: the ticket only means anything
+   * alongside a code that is also ten minutes old.
+   */
+  const [mfaToken, setMfaToken] = useState('');
   const alert = useAlert();
   const [pending, setPending] = useState(false);
 
@@ -29,7 +37,11 @@ export default function OwnerLoginPage() {
     event.preventDefault();
     setPending(true);
     try {
-      await apiFetch('/auth/login/owner', { method: 'POST', body: { email, password } });
+      const result = await apiFetch<{ mfaToken: string }>('/auth/login/owner', {
+        method: 'POST',
+        body: { email, password },
+      });
+      setMfaToken(result.mfaToken);
       setStage('code');
     } catch (err) {
       alert.showError(err);
@@ -42,7 +54,10 @@ export default function OwnerLoginPage() {
     event.preventDefault();
     setPending(true);
     try {
-      await apiFetch('/auth/login/owner/verify', { method: 'POST', body: { email, code } });
+      await apiFetch('/auth/login/owner/verify', {
+        method: 'POST',
+        body: { email, code, mfaToken },
+      });
       // A full navigation rather than a client push: the console is a different
       // layout tree and this is the moment the session cookie starts mattering.
       window.location.assign('/owner/dashboard');
@@ -65,7 +80,10 @@ export default function OwnerLoginPage() {
             onBack={() => {
               setStage('credentials');
               setCode('');
-                      }}
+              // Going back means signing in again from the password, so the receipt
+              // for the old attempt must not survive to be paired with a new code.
+              setMfaToken('');
+            }}
           />
         }
       >

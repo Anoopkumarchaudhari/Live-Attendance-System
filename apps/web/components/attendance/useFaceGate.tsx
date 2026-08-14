@@ -6,6 +6,8 @@ import { useRouter } from "next/navigation";
 import type { Route } from "next";
 import { authedFetch } from "../../lib/useApi";
 import { prefetchFaceEngine, type FaceVerdict } from "../../lib/face";
+import { useOptionalPermission } from "../ui/PermissionDialog";
+import { PermissionBlockedError } from "../../lib/permissions";
 import type { ScanResult } from "./FaceScanner";
 
 /**
@@ -119,6 +121,15 @@ export function useFaceGate(options: {
 }): FaceGate {
   const { required, profileHref } = options;
   const router = useRouter();
+
+  /**
+   * The camera's second ask. Optional so /preview, which has no provider, still renders.
+   *
+   * Consulted at the LAST possible moment — see `guard` — because in 'location' mode there
+   * is no camera in this flow at all, and a company that has switched face checks off must
+   * never be shown a dialog about a permission its punch does not use.
+   */
+  const permission = useOptionalPermission();
 
   const [state, setState] = useState<FaceState | null>(null);
   const [mode, setMode] = useState<"verify" | null>(null);
@@ -290,6 +301,24 @@ export function useFaceGate(options: {
        */
       if (found.enrolled && found.descriptor) {
         setBlocked(null);
+
+        /*
+         * THE CAMERA IS CLEARED BEFORE THE SCANNER OPENS, not by it.
+         *
+         * A camera somebody blocked by accident makes the scanner a dialog that loads an
+         * engine, warms it up, and then says "permission was refused" — the person watches
+         * a progress state for several seconds to be told the thing could never have
+         * worked. Asking here means the recovery dialog is the FIRST thing they see, and a
+         * permission they then allow leads straight into a scan.
+         *
+         * It only ever interrupts on a standing of 'denied' — a first-time punch still gets
+         * the browser's own prompt from inside the scanner, where the video is already on
+         * screen to explain what is being asked for.
+         */
+        if (permission && !(await permission.ensure("camera"))) {
+          throw new PermissionBlockedError("camera");
+        }
+
         return new Promise<void>((resolve, reject) => {
           pending.current = { run, resolve, reject };
           setDirection(which);
@@ -322,7 +351,7 @@ export function useFaceGate(options: {
        */
       await run({});
     },
-    [required, loadFace, router, profileHref],
+    [required, loadFace, router, profileHref, permission],
   );
 
   const onVerified = useCallback(

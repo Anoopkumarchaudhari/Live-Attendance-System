@@ -58,6 +58,32 @@ const EnvSchema = z.object({
   API_PORT: z.coerce.number().int().min(1).max(65535).default(4000),
   WEB_ORIGIN: z.string().url(),
 
+  /**
+   * WHICH HOPS MAY REWRITE `req.ip` — and therefore which addresses the IP-keyed
+   * controls actually see.
+   *
+   * NEVER `true`. That tells proxy-addr to trust every hop, which makes `req.ip` the
+   * LEFTMOST entry of `X-Forwarded-For` — a header the client writes. Both documented
+   * reverse proxies APPEND rather than overwrite (Caddy's `reverse_proxy`, nginx's
+   * `$proxy_add_x_forwarded_for`), so a client-supplied value survives as the leftmost
+   * entry and wins. Everything keyed by address then becomes a header the attacker
+   * controls: every `byIp` rate limit, the developer console's allow-list, its per-address
+   * lockout, and its session IP-binding.
+   *
+   * 'loopback' is the default because §11's deployment runs Caddy, Next and the API on
+   * one box with the API on 127.0.0.1. proxy-addr walks the chain inward from the socket
+   * while addresses are trusted and stops at the first that is not — so the real client
+   * address that Caddy appended terminates the walk, and anything the client wrote sits
+   * further out and is never reached. That holds whether or not the proxy also overwrites,
+   * which is why this alone closes the hole.
+   *
+   * Set explicitly (a comma-separated list of addresses or CIDRs) when the API sits behind
+   * a proxy on a non-loopback address — a Docker bridge, say. Getting it too NARROW makes
+   * every caller look like the proxy and share one rate-limit bucket, which is visible and
+   * annoying; too WIDE silently restores the bypass. Err narrow.
+   */
+  TRUST_PROXY: z.string().min(1).default('loopback'),
+
   DATABASE_URL: postgresUrl('DATABASE_URL'),
   MIGRATION_DATABASE_URL: postgresUrl('MIGRATION_DATABASE_URL'),
   PG_POOL_MAX: z.coerce.number().int().min(1).max(500).default(20),

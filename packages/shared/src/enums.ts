@@ -79,6 +79,21 @@ export const OTP_PURPOSE = [
   'email_change',
 ] as const;
 
+/**
+ * The purposes a CALLER may name at /auth/otp/request. A strict subset of the above,
+ * and the difference is 'login'.
+ *
+ * A login code is issued by the login routes themselves, AFTER a password has been
+ * checked. Letting an unauthenticated caller ask for one directly meant a challenge
+ * could exist that no password had ever been verified against — and since a challenge
+ * is matched on email and purpose alone, the second leg of the owner sign-in accepted
+ * it. The password stopped being on the path at all.
+ *
+ * 'email_change' is absent for the same reason from the other direction: nothing issues
+ * it yet, and a purpose nobody sends should not be reachable from outside.
+ */
+export const PUBLIC_OTP_PURPOSE = ['signup', 'password_change'] as const;
+
 export const CompanyStatus = z.enum(COMPANY_STATUS);
 export const UserRole = z.enum(USER_ROLE);
 export const UserStatus = z.enum(USER_STATUS);
@@ -92,6 +107,7 @@ export const AnnouncementAudience = z.enum(ANNOUNCEMENT_AUDIENCE);
 export const SessionRole = z.enum(SESSION_ROLE);
 export const DelegateArea = z.enum(DELEGATE_AREAS);
 export const OtpPurpose = z.enum(OTP_PURPOSE);
+export const PublicOtpPurpose = z.enum(PUBLIC_OTP_PURPOSE);
 
 export type CompanyStatus = z.infer<typeof CompanyStatus>;
 export type UserRole = z.infer<typeof UserRole>;
@@ -106,6 +122,7 @@ export type AnnouncementAudience = z.infer<typeof AnnouncementAudience>;
 export type SessionRole = z.infer<typeof SessionRole>;
 export type DelegateArea = z.infer<typeof DelegateArea>;
 export type OtpPurpose = z.infer<typeof OtpPurpose>;
+export type PublicOtpPurpose = z.infer<typeof PublicOtpPurpose>;
 
 /**
  * Statuses that count toward present_days in the payroll engine (§5.1). Half days

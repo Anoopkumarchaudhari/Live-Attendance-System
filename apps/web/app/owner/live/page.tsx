@@ -11,6 +11,7 @@ import { authedFetch, formatTime, useApi } from "../../../lib/useApi";
 import { uploadPunchPhoto } from "../../../lib/punchPhoto";
 import { currentPosition } from "../../../lib/geolocate";
 import { useFaceGate } from "../../../components/attendance/useFaceGate";
+import { usePermission } from "../../../components/ui/PermissionDialog";
 
 /**
  * §8.6 / DESIGN_PROMPT §6.2 — live attendance.
@@ -81,6 +82,9 @@ export default function LivePage() {
     profileHref: "/owner/profile",
   });
 
+  /** The same second ask their staff get — see the note on the employee Live page. */
+  const permission = usePermission();
+
   // §8.6: the live table refreshes every 30 seconds.
   useEffect(() => {
     const timer = setInterval(reload, 30_000);
@@ -88,9 +92,10 @@ export default function LivePage() {
   }, [reload]);
 
   async function punch(direction: "in" | "out", lateReason?: string) {
-    // Same helper the employee console punches through — see the note there. A geofence
-    // refusal an owner cannot read is the same dead end for them as for their staff.
-    const position = await currentPosition();
+    // Same helper and the same guard the employee console punches through — see the notes
+    // there. A blocked location an owner cannot recover is the same dead end for them as
+    // for their staff, and they are the person who has to explain it to everybody else.
+    const position = await permission.guard("location", () => currentPosition());
 
     await face.guard(direction, async ({ face: verdict, photo }) => {
       // Never throws, and never hangs — see uploadPunchPhoto. A failure returns null

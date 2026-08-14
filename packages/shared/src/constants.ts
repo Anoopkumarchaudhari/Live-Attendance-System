@@ -135,6 +135,14 @@ export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 export const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
 export const ONBOARDING_TOKEN_TTL_SECONDS = 30 * 60;
 
+/**
+ * How long the "password accepted, code sent" ticket lives — deliberately the same as
+ * the code it accompanies, because the two are halves of one step and expiring at
+ * different moments would strand somebody holding a code that is still valid and a
+ * ticket that is not.
+ */
+export const MFA_TOKEN_TTL_SECONDS = OTP_TTL_SECONDS;
+
 export const MAX_FAILED_LOGINS = 5;
 
 /** Per-user, never per-IP: a factory shares one NAT and an IP key locks out the site. */

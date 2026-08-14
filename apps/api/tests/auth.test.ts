@@ -541,7 +541,11 @@ describe('login', () => {
     const second = await h.inject({
       method: 'POST',
       url: '/api/auth/login/owner/verify',
-      payload: { email: 'owner@alpha.test', code: latestOtpFor(h, 'owner@alpha.test') },
+      payload: {
+        email: 'owner@alpha.test',
+        code: latestOtpFor(h, 'owner@alpha.test'),
+        mfaToken: first.json().mfaToken,
+      },
     });
 
     expect(second.statusCode, second.body).toBe(200);
@@ -652,6 +656,132 @@ describe('login', () => {
     await h.superuser.query(
       `UPDATE users SET failed_logins = 0, locked_until = NULL WHERE email = 'priya@alpha.test'`,
     );
+  });
+});
+
+/**
+ * THE PASSWORD MUST BE ON THE PATH.
+ *
+ * The owner sign-in is two legs, and for a while only the second one mattered: it took
+ * an email and a code, and a code for purpose 'login' could be had from the public
+ * /auth/otp/request by anybody who knew the address. Both halves of that are closed
+ * here, and both are asserted, because either one alone would leave the hole open.
+ */
+describe('the second leg cannot be reached without the first', () => {
+  /**
+   * The password leg, from a clean slate.
+   *
+   * The challenge rows go first because the 60-second resend cooldown is real and these
+   * tests sign the same owner in several times in a row — without this the second one
+   * gets a 429 about their inbox rather than the ticket it came for.
+   */
+  const passwordLeg = async (email: string) => {
+    await h.superuser.query(`DELETE FROM otp_challenges WHERE email = $1`, [email]);
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner',
+      payload: { email, password: OWNER_PASSWORD },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json().mfaToken as string;
+  };
+
+  it('refuses a code with no ticket, even when the code is correct', async () => {
+    // A genuine, current code — obtained the way the real flow obtains it.
+    await passwordLeg('owner@alpha.test');
+
+    const noTicket = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner/verify',
+      payload: { email: 'owner@alpha.test', code: latestOtpFor(h, 'owner@alpha.test') },
+    });
+    expect(noTicket.statusCode, noTicket.body).toBe(400);
+    expect(noTicket.json().error.code).toBe('VALIDATION_FAILED');
+    expect(noTicket.cookies.length).toBe(0);
+  });
+
+  it('refuses a forged ticket', async () => {
+    await passwordLeg('owner@alpha.test');
+
+    const forged = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner/verify',
+      payload: {
+        email: 'owner@alpha.test',
+        code: latestOtpFor(h, 'owner@alpha.test'),
+        // Structurally a JWT, signed by nobody who matters.
+        mfaToken: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ4In0.not-a-signature',
+      },
+    });
+    expect(forged.statusCode, forged.body).toBe(401);
+    expect(forged.json().error.code).toBe('INVALID_CREDENTIALS');
+    expect(forged.cookies.length).toBe(0);
+  });
+
+  /**
+   * The other half of the same hole: with 'login' reachable from the public request
+   * route, a challenge could exist that no password had ever been checked against.
+   */
+  it('will not issue a login code to a caller who just asks for one', async () => {
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/otp/request',
+      payload: { email: 'owner@alpha.test', purpose: 'login' },
+    });
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json().error.code).toBe('VALIDATION_FAILED');
+  });
+
+  /** A ticket for one account is not spendable on another's. */
+  it('refuses a ticket issued for somebody else', async () => {
+    const gamma = 'owner@gamma-mfa.test';
+    await signUpOwner(gamma, 'Gamma MFA Works');
+
+    const theirs = await passwordLeg(gamma);
+    await passwordLeg('owner@alpha.test');
+
+    const crossed = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/owner/verify',
+      payload: {
+        email: 'owner@alpha.test',
+        code: latestOtpFor(h, 'owner@alpha.test'),
+        mfaToken: theirs,
+      },
+    });
+    expect(crossed.statusCode, crossed.body).toBe(401);
+    expect(crossed.cookies.length).toBe(0);
+  });
+});
+
+/**
+ * `req.ip` IS A SECURITY VALUE, not a log field. Every IP-keyed control reads it: the
+ * login and OTP limiters here, and the developer console's allow-list and lockout.
+ * `trustProxy: true` made it the leftmost X-Forwarded-For entry, which the CLIENT
+ * writes — so a header defeated all of them at once.
+ */
+describe('a spoofed X-Forwarded-For cannot become req.ip', () => {
+  it('keeps the socket address when the client supplies a forwarded header', async () => {
+    const seen: string[] = [];
+    // 10.0.0.x is what the harness dials from, and it is not loopback — so under
+    // TRUST_PROXY=loopback the walk stops there and the header is never consulted.
+    for (let i = 0; i < 12; i += 1) {
+      const res = await h.inject({
+        method: 'POST',
+        url: '/api/auth/login/owner',
+        remoteAddress: '10.9.9.9',
+        headers: { 'x-forwarded-for': `203.0.113.${i}` },
+        payload: { email: 'nobody@nowhere.test', password: 'a-long-enough-password' },
+      });
+      seen.push(String(res.statusCode));
+    }
+
+    /*
+     * The limiter is 10 per IP per 15 minutes. If the header were honoured, each of
+     * these twelve would key to a different address and every one would be a 401.
+     * Reaching 429 is the assertion: all twelve landed in ONE bucket.
+     */
+    expect(seen).toContain('429');
   });
 });
 
@@ -877,7 +1007,7 @@ describe('the session hint cookie', () => {
     const second = await h.inject({
       method: 'POST',
       url: '/api/auth/login/owner/verify',
-      payload: { email, code: latestOtpFor(h, email) },
+      payload: { email, code: latestOtpFor(h, email), mfaToken: first.json().mfaToken },
     });
     expect(second.statusCode, second.body).toBe(200);
     expect(hint(second)?.value).toBe('owner');
@@ -1276,7 +1406,7 @@ describe('resetting your password from the console', () => {
     const second = await h.inject({
       method: 'POST',
       url: '/api/auth/login/owner/verify',
-      payload: { email, code: latestOtpFor(h, email) },
+      payload: { email, code: latestOtpFor(h, email), mfaToken: first.json().mfaToken },
     });
     expect(second.statusCode, second.body).toBe(200);
 

@@ -22,6 +22,7 @@ import {
   paintMesh,
   type ScanStage,
 } from "../attendance/FaceHud";
+import { useOptionalPermission } from "../ui/PermissionDialog";
 
 /**
  * Taking the profile photo — live, from the camera, and never from a file.
@@ -141,6 +142,20 @@ export function FaceCaptureDialog({
 
   const camera = useFaceCamera({ onFrame });
 
+  /**
+   * The way back from a refused camera — see the same pair in FaceScanner.
+   *
+   * It matters MORE here than there, which is not obvious. This dialog is where the photo
+   * a punch is matched against gets taken, so in face mode a camera blocked on this screen
+   * does not merely fail one capture: it leaves the person unenrolled, and an unenrolled
+   * person is sent back to this same screen every time they try to punch.
+   */
+  const permission = useOptionalPermission();
+
+  const fixCamera = async () => {
+    if (await permission?.reask("camera")) camera.retry();
+  };
+
   const capture = useCallback(async () => {
     const reading = usable.current;
     const shoot = takeShot.current;
@@ -249,6 +264,17 @@ export function FaceCaptureDialog({
               ? "Happy with it? Save it to your record, or take another."
               : (camera.error ?? message)}
           </p>
+
+          {/* Only for a refusal, which is the only camera failure a setting can undo. */}
+          {camera.denied && permission && !captured && (
+            <button
+              type="button"
+              onClick={() => void fixCamera()}
+              className="btn btn-primary btn-block mt-3"
+            >
+              Allow the camera
+            </button>
+          )}
 
           <p className="mt-3 text-label text-ink3">
             Taken here, on this device — there is no option to upload a file, because a

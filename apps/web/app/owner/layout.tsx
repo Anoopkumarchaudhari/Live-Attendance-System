@@ -1,6 +1,7 @@
 import { ConsoleShell } from '../../components/console/ConsoleShell';
 import { MotionProvider } from '../../components/motion/MotionProvider';
 import { AlertProvider } from '../../components/ui/AlertDialog';
+import { PermissionProvider } from '../../components/ui/PermissionDialog';
 
 /**
  * The signed-in owner console.
@@ -11,13 +12,20 @@ import { AlertProvider } from '../../components/ui/AlertDialog';
  * AlertProvider is OUTSIDE the shell so a failure can still be shown when the shell
  * itself is what failed to load, and so the window-level handlers for uncaught
  * rejections are installed for every page in the console rather than per screen.
+ *
+ * PermissionProvider is inside it for the reason given in the employee layout: a blocked
+ * location or camera is recovered before it is ever reported as an error. The owner needs
+ * it on more screens than their staff do — they punch from the same card, and they set the
+ * geofence from their own position.
  */
 export default function OwnerConsoleLayout({ children }: { children: React.ReactNode }) {
   return (
     <AlertProvider>
-      <MotionProvider>
-        <ConsoleShell>{children}</ConsoleShell>
-      </MotionProvider>
+      <PermissionProvider>
+        <MotionProvider>
+          <ConsoleShell>{children}</ConsoleShell>
+        </MotionProvider>
+      </PermissionProvider>
     </AlertProvider>
   );
 }

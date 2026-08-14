@@ -158,6 +158,20 @@ export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options):
     { config: { rateLimit: CONSOLE_LOGIN_LIMIT } },
     async (req, reply) => {
       if (!isAllowedIp(req.ip)) {
+        /*
+         * LOGGED WITH THE ADDRESS, because this refusal is otherwise undiagnosable.
+         *
+         * The caller is told nothing — 404, as though the route were not here — which is
+         * the point: an address that is not on the list should not learn what it failed
+         * to reach. But that leaves the operator staring at "Not found." with no way to
+         * discover which address was actually seen, and behind a reverse proxy that is
+         * very often not the one they put on the list. The answer belongs in the log,
+         * where only they can read it.
+         */
+        req.log.warn(
+          { ip: req.ip, allowlist: env.DEV_CONSOLE_IP_ALLOWLIST },
+          'developer console refused: address not on DEV_CONSOLE_IP_ALLOWLIST',
+        );
         // 404, not 403. An address that is not on the list should learn nothing about
         // what it failed to reach — as far as it is concerned this route is not here.
         throw new AppError(404, 'NOT_FOUND', 'Not found.');

@@ -11,6 +11,7 @@ import {
   type FaceVerdict,
 } from "../../lib/face";
 import { useFaceCamera, type Frame, type FrameOutcome } from "./useFaceCamera";
+import { useOptionalPermission } from "../ui/PermissionDialog";
 import {
   CornerBrackets,
   GreetingPill,
@@ -323,6 +324,28 @@ export function FaceScanner(props: FaceScannerProps) {
     needsDescriptor: () => wantDescriptor.current,
   });
 
+  /**
+   * The way out of a refused camera, when there is a provider to ask.
+   *
+   * Optional because this component is also rendered by /preview, which has no console
+   * layout around it. Without a provider the refusal still reads as a sentence — it just
+   * cannot be fixed from here, which is the previous behaviour rather than a regression.
+   */
+  const permission = useOptionalPermission();
+
+  /**
+   * ASK AGAIN, THEN START THE CAMERA AGAIN.
+   *
+   * Both halves matter. The dialog can get the permission granted, but this hook's start-up
+   * effect deliberately runs once — so nothing would happen until the person closed the
+   * scanner and pressed CHECK IN a second time, by which point most people have concluded
+   * the app does not work. `retry` is what makes "allow" and "the camera comes on" the same
+   * action.
+   */
+  const fixCamera = async () => {
+    if (await permission?.reask("camera")) camera.retry();
+  };
+
   useEffect(() => {
     if (camera.phase === "permission") setMessage("Allow camera access to continue.");
     if (camera.phase === "error" && camera.error) setMessage(camera.error);
@@ -463,6 +486,26 @@ export function FaceScanner(props: FaceScannerProps) {
               {result ? "Ready for the next person" : message}
             </p>
           </div>
+
+          {/*
+           * THE REFUSAL THAT CAN BE UNDONE, offered above the privacy note and above
+           * Cancel — because at this point in the dialog there is nothing else worth
+           * pressing, and the alternative is a person cancelling out of a punch they are
+           * entitled to make.
+           *
+           * Only for a refusal. A camera that is missing or already in use by another app
+           * gets its own sentence in the status line and no button, because no browser
+           * setting fixes either.
+           */}
+          {camera.denied && permission && !result && (
+            <button
+              type="button"
+              onClick={() => void fixCamera()}
+              className="btn btn-primary btn-block mt-3"
+            >
+              Allow the camera
+            </button>
+          )}
 
           {!result && (
             <p className="mt-3 text-label text-ink3">

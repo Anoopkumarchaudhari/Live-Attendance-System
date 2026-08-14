@@ -74,7 +74,11 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
         censor: '[redacted]',
       },
     },
-    trustProxy: true,
+    // Not `true`. See the TRUST_PROXY note in env.ts — trusting every hop hands
+    // `req.ip` to whoever writes the X-Forwarded-For header, and every IP-keyed
+    // control in this codebase (rate limits, the console allow-list, its lockout)
+    // is only as good as that value.
+    trustProxy: env.TRUST_PROXY,
   });
 
   const pool = createPool(env, (err) =>

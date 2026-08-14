@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Human } from "@vladmandic/human";
 import { loadFaceEngine, readFace, type FaceReading } from "../../lib/face";
+import { isPermissionDenial } from "../../lib/permissions";
 
 /**
  * The camera, the models, and the loop between them — in one place.
@@ -49,7 +50,26 @@ export interface FaceCamera {
   phase: CameraPhase;
   /** Set when phase is "error" — already worded for a person, not a log. */
   error: string | null;
+  /**
+   * Whether the error was a REFUSAL rather than a broken camera.
+   *
+   * Kept separate from `error` because the two need different offers: a device with no
+   * camera can only be given a sentence, whereas a blocked one can be recovered — the
+   * scanner puts the permission dialog behind this flag and calls `retry` when it comes
+   * back allowed.
+   */
+  denied: boolean;
   stop: () => void;
+  /**
+   * Start over — load, ask, and open the stream again.
+   *
+   * THE ONLY WAY BACK FROM A REFUSAL. The effect below runs once, on purpose: anything
+   * that re-ran it would tear down a working camera mid-scan. So a refusal that is
+   * afterwards fixed in browser settings needs an explicit second attempt, and without
+   * one the person is left holding a dialog whose camera will never start no matter what
+   * they change.
+   */
+  retry: () => void;
   /** A still from the current frame, JPEG, capped at 400px on the long edge. */
   snapshot: () => Promise<Blob | null>;
 }
@@ -98,6 +118,15 @@ export function useFaceCamera(options: {
 
   const [phase, setPhase] = useState<CameraPhase>("loading");
   const [error, setError] = useState<string | null>(null);
+  const [denied, setDenied] = useState(false);
+  /**
+   * Bumped by `retry`, and the ONLY dependency of the start-up effect that ever changes.
+   *
+   * A counter rather than a boolean so a second retry after a second refusal still counts
+   * as a change — with a flag, somebody who gets it wrong twice would press a button that
+   * does nothing.
+   */
+  const [attempt, setAttempt] = useState(0);
 
   const stop = useCallback(() => {
     running.current = false;
@@ -150,6 +179,12 @@ export function useFaceCamera(options: {
 
     void (async () => {
       try {
+        // Reset on a retry: the previous attempt's refusal must not still be on screen
+        // while this one is asking, or the dialog contradicts itself.
+        setPhase("loading");
+        setError(null);
+        setDenied(false);
+
         human.current = await loadFaceEngine();
         if (cancelled) return;
 
@@ -179,8 +214,16 @@ export function useFaceCamera(options: {
         if (cancelled) return;
         stop();
         setPhase("error");
+        /*
+         * A REFUSAL IS NOT A BROKEN CAMERA, and the flag is what lets the scanner offer the
+         * difference: the way out of a refusal is the browser's own setting, and the way out
+         * of a missing camera is another device. `isPermissionDenial` rather than a
+         * hand-rolled name check — see lib/permissions for the three shapes this arrives in.
+         */
+        const refused = isPermissionDenial(err);
+        setDenied(refused);
         setError(
-          err instanceof DOMException && err.name === "NotAllowedError"
+          refused
             ? "Camera permission was refused. This needs the camera to confirm who is in front of it."
             : "The camera could not be started on this device.",
         );
@@ -191,10 +234,12 @@ export function useFaceCamera(options: {
       cancelled = true;
       stop();
     };
-    // Both are useCallback([]) — stable for the life of the component, so this runs
-    // once. Anything that re-ran it would tear down a working camera mid-scan and ask
-    // for permission again.
-  }, [stop, snapshot]);
+    // `stop` and `snapshot` are useCallback([]) — stable for the life of the component — so
+    // the only thing that re-runs this is `retry` bumping the attempt. Anything else that
+    // re-ran it would tear down a working camera mid-scan and ask for permission again.
+  }, [stop, snapshot, attempt]);
 
-  return { video, human, phase, error, stop, snapshot };
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+
+  return { video, human, phase, error, denied, stop, retry, snapshot };
 }

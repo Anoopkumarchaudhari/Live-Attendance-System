@@ -113,7 +113,11 @@ async function signIn(username: string, password = DELEGATE_PASSWORD): Promise<s
   const second = await h.inject({
     method: 'POST',
     url: '/api/auth/login/delegate/verify',
-    payload: { username, code: latestOtpFor(h, theRow(rows, 'delegate email').email) },
+    payload: {
+      username,
+      code: latestOtpFor(h, theRow(rows, 'delegate email').email),
+      mfaToken: first.json().mfaToken,
+    },
   });
   expect(second.statusCode, second.body).toBe(200);
   return second.json().accessToken as string;

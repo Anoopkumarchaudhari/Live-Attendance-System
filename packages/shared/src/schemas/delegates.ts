@@ -72,6 +72,12 @@ export const DelegateLoginRequest = z.object({
 export const DelegateLoginVerifyRequest = z.object({
   username: DelegateUsername,
   code: z.string().regex(/^\d{6}$/, 'The code is six digits.'),
+  /**
+   * The ticket /auth/login/delegate issues once the password is accepted. See
+   * `MfaTokenClaims` — without it this leg asked for a username and a code, neither of
+   * which is a password, and a delegate can read a company's whole attendance history.
+   */
+  mfaToken: z.string().min(1),
 });
 
 export const Delegate = z.object({

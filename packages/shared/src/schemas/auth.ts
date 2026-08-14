@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { CompanyCode, Email, EmployeeCode, OtpCode, Password, Uuid } from './common.js';
-import { DelegateArea, OtpPurpose, SessionRole, UserRole, UserStatus } from '../enums.js';
+import { DelegateArea, PublicOtpPurpose, SessionRole, UserRole, UserStatus } from '../enums.js';
 
 /**
  * Owner logs in with email alone — the partial unique index users_owner_email_unique
@@ -21,15 +21,40 @@ export const EmployeeLoginRequest = z.object({
   companyCode: CompanyCode,
 });
 
+/**
+ * `PublicOtpPurpose`, not `OtpPurpose` — see the note on it. A caller may ask for a
+ * signup or password-reset code; a LOGIN code is issued by the login routes themselves,
+ * after a password has been checked, and must not be obtainable without one.
+ */
 export const OtpRequestBody = z.object({
   email: Email,
-  purpose: OtpPurpose,
+  purpose: PublicOtpPurpose,
 });
 
+/**
+ * Same restriction, and for a second reason: a challenge is consumed by five wrong
+ * guesses, so an unrestricted verify lets anybody burn a live login code belonging to
+ * somebody who is in the middle of signing in.
+ */
 export const OtpVerifyBody = z.object({
   email: Email,
-  purpose: OtpPurpose,
+  purpose: PublicOtpPurpose,
   code: OtpCode,
+});
+
+/**
+ * The second leg of the owner sign-in.
+ *
+ * THE `mfaToken` IS WHAT MAKES THIS A SECOND LEG rather than a first one. Without it
+ * this route took an email and a code, and a code could be had from /auth/otp/request
+ * by anyone — so a password was never checked anywhere on the path and the account's
+ * lockout never engaged. The ticket is issued by /auth/login/owner and only after
+ * argon2 has accepted the password, which is what binds the two halves together.
+ */
+export const OwnerLoginVerifyRequest = z.object({
+  email: Email,
+  code: OtpCode,
+  mfaToken: z.string().min(1),
 });
 
 /**
@@ -107,6 +132,27 @@ export const OnboardingTokenClaims = z.object({
   email: Email,
   step: z.number().int().min(1).max(4),
   typ: z.literal('onboarding'),
+});
+
+/**
+ * "This password was accepted; a code is on its way." Nothing more.
+ *
+ * IT AUTHORISES NOTHING ON ITS OWN. Every route below the sign-in demands an access
+ * token, and this is not one — `typ` is checked on every verify precisely so the three
+ * kinds cannot stand in for each other. Holding this without the emailed code gets you
+ * exactly as far as holding the password did, which is the point: it is the receipt for
+ * the factor already proved, so the second leg can tell a genuine continuation from a
+ * stranger arriving with a code and an email address.
+ *
+ * `sub` and `companyId` are re-checked against the account the second leg resolves, so
+ * a ticket for one account cannot be spent on another.
+ */
+export const MfaTokenClaims = z.object({
+  sub: Uuid,
+  companyId: Uuid,
+  /** Which sign-in issued it. An owner's ticket is not a delegate's. */
+  kind: z.enum(['owner', 'delegate']),
+  typ: z.literal('mfa'),
 });
 
 /**
