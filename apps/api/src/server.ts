@@ -17,6 +17,7 @@ import { createCompanyCache } from './services/company.service.js';
 import { createMailer, type Mailer } from './services/mail.service.js';
 import { createPush } from './services/push.service.js';
 import { createRulesCache } from './services/rules.service.js';
+import { createRedisBus, localBus } from './services/cacheBus.js';
 import { createStorage, type Storage } from './services/storage.service.js';
 import { startScheduler } from './jobs/scheduler.js';
 import { authRoutes } from './routes/auth.routes.js';
@@ -54,6 +55,7 @@ export interface BuildOverrides {
    */
   storage?: Storage;
 }
+
 
 export async function buildServer(env: Env, overrides: BuildOverrides = {}): Promise<BuildResult> {
   const app = Fastify({
@@ -111,12 +113,6 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
   });
   await app.register(cookie);
-  await app.register(rateLimitPlugin);
-  await app.register(tenantContextPlugin, {
-    pool,
-    statementTimeoutMs: env.PG_STATEMENT_TIMEOUT_MS,
-  });
-
   // Created here and passed down, never module scope. A per-company cache reachable
   // from module scope is invariant 10's failure mode: company B judged by company
   // A's row, silently.
@@ -124,6 +120,37 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
   // §6.7: an LRU keyed by company_id, created here and passed down. A module-level
   // singleton would judge one company by another's cutoffs, silently.
   const rulesCache = createRulesCache();
+
+  /**
+   * REDIS, AND ONLY WHEN THERE IS MORE THAN ONE OF THIS PROCESS.
+   *
+   * Two things stop being true the moment a second API instance exists, and both are
+   * silent: rate-limit counters are per-process, so the login ceiling doubles behind a
+   * round-robin; and a cache eviction reaches only the instance that took the write, so
+   * the other serves the previous rules for up to five minutes and derives real
+   * attendance against them. See cacheBus.ts.
+   *
+   * Unset is the supported single-instance mode, not a degraded one — `localBus` is a
+   * real implementation, and the in-process rate-limit store is exactly correct for one
+   * counter. `loadEnv` refuses the dangerous middle case before we get here.
+   *
+   * The caches are evicted here rather than replaced: nothing is READ from Redis, so a
+   * Redis outage costs cross-instance freshness and nothing else.
+   */
+  const redis = env.REDIS_URL
+    ? createRedisBus(env.REDIS_URL, app.log, (event) => {
+        if (event.kind === 'rules') rulesCache.delete(event.companyId);
+        else companyCache.delete(event.companyId);
+      })
+    : null;
+  const cacheBus = redis?.bus ?? localBus;
+
+  await app.register(rateLimitPlugin, redis ? { redis: redis.client } : {});
+  await app.register(tenantContextPlugin, {
+    pool,
+    statementTimeoutMs: env.PG_STATEMENT_TIMEOUT_MS,
+  });
+
   const storage = overrides.storage ?? createStorage(env);
   const mailer = overrides.mailer ?? createMailer(env, (msg) => app.log.info(msg));
 
@@ -162,11 +189,16 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
       await authRoutes(instance, { pool, env, mailer, companyCache, storage });
       await onboardingRoutes(instance, { pool, env, mailer, push, companyCache });
       await attendanceRoutes(instance, { writeRouter, rulesCache, storage, env });
-      await syncRoutes(instance, { db: outbox, pool });
-      await ownerRoutes(instance, { rulesCache, companyCache, storage, push, env });
+      await syncRoutes(instance, {
+        db: outbox,
+        pool,
+        instanceCount: env.API_INSTANCES,
+        ...(redis ? { redis: redis.client } : {}),
+      });
+      await ownerRoutes(instance, { rulesCache, companyCache, storage, push, env, cacheBus });
       await employeeRoutes(instance, { rulesCache, storage, push, env });
       await pushRoutes(instance, { push });
-      await devConsoleRoutes(instance, { consolePool, companyCache, env });
+      await devConsoleRoutes(instance, { consolePool, companyCache, env, cacheBus });
     },
     { prefix: '/api' },
   );
@@ -188,6 +220,8 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
         });
 
   app.addHook('onClose', async () => {
+    // Before the pool below: these are the only sockets that outlive a request.
+    await redis?.bus.close();
     scheduler?.stop();
     outbox.close();
     await pool.end();

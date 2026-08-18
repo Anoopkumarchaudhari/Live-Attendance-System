@@ -43,6 +43,18 @@ class FakeResponse {
   clone() {
     return new FakeResponse(this.body, { status: this.status, type: this.type });
   }
+
+  /** The console-home entry is stored as a plain text body and read back with .text(). */
+  async text() {
+    return this.body;
+  }
+
+  /** Used by the front-door fallback to send a launch to the cached console instead. */
+  static redirect(url: string, status = 302) {
+    const response = new FakeResponse('', { status });
+    (response as FakeResponse & { url?: string }).url = url;
+    return response;
+  }
 }
 
 /** A Cache stub keyed on request URL, which is what the real one does for GETs. */
@@ -505,5 +517,117 @@ describe('a slow navigation', () => {
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect((await pending).response?.body).toBe('/offline.html');
+  });
+});
+
+/**
+ * THE LANDING-PAGE BUG, and why it is worth this many assertions.
+ *
+ * The installed app's `start_url` is `/`, and `middleware.ts` turns that into the right
+ * console by reading the session hint cookie. That works — until this worker answers the
+ * navigation from its own cache, at which point nothing reaches the server and the
+ * middleware never runs. What the cache held for `/` was the LANDING PAGE, because that is
+ * what `/` returns to a signed-out browser and every user is signed out exactly once: on
+ * the visit before their first sign-in.
+ *
+ * So on a slow connection the app opened on the marketing page every single time, with a
+ * perfectly good session and a perfectly good cookie. It looked like a session bug and no
+ * amount of fixing the session could reach it.
+ */
+describe('the front door, which a cookie decides and this worker cannot read', () => {
+  let sw: Harness;
+
+  beforeEach(async () => {
+    sw = boot();
+    await sw.waitUntil('install');
+    await sw.waitUntil('activate');
+  });
+
+  /** Records a console home the way lib/consoleHome.ts does from the page. */
+  const rememberHome = async (path: string) => {
+    // The page writes this, so the cache exists before the worker ever opens it. The
+    // harness exposes the raw store, which `caches.open` inside the worker reads back.
+    let cache = sw.caches.get('la-home');
+    if (!cache) {
+      cache = new FakeCache();
+      sw.caches.set('la-home', cache);
+    }
+    await cache.put('/__console-home', new FakeResponse(path));
+  };
+
+  it('NEVER stores the landing page, however many times it is fetched', async () => {
+    for (let i = 0; i < 3; i += 1) {
+      await sw.request({ url: `${ORIGIN}/`, mode: 'navigate' });
+    }
+    // The exact entry that used to be served on every slow launch.
+    expect(await sw.match(`${ORIGIN}/`)).toBeUndefined();
+  });
+
+  it('never stores a sign-in page either — it is a cookie decision too', async () => {
+    for (const path of ['/choose-role', '/employee/login', '/owner/login']) {
+      await sw.request({ url: `${ORIGIN}${path}`, mode: 'navigate' });
+      expect(await sw.match(`${ORIGIN}${path}`)).toBeUndefined();
+    }
+  });
+
+  it('sends a launch that cannot reach the network to the console, not the landing page', async () => {
+    await rememberHome('/employee/live');
+    sw.fetchMock.mockRejectedValueOnce(new Error('offline'));
+
+    const { response } = await sw.request({ url: `${ORIGIN}/`, mode: 'navigate' });
+
+    // A redirect rather than the console's HTML served under `/`: the router would
+    // otherwise hydrate markup belonging to a different route.
+    expect(response?.status).toBe(302);
+    expect((response as unknown as { url: string }).url).toBe(`${ORIGIN}/employee/live`);
+  });
+
+  it('sends an owner to the owner console, not a guessed one', async () => {
+    await rememberHome('/owner/live');
+    sw.fetchMock.mockRejectedValueOnce(new Error('offline'));
+
+    const { response } = await sw.request({ url: `${ORIGIN}/`, mode: 'navigate' });
+    expect((response as unknown as { url: string }).url).toBe(`${ORIGIN}/owner/live`);
+  });
+
+  it('falls back to the offline page when nobody has signed in on this device', async () => {
+    // No console home recorded, so the landing page genuinely IS the right destination —
+    // we simply cannot reach it, and saying so beats redirecting somewhere arbitrary.
+    sw.fetchMock.mockRejectedValueOnce(new Error('offline'));
+
+    const { response } = await sw.request({ url: `${ORIGIN}/`, mode: 'navigate' });
+    expect(response?.body).toBe('/offline.html');
+  });
+
+  it('refuses a stored home that would redirect to itself', async () => {
+    // A '/' in there would bounce the front door straight back into this handler.
+    await rememberHome('/');
+    sw.fetchMock.mockRejectedValueOnce(new Error('offline'));
+
+    const { response } = await sw.request({ url: `${ORIGIN}/`, mode: 'navigate' });
+    expect(response?.body).toBe('/offline.html');
+  });
+
+  it('refuses a stored home pointing off-origin', async () => {
+    await rememberHome('https://example.com/phish');
+    sw.fetchMock.mockRejectedValueOnce(new Error('offline'));
+
+    const { response } = await sw.request({ url: `${ORIGIN}/`, mode: 'navigate' });
+    expect(response?.body).toBe('/offline.html');
+  });
+
+  it('keeps the console home across a worker update, unlike every other cache', async () => {
+    await rememberHome('/employee/live');
+    // A version bump sweeps la-* caches; this one describes the PERSON, not the worker,
+    // and losing it would cost one landing-page launch after every deploy.
+    await sw.waitUntil('activate');
+    expect(sw.caches.has('la-home')).toBe(true);
+  });
+
+  it('still prefers the network when there is one', async () => {
+    await rememberHome('/employee/live');
+    const { response } = await sw.request({ url: `${ORIGIN}/`, mode: 'navigate' });
+    // The signed-out case has to keep working: a real landing page, freshly fetched.
+    expect(response?.body).toBe(`${ORIGIN}/`);
   });
 });

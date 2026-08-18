@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import type { Database as Db } from 'better-sqlite3';
 import type { Pool } from 'pg';
 
+import type Redis from 'ioredis';
+
 import { failedCount, pendingCount, readSyncState } from '../offline/sqlite.js';
 import { byUser } from '../plugins/rateLimit.plugin.js';
 
@@ -11,6 +13,17 @@ const RETRY_LIMIT = byUser(6, 60_000);
 interface Options {
   db: Db;
   pool: Pool;
+  /**
+   * The shared store, when this deployment runs more than one API instance.
+   *
+   * Reported by /health because a Redis that is down while two instances are up is not a
+   * visible failure — nothing 500s, the rate limiter quietly fails open and cache
+   * evictions quietly stop crossing between processes. The only way anybody finds out is
+   * if something says so.
+   */
+  redis?: Redis | undefined;
+  /** Declared, not detected — see `instanceStoreProblem` in env.ts. */
+  instanceCount: number;
 }
 
 /**
@@ -21,7 +34,7 @@ interface Options {
  * failures (§11).
  */
 export async function syncRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { db, pool } = opts;
+  const { db, pool, redis, instanceCount } = opts;
 
   /**
    * `requireAuth` rather than `requireApproved`, deliberately — every console shell
@@ -102,10 +115,27 @@ export async function syncRoutes(fastify: FastifyInstance, opts: Options): Promi
       database = false;
     }
 
+    /**
+     * 'unused' is not a failure — it is the single-instance deployment, where there is
+     * nothing to share and no Redis to run. Distinguished from 'down' so an alert can
+     * fire on the second and stay quiet on the first.
+     */
+    let redisState: 'unused' | 'up' | 'down' = 'unused';
+    if (redis) {
+      try {
+        await redis.ping();
+        redisState = 'up';
+      } catch {
+        redisState = 'down';
+      }
+    }
+
     const state = readSyncState(db);
     return {
       ok: true,
       database,
+      redis: redisState,
+      instances: instanceCount,
       outboxDepth: pendingCount(db),
       failed: failedCount(db),
       lastSyncAt: state.last_success_at ? new Date(state.last_success_at).toISOString() : null,

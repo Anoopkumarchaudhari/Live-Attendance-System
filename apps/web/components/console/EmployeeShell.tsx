@@ -13,6 +13,7 @@ import {
 import { isOfflineError } from "../../lib/api";
 import { authedFetch, restoreSession, setSessionUserId } from "../../lib/useApi";
 import { syncPushSubscription } from "../../lib/push";
+import { rememberConsoleHome } from "../../lib/consoleHome";
 
 /**
  * §9 — the employee console.
@@ -199,6 +200,19 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (state !== "ready") return;
     void syncPushSubscription();
+  }, [state]);
+
+  /**
+   * Tell the service worker where this browser's app actually starts.
+   *
+   * The installed app launches at `/`, and on a slow network the worker used to answer
+   * that from cache with the LANDING PAGE — the middleware never ran, so no session fix
+   * could reach it. With this recorded, an unreachable `/` redirects here instead, which
+   * on a phone with no signal is the punch screen rather than a marketing page.
+   */
+  useEffect(() => {
+    if (state !== "ready") return;
+    void rememberConsoleHome("/employee/live");
   }, [state]);
 
   /** Re-runs the session restore. The offline screen's button, and the listener below. */

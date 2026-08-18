@@ -64,7 +64,7 @@ const sw = /** @type {ServiceWorkerGlobalScope} */ (/** @type {unknown} */ (self
  * differs — so editing anything in this file ships an update — but the CACHE CONTENTS
  * survive that update unless the names change. Old versions are deleted on activate.
  */
-const VERSION = 'v4';
+const VERSION = 'v5';
 
 /**
  * DEVELOPMENT MODE, switched on by the `?dev` on the registration URL.
@@ -91,11 +91,23 @@ const VERSION = 'v4';
  */
 const DEV = new URL(sw.location.href).searchParams.has('dev');
 
+/**
+ * WHERE THIS BROWSER'S CONSOLE LIVES — written by the page, read here.
+ *
+ * NOT version-suffixed, and it is in CURRENT below so `activate` does not sweep it away:
+ * it describes the person using the device, not the shape of this worker's caches, and
+ * losing it on every worker update would put them back on the landing page for exactly one
+ * bad-network launch each time. See lib/consoleHome.ts for why this is a Cache entry and
+ * not localStorage — a worker can read neither storage nor cookies.
+ */
+const HOME_CACHE = 'la-home';
+const HOME_KEY = '/__console-home';
+
 const SHELL_CACHE = `la-shell-${VERSION}`;
 const PAGE_CACHE = `la-pages-${VERSION}`;
 const ASSET_CACHE = `la-assets-${VERSION}`;
 const MODEL_CACHE = `la-models-${VERSION}`;
-const CURRENT = new Set([SHELL_CACHE, PAGE_CACHE, ASSET_CACHE, MODEL_CACHE]);
+const CURRENT = new Set([SHELL_CACHE, PAGE_CACHE, ASSET_CACHE, MODEL_CACHE, HOME_CACHE]);
 
 /** The page shown when a navigation cannot be served from the network or the cache. */
 const OFFLINE_URL = '/offline.html';
@@ -343,6 +355,63 @@ function isBypassed(url, request) {
   );
 }
 
+/**
+ * THE FRONT DOOR — the landing page and the four ways into an account.
+ *
+ * These are the routes `middleware.ts` governs, and that is exactly why this worker must
+ * never answer one from its own cache. Their correct response depends on a COOKIE the
+ * cache cannot evaluate: `/` is the marketing page to a signed-out browser and a redirect
+ * into the console to a signed-in one, and the two are indistinguishable once stored.
+ *
+ * THIS WAS THE BUG. `/` is the installed app's `start_url`, so every launch begins here.
+ * Every user is signed out exactly once — on their first visit — and that visit cached the
+ * landing page under `/`. From then on, any launch where the network did not answer inside
+ * NAVIGATION_TIMEOUT_MS was served that copy: the app opened on the marketing page, the
+ * middleware never ran because nothing reached the server, and the session was never at
+ * fault. On a slow connection it happened every single time.
+ *
+ * Kept in step with `middleware.ts` by hand, and short enough that it is obvious when it
+ * drifts. A route missing from here is cached and can go stale; a route wrongly added
+ * merely loses its offline copy.
+ */
+const FRONT_DOOR = new Set([
+  '/',
+  '/choose-role',
+  '/owner/login',
+  '/owner/signup',
+  '/employee/login',
+  '/employee/signup',
+]);
+
+/** @param {URL} url @returns {boolean} */
+function isFrontDoor(url) {
+  return FRONT_DOOR.has(url.pathname);
+}
+
+/**
+ * The console this browser was last signed into, as the page recorded it.
+ *
+ * Read rather than guessed: a worker cannot see the session cookie, and guessing a role
+ * would send owners to the staff console and back again.
+ */
+/** @returns {Promise<string | null>} */
+async function readConsoleHome() {
+  try {
+    const cache = await caches.open(HOME_CACHE);
+    const hit = await cache.match(HOME_KEY);
+    if (!hit) return null;
+    const path = (await hit.text()).trim();
+    /*
+     * Root-relative and NOT itself a front door — the same shape check the push handler
+     * applies to a notification URL, and here it also rules out the one redirect that
+     * could loop: a stored '/' would send this straight back into itself.
+     */
+    return path.startsWith('/') && !FRONT_DOOR.has(path) ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Content-hashed build output. The filename changes when the bytes do, so this is safe. */
 /** @param {URL} url @returns {boolean} */
 function isImmutableAsset(url) {
@@ -425,6 +494,69 @@ async function staleWhileRevalidate(request, cacheName) {
 }
 
 /**
+ * The network, or a deadline — whichever answers first.
+ *
+ * "Waiting for the network" and "there is no network" are indistinguishable to a phone on
+ * one bar, and a navigation that hangs for thirty seconds before failing is the single
+ * worst thing an installed app can do: it looks broken rather than slow.
+ *
+ * NO TIMER IN DEV. The race only pays off when there is something to fall back to, and dev
+ * caches no pages — so there it can only convert "slow" into "offline". `next dev` compiles
+ * a route on demand the first time it is visited, which regularly passes four seconds, so
+ * the timer made editing a page and reloading it a reliable way to be told you had no
+ * connection while the server was busy compiling the very page you asked for.
+ *
+ * @param {Promise<Response>} network
+ * @returns {Promise<Response>}
+ */
+function raceTheNetwork(network) {
+  if (DEV) return network;
+  return Promise.race([
+    network,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('Network timed out.')), NAVIGATION_TIMEOUT_MS),
+    ),
+  ]);
+}
+
+/**
+ * A FRONT-DOOR NAVIGATION — network only, and never stored.
+ *
+ * The response is not cached, because what is correct here depends on a cookie (see
+ * FRONT_DOOR). And when the network cannot answer, the fallback is NOT the offline page:
+ * somebody who has signed in on this device has a console sitting in the page cache, and
+ * that is where they were going. Sending them there is the difference between an app that
+ * opens on a punch button with no signal and one that opens on a marketing page.
+ *
+ * A REDIRECT rather than serving the console's HTML under `/`: the router would hydrate a
+ * page whose markup belongs to a different route, which is a blank screen rather than a
+ * wrong one. The redirect re-enters this worker at the console path, where the ordinary
+ * network-first rule serves the cached copy.
+ *
+ * @param {FetchEvent} event
+ * @returns {Promise<Response>}
+ */
+async function frontDoorNavigation(event) {
+  try {
+    const preloaded = await event.preloadResponse;
+    return await raceTheNetwork(preloaded || fetch(event.request));
+  } catch {
+    const home = await readConsoleHome();
+    if (home) return Response.redirect(new URL(home, sw.location.origin).href, 302);
+
+    // Nobody has signed in on this device, so there is no console to fall back to and the
+    // landing page is genuinely the right destination — we just cannot reach it.
+    const offline = await caches.match(OFFLINE_URL);
+    if (offline) return offline;
+
+    return new Response('Offline.', {
+      status: 503,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
+  }
+}
+
+/**
  * NETWORK FIRST, with a deadline — for pages.
  *
  * A page must be fresh: a cached console screen is somebody's roster from yesterday. But
@@ -476,17 +608,7 @@ async function pageFromNetworkFirst(event) {
      * — so editing a page and reloading it was a reliable way to be told you were
      * offline while the dev server was busy compiling the very page you asked for.
      */
-    const response = DEV
-      ? await network
-      : await Promise.race([
-          network,
-          new Promise((_, reject) =>
-            setTimeout(
-              () => reject(new Error('Network timed out.')),
-              NAVIGATION_TIMEOUT_MS,
-            ),
-          ),
-        ]);
+    const response = await raceTheNetwork(network);
 
     /*
      * The response is cached as a FALLBACK for this exact URL, not as the way it is
@@ -534,7 +656,11 @@ sw.addEventListener('fetch', (event) => {
   if (isBypassed(url, request)) return;
 
   if (request.mode === 'navigate') {
-    event.respondWith(pageFromNetworkFirst(event));
+    // The front door is decided by a cookie this worker cannot read, so it is never served
+    // from cache — see FRONT_DOOR for the launch-on-the-landing-page bug that caused.
+    event.respondWith(
+      isFrontDoor(url) ? frontDoorNavigation(event) : pageFromNetworkFirst(event),
+    );
     return;
   }
 

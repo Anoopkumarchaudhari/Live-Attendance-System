@@ -71,6 +71,54 @@ describe('environment validation', () => {
     expect(result.code).toBe(0);
   });
 
+  /**
+   * THE COMBINATION NOTHING AT RUNTIME CAN DETECT: two API processes with no shared store.
+   *
+   * A process cannot see its siblings, so this can only be caught from the declared count.
+   * Left to run, the rate limiter admits twice what it announces and a rules change reaches
+   * only one instance — both silent, both discovered from their consequences. It is worth an
+   * env test precisely because no other test can observe it.
+   */
+  it('refuses more than one API instance with no shared store', async () => {
+    const env = exampleEnv();
+    env.API_INSTANCES = '2';
+    delete env.REDIS_URL;
+
+    const result = await bootWith(env);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('API_INSTANCES');
+    expect(result.stderr).toContain('REDIS_URL');
+  });
+
+  it('accepts more than one instance once a shared store is configured', async () => {
+    const env = exampleEnv();
+    env.API_INSTANCES = '2';
+    // Not connected to here — loadEnv validates the shape, and the socket is opened later.
+    env.REDIS_URL = 'redis+unix:///var/run/redis/redis-server.sock';
+
+    const result = await bootWith(env);
+    expect(result.stderr).toBe('');
+    expect(result.code).toBe(0);
+  });
+
+  it('still boots a single instance with no Redis at all, which is the default', async () => {
+    const env = exampleEnv();
+    delete env.REDIS_URL;
+    delete env.API_INSTANCES;
+
+    const result = await bootWith(env);
+    expect(result.code).toBe(0);
+  });
+
+  it('rejects a REDIS_URL that is not a redis URL', async () => {
+    const env = exampleEnv();
+    env.REDIS_URL = '/var/run/redis/redis-server.sock';
+
+    const result = await bootWith(env);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('REDIS_URL');
+  });
+
   it('exits 1 and names the key when one is missing', async () => {
     const env = exampleEnv();
     delete env.JWT_SECRET;

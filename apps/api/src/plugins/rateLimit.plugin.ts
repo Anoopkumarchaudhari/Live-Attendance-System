@@ -1,6 +1,7 @@
 import fp from 'fastify-plugin';
 import rateLimit from '@fastify/rate-limit';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type Redis from 'ioredis';
 
 /**
  * Rate limiting.
@@ -15,13 +16,33 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
  * this file exists to keep the IP-keyed ones contained to the routes where the caller
  * has no identity yet.
  *
- * The store is in-process. That is correct for the single-VPS deployment in §11 —
- * one API process, one counter. A second API instance would need a shared store, and
- * that is the moment to add one, not before.
+ * THE STORE. In-process by default, which is correct for one API process: one process,
+ * one counter, no network hop on the hot path.
+ *
+ * That was written here as "a second API instance would need a shared store, and that is
+ * the moment to add one, not before" — and this is that moment. When `redis` is supplied
+ * the counters live there instead, because two processes each holding their own means the
+ * limit announced is not the limit enforced: five login attempts a minute becomes ten
+ * behind a round-robin, which is the one ceiling on this app that exists to be believed.
+ * It also makes a counter survive a restart, so a deploy no longer forgives a lockout.
+ *
+ * `@fastify/rate-limit` FAILS OPEN if Redis is unreachable — a request is allowed rather
+ * than 500ing. That is the right trade here and worth stating: the alternative is a Redis
+ * blip taking down the punch endpoint at 09:00, and a brief window of unmetered requests
+ * is a smaller problem than a workforce that cannot clock in.
  */
 
-async function plugin(fastify: FastifyInstance): Promise<void> {
+interface Options {
+  /**
+   * Shared counters, when more than one instance is running. Absent means in-process,
+   * which is the supported single-instance mode rather than a degraded one.
+   */
+  redis?: Redis;
+}
+
+async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
   await fastify.register(rateLimit, {
+    ...(opts.redis ? { redis: opts.redis } : {}),
     /**
      * ON BY DEFAULT, keyed per user — because the alternative was 66 authenticated
      * routes with no ceiling at all, several of which run multi-month aggregations.

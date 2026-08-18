@@ -90,6 +90,47 @@ const EnvSchema = z.object({
   PG_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(100).default(10_000),
   SQLITE_PATH: required('SQLITE_PATH'),
 
+  /**
+   * Redis, and it is OPTIONAL — absent means "one API process", which is what this
+   * deployment has been since it existed.
+   *
+   * WHAT IT IS FOR, precisely: running MORE THAN ONE API instance. Two processes each
+   * keep their own rate-limit counters and their own rules cache, so without a shared
+   * store the login limiter admits double what it says, and a rules change made on one
+   * instance is invisible to the other until a five-minute TTL expires — with punches
+   * derived against the old rules in between. `rateLimit.plugin.ts` has said as much
+   * since it was written: "A second API instance would need a shared store, and that is
+   * the moment to add one, not before."
+   *
+   * UNSET IS A SUPPORTED MODE, not a degraded one. With a single process the in-process
+   * stores are exactly correct and cost nothing, so a dev machine and the existing
+   * single-instance VPS keep working untouched. `assertSingleInstance` at boot is what
+   * stops the dangerous middle case: more than one instance with this unset.
+   *
+   * A UNIX SOCKET is the expected form on a single box —
+   * `redis+unix:///var/run/redis/redis-server.sock` — because it never touches the
+   * network stack and so cannot be reached from off the machine at all. A
+   * `redis://127.0.0.1:6379` URL is accepted for setups that need TCP.
+   */
+  REDIS_URL: z
+    .string()
+    .refine(
+      (value) => /^(redis|rediss|redis\+unix|unix):\/\//.test(value),
+      'Expected redis://, rediss://, or redis+unix:///path/to/socket',
+    )
+    .optional(),
+
+  /**
+   * How many API processes are behind the load balancer.
+   *
+   * DECLARED RATHER THAN DETECTED, because a process cannot see its siblings — and the
+   * failure this guards is silent: two instances with no Redis produce a rate limiter
+   * that admits twice what it promises and caches that disagree, with nothing in any log
+   * to say so. Stating the number lets the boot check refuse that combination outright
+   * instead of leaving it to be discovered from a security incident.
+   */
+  API_INSTANCES: z.coerce.number().int().min(1).max(32).default(1),
+
   // Length floors are the whole point of validating these. A 12-character
   // JWT_SECRET passes `min(1)` and fails in the only way that matters.
   JWT_SECRET: z.string().min(64, 'JWT_SECRET must be at least 64 characters'),
@@ -195,9 +236,44 @@ const EnvSchema = z.object({
 
 export type Env = z.infer<typeof EnvSchema>;
 
+/**
+ * THE ONE COMBINATION THAT IS SILENTLY WRONG: more than one API instance, no shared store.
+ *
+ * Checked here rather than in server.ts because it is a fact about the ENVIRONMENT, not
+ * about one entry point — the sync worker and the scripts load this file too, and a
+ * configuration this broken should stop all of them rather than whichever happens to boot
+ * first.
+ *
+ * It fails CLOSED, and it has to. Nothing at runtime can see a sibling process, and nothing
+ * about the broken state looks broken: the rate limiter simply admits `API_INSTANCES` times
+ * what it announces — a five-attempt login ceiling becomes ten behind a round-robin — and a
+ * rules change reaches only the instance that took it, leaving the others deriving real
+ * attendance against superseded rules until a five-minute TTL expires. Both are found from
+ * their consequences or not at all. Refusing to start is loud; neither of those is.
+ */
+function instanceStoreProblem(env: Env): string | null {
+  if (env.API_INSTANCES === 1 || env.REDIS_URL) return null;
+  return (
+    `API_INSTANCES is ${env.API_INSTANCES} but REDIS_URL is not set. ` +
+    'Each API process keeps its own rate-limit counters and its own rules cache, so the ' +
+    `login limit would admit ${env.API_INSTANCES}x what it promises and a rules change ` +
+    'would reach only one instance. Set REDIS_URL, or set API_INSTANCES=1.'
+  );
+}
+
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const parsed = EnvSchema.safeParse(source);
-  if (parsed.success) return parsed.data;
+  if (parsed.success) {
+    const problem = instanceStoreProblem(parsed.data);
+    if (!problem) return parsed.data;
+
+    process.stderr.write(`
+Environment validation failed (1 problem):
+  ${problem}
+
+`);
+    process.exit(1);
+  }
 
   // Name the keys. "Invalid environment" without a key list means a developer
   // bisects a 40-key file by hand.

@@ -2,6 +2,7 @@ import { LRUCache } from 'lru-cache';
 import type { PoolClient } from 'pg';
 import type { DerivationRules } from './attendance.service.js';
 import type { GeofenceRules } from './geo.service.js';
+import { localBus, type CacheBus } from './cacheBus.js';
 
 /**
  * The rules cache (§6.7).
@@ -199,6 +200,36 @@ export function staleRules(cache: RulesCache, companyId: string): CompanyRules |
 }
 
 /** Called whenever the owner saves the rules screen (§8.7). Prospective only. */
-export function invalidateRules(cache: RulesCache, companyId: string): void {
+export function invalidateRules(
+  cache: RulesCache,
+  companyId: string,
+  /**
+   * The other API instances, when there are any.
+   *
+   * Defaulted to `localBus` so a single-process deployment and every existing call
+   * site are unchanged. Passed explicitly rather than reached through a module
+   * singleton: the caches are already threaded through route options for the reason
+   * invariant 10 gives, and a hidden global would be the one thing here that is not
+   * visible at the call site.
+   */
+  bus: CacheBus = localBus,
+): void {
   cache.delete(companyId);
+  /*
+   * After the local eviction, never instead of it: this instance is correct the
+   * moment the line above runs, whatever Redis does next.
+   *
+   * SWALLOWED, because of what the caller is in the middle of. Every call site is a
+   * route that has already COMMITTED a change — new rules, a new geofence, a company
+   * switched off. Letting a failed announcement throw would turn a successful write
+   * into a 500 the owner reads as 'it did not save', and they would do it again. The
+   * cost of losing the message is that other instances keep a stale entry until their
+   * five-minute TTL expires, which is exactly where this deployment was before Redis.
+   */
+  try {
+    bus.publish({ kind: 'rules', companyId });
+  } catch {
+    // Nothing to do and nowhere useful to report it: the write stands either way.
+  }
 }
+

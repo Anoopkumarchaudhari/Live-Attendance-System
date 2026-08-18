@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { authedFetch, restoreSession, setSessionUserId } from "../../lib/useApi";
 import { syncPushSubscription } from "../../lib/push";
+import { rememberConsoleHome } from "../../lib/consoleHome";
 import { NoticeBanner, type Notices } from "./NoticeBanner";
 import {
   AppShell,
@@ -233,6 +234,12 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (state !== "ready") return;
     void syncPushSubscription();
+  }, [state]);
+
+  /** Where an unreachable `/` should land instead of the landing page — see EmployeeShell. */
+  useEffect(() => {
+    if (state !== "ready") return;
+    void rememberConsoleHome("/owner/live");
   }, [state]);
 
   /** Re-runs the session restore. The offline screen's button, and the listener below. */

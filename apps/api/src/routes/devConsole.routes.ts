@@ -15,6 +15,7 @@ import {
 } from '../services/devConsole.service.js';
 import { invalidateCompany, type CompanyCache } from '../services/company.service.js';
 import { writeAudit } from '../services/audit.service.js';
+import type { CacheBus } from '../services/cacheBus.js';
 
 /**
  * The developer console API — CLAUDE.md Phase 10.
@@ -45,6 +46,16 @@ import { writeAudit } from '../services/audit.service.js';
  */
 
 interface Options {
+  /**
+   * The other API instances, so an eviction here reaches them too.
+   *
+   * Every route below that invalidates a cache is a route an owner just changed
+   * something on — rules, the geofence, a company's status. With one instance the
+   * local eviction is the whole story; with two, the other one keeps serving the old
+   * value for up to five minutes. See services/cacheBus.ts.
+   */
+  cacheBus: CacheBus;
+
   /** Connected as `liveattendance_ro`. Every read below uses this and only this. */
   consolePool: Pool;
   companyCache: CompanyCache;
@@ -84,7 +95,7 @@ const DEFAULT_ACTIVITY_DAYS = 30;
 const MAX_ACTIVITY_DAYS = 180;
 
 export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { consolePool, companyCache, env } = opts;
+  const { consolePool, companyCache, env, cacheBus } = opts;
 
   const sessions = createConsoleSessions();
   const isAllowedIp = parseAllowlist(env.DEV_CONSOLE_IP_ALLOWLIST);
@@ -463,7 +474,7 @@ export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options):
       ]),
     );
 
-    invalidateCompany(companyCache, id);
+    invalidateCompany(companyCache, id, cacheBus);
     await recordConsoleAction(req, id, `console.company.${body.status}`, {
       from: existing.status,
       to: body.status,
@@ -508,7 +519,7 @@ export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options):
       client.query(`UPDATE companies SET status = 'deleted', updated_at = now() WHERE id = $1`, [id]),
     );
 
-    invalidateCompany(companyCache, id);
+    invalidateCompany(companyCache, id, cacheBus);
     await recordConsoleAction(req, id, 'console.company.delete', {
       from: existing.status,
       to: 'deleted',

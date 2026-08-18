@@ -6,6 +6,7 @@ import { apiFetch } from "../../lib/api";
 import { forgetSessionHint, setAccessToken } from "../../lib/useApi";
 import { forgetPushOnSignOut } from "../../lib/push";
 import { forgetAll as forgetLastKnown } from "../../lib/lastKnown";
+import { forgetConsoleHome } from "../../lib/consoleHome";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { RAIL_ICON, RAIL_ROW } from "./railRow";
 
@@ -212,6 +213,12 @@ export function SignOutButton({
                * has not been delivered yet — see punchOutbox.
                */
               forgetLastKnown();
+              /*
+               * And the console this device opens into, or the next person to launch
+               * the app on a bad network would be redirected past the sign-in form and
+               * into the previous user's console shell.
+               */
+              void forgetConsoleHome();
               window.location.href = loginHref;
             });
         }}

@@ -87,6 +87,7 @@ import {
   type DerivationRules,
   type PunchLike,
 } from '../services/attendance.service.js';
+import type { CacheBus } from '../services/cacheBus.js';
 
 /**
  * The statuses that are a FUNCTION OF THE TIMES, and so the only ones a correction may
@@ -158,6 +159,16 @@ function rederiveCorrectedDay(
 }
 
 interface Options {
+  /**
+   * The other API instances, so an eviction here reaches them too.
+   *
+   * Every route below that invalidates a cache is a route an owner just changed
+   * something on — rules, the geofence, a company's status. With one instance the
+   * local eviction is the whole story; with two, the other one keeps serving the old
+   * value for up to five minutes. See services/cacheBus.ts.
+   */
+  cacheBus: CacheBus;
+
   rulesCache: RulesCache;
   companyCache: CompanyCache;
   /** Signs the short-lived links for every photo this console shows. */
@@ -183,7 +194,7 @@ interface Options {
  * authorisation layer on top of it, and both are load-bearing.
  */
 export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { rulesCache, companyCache, storage, push, env } = opts;
+  const { rulesCache, companyCache, storage, push, env, cacheBus } = opts;
   const owner = { preHandler: fastify.requireOwner };
 
   function context(req: FastifyRequest) {
@@ -2737,8 +2748,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
      * NOT touch history: every attendance row carries its own rules_snapshot, so a
      * cutoff moved in August cannot re-derive July (invariant 4).
      */
-    invalidateRules(rulesCache, tenant.companyId);
-    invalidateCompany(companyCache, company.id);
+    invalidateRules(rulesCache, tenant.companyId, cacheBus);
+    invalidateCompany(companyCache, company.id, cacheBus);
 
     return { ok: true };
   });
@@ -3042,7 +3053,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
 
     // The context cache holds logoKey, so without this every screen keeps showing the
     // old mark for up to the LRU's five minutes.
-    invalidateCompany(companyCache, company.id);
+    invalidateCompany(companyCache, company.id, cacheBus);
 
     return { logoUrl: await signPhoto(req, body.photoKey) };
   });
@@ -3085,7 +3096,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       });
     }
 
-    invalidateCompany(companyCache, company.id);
+    invalidateCompany(companyCache, company.id, cacheBus);
 
     return { logoUrl: null };
   });
