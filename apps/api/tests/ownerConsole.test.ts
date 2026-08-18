@@ -1703,7 +1703,7 @@ describe('a correction re-runs the rules over the day', () => {
     weekOffDays: [],
     halfDayAfter: '23:59',
     absentAfter: '23:59',
-    minFullDayMinutes: 464,
+    minFullDayMinutes: 480,
     minHalfDayMinutes: 240,
     timezone: tz,
   });

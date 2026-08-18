@@ -77,13 +77,13 @@ export default function EmployeeRulesPage() {
             value={formatHhMm(data.absentAfter)}
           />
           {/*
-            Through formatWorkedDuration rather than `(minutes / 60).toFixed(1)`, which is the
-            same class of mistake as printing the raw 'HH:MM' above. It rendered 464
-            minutes as "7.7 hours" — a number nobody can act on, and one that reads as
-            seven hours and seven minutes to most people who see it. It also silently
-            rounded: 7h 44m and 7h 47m both printed as "7.7 hours". Now that an owner can
-            set this to any value rather than leaving it at a round eight hours, the
-            decimal is wrong far more often than it used to be.
+            Through formatWorkedDuration rather than `(minutes / 60).toFixed(1)`, which is
+            the same class of mistake as printing the raw 'HH:MM' above. A 7 h 44 m day
+            rendered as "7.7 hours" — a number nobody can act on, and one most people read
+            as seven hours and seven minutes. It also rounded silently: 7h 44m and 7h 47m
+            both printed as "7.7 hours". The default is a round eight hours, where the
+            decimal happens to be harmless; now that an owner can set any value on the
+            Rules screen, it stops being.
           */}
           <Row label="A full day needs" value={formatWorkedDuration(data.minFullDayMinutes)} />
           {/* The floor underneath it. Below this a day worked counts for nothing at all,

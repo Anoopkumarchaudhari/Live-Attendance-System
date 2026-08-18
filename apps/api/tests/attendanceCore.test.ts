@@ -39,7 +39,7 @@ const RULES: DerivationRules = {
   weekOffDays: [0], // Sunday
   halfDayAfter: '09:15',
   absentAfter: '13:00',
-  minFullDayMinutes: 464,
+  minFullDayMinutes: 480,
   minHalfDayMinutes: 240,
   timezone: IST,
 };

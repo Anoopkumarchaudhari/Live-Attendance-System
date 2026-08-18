@@ -78,7 +78,7 @@ const RULES_SNAPSHOT = {
   weekOffDays: [0],
   halfDayAfter: '09:15',
   absentAfter: '13:00',
-  minFullDayMinutes: 464,
+  minFullDayMinutes: 480,
   minHalfDayMinutes: 240,
   timezone: 'Asia/Kolkata',
 };

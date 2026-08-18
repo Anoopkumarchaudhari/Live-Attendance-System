@@ -223,7 +223,7 @@ CREATE TABLE attendance_rules (
   workday_start        time NOT NULL DEFAULT '09:00',
   half_day_after       time NOT NULL DEFAULT '09:15',
   absent_after         time NOT NULL DEFAULT '13:00',
-  min_full_day_minutes integer NOT NULL DEFAULT 464,
+  min_full_day_minutes integer NOT NULL DEFAULT 480,
   min_half_day_minutes integer NOT NULL DEFAULT 240,
   geofence_label       text,
   geofence_lat         numeric(9,6),
