@@ -241,6 +241,44 @@ describe('what a delegate can reach', () => {
     token = await signIn('supervisor');
   });
 
+  /**
+   * THE CONSOLE'S FIRST REQUEST, and for a long time the one that made delegate sign-in
+   * useless in practice.
+   *
+   * Both login legs passed, `/auth/refresh` minted a valid token — it has resolved
+   * delegates from `delegates` since 0019 — and then the shell called `/auth/me`, which
+   * only ever looked in `users`. A delegate has no row there by design, so the lookup
+   * found nothing, threw 401, and the console showed "Please sign in. Your session has
+   * ended." to somebody who had signed in seconds earlier. Nothing in the suite noticed,
+   * because every other test here drives the API directly and never asks who it is.
+   */
+  it('CAN ANSWER WHO IT IS, which is what the console asks first', async () => {
+    const res = await h.inject({ method: 'GET', url: '/api/auth/me', headers: as(token) });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const { user } = res.json();
+    expect(user.role).toBe('viewer');
+    // Not 'pending': the shells respond to that by redirecting to an approval screen a
+    // delegate has no business on.
+    expect(user.status).toBe('approved');
+    expect(user.name).toBe('Site Supervisor');
+    // No row in `users` means no employee code and no profile photograph — stated as
+    // nulls rather than left undefined for the client to interpret.
+    expect(user.employeeCode).toBeNull();
+    expect(user.photoUrl).toBeNull();
+    // The header draws the company block from this, exactly as it does for an owner.
+    expect(user.companyName).toBeTruthy();
+    expect(user.timezone).toBeTruthy();
+    // What the navigation needs to stop offering screens the server will refuse.
+    expect(user.permissions).toContain('attendance');
+    expect(user.permissions).not.toContain('salary');
+  });
+
+  it('does not leak the password hash through /auth/me either', async () => {
+    const res = await h.inject({ method: 'GET', url: '/api/auth/me', headers: as(token) });
+    expect(JSON.stringify(res.json())).not.toContain('$argon2');
+  });
+
   it('reads the screens it was granted', async () => {
     for (const url of ['/api/owner/attendance', '/api/owner/rules']) {
       const res = await h.inject({ method: 'GET', url, headers: as(token) });
@@ -273,6 +311,52 @@ describe('what a delegate can reach', () => {
     });
     expect(res.statusCode, res.body).toBe(403);
     expect(res.json().error.code).toBe('READ_ONLY_ACCOUNT');
+  });
+
+  it('CANNOT BE GRANTED AN UNGRANTABLE SCREEN, even by editing the column', async () => {
+    /*
+     * `permissions` and `profile` are real /owner/ screens that are deliberately NOT in
+     * DELEGATE_AREAS — the first names every other delegate and what each may see, which
+     * 0019 singles out as the thing a delegate must never read. `requireOwner` tests
+     * membership of the account's list, so a list naming one of them would match a real
+     * destination.
+     *
+     * `delegates.permissions` is a bare text[] with no enum constraint (0019), and both
+     * write routes parse `z.array(DelegateArea)` — so nothing in the API can put them
+     * there. This writes them directly, the way a hand-run UPDATE during an incident
+     * would, and pins down what actually stops it.
+     *
+     * WHAT STOPS IT IS THE TOKEN, not the route guard: `AccessTokenClaims` parses the
+     * claim as `z.array(DelegateArea)`, so the token minted from a tampered column fails
+     * verification and the whole session is refused at requireAuth. The account cannot
+     * sign in at all rather than being admitted to nine screens out of eleven — a
+     * blunter failure, and the safe direction. Asserted here so that nobody "fixes" the
+     * blunt 401 into a per-route 403 without realising that the 403 version admits
+     * whatever else the row happens to name.
+     */
+    await h.superuser.query(
+      `UPDATE delegates SET permissions = ARRAY['attendance','permissions','profile']
+        WHERE username = 'supervisor'`,
+    );
+
+    try {
+      // The sign-in itself still succeeds — the login path does not parse the column.
+      const tampered = await signIn('supervisor');
+
+      // Every subsequent request is refused, including the area that IS grantable.
+      for (const url of ['/api/owner/permissions', '/api/owner/profile', '/api/owner/attendance']) {
+        const res = await h.inject({ method: 'GET', url, headers: as(tampered) });
+        expect(res.statusCode, `${url}: ${res.body}`).toBe(401);
+        expect(res.json().error.code).toBe('NOT_AUTHENTICATED');
+      }
+    } finally {
+      // Restored in a finally: a failure above must not leave every later test in this
+      // file signing in with a token that cannot verify.
+      await h.superuser.query(
+        `UPDATE delegates SET permissions = ARRAY['attendance','live']
+          WHERE username = 'supervisor'`,
+      );
+    }
   });
 
   it('cannot see the delegate list — not even its own', async () => {

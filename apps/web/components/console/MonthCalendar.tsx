@@ -231,7 +231,7 @@ function MonthGrid({
 
   return (
     <section>
-      <h3 className="mb-2 font-display text-h1 font-bold uppercase tracking-tight text-ink">
+      <h3 className="mb-2 font-display text-h1 font-bold uppercase tracking-tight text-brand-ink">
         {monthTitle(first.date)}
       </h3>
 

@@ -151,7 +151,7 @@ export default function LandingPage() {
         <RevealGroup className="mt-14 grid gap-8 md:grid-cols-3">
           {INTRO.map((item) => (
             <RevealItem key={item.title}>
-              <h2 className="text-base font-semibold text-ink">{item.title}</h2>
+              <h2 className="text-base font-semibold text-brand-ink">{item.title}</h2>
               <p className="mt-2 text-body leading-relaxed text-ink3">{item.body}</p>
             </RevealItem>
           ))}
@@ -162,7 +162,7 @@ export default function LandingPage() {
       <section className="border-t border-line bg-raised">
         <div className="mx-auto max-w-6xl px-6 py-16">
           <Reveal soft>
-            <h2 className="text-2xl font-semibold tracking-tight text-ink">How it works</h2>
+            <h2 className="text-2xl font-semibold tracking-tight text-brand-ink">How it works</h2>
           </Reveal>
 
           <RevealGroup as="ol" className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
@@ -175,7 +175,7 @@ export default function LandingPage() {
                 <span className="flex h-8 w-8 items-center justify-center rounded-pill bg-brand text-body font-semibold text-white">
                   {index + 1}
                 </span>
-                <h3 className="mt-4 text-base font-semibold text-ink">{step.title}</h3>
+                <h3 className="mt-4 text-base font-semibold text-brand-ink">{step.title}</h3>
                 <p className="mt-2 text-body leading-relaxed text-ink3">{step.body}</p>
               </RevealItem>
             ))}
@@ -186,7 +186,7 @@ export default function LandingPage() {
       {/* ---------------------------------------------------------------- §7c */}
       <section className="mx-auto max-w-6xl px-6 py-16">
         <Reveal soft>
-          <h2 className="text-2xl font-semibold tracking-tight text-ink">Features</h2>
+          <h2 className="text-2xl font-semibold tracking-tight text-brand-ink">Features</h2>
         </Reveal>
 
         <RevealGroup as="ul" stagger={0.05} className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
@@ -196,7 +196,7 @@ export default function LandingPage() {
               key={feature.title}
               className="rounded-card border border-line p-5"
             >
-              <h3 className="text-base font-semibold text-ink">{feature.title}</h3>
+              <h3 className="text-base font-semibold text-brand-ink">{feature.title}</h3>
               <p className="mt-2 text-body leading-relaxed text-ink3">{feature.body}</p>
             </RevealItem>
           ))}
@@ -207,7 +207,7 @@ export default function LandingPage() {
       <section className="border-t border-line bg-raised">
         <div className="mx-auto max-w-6xl px-6 py-16">
           <Reveal soft>
-            <h2 className="text-2xl font-semibold tracking-tight text-ink">
+            <h2 className="text-2xl font-semibold tracking-tight text-brand-ink">
               How to create an account
             </h2>
             <p className="mt-2 text-body text-ink3">
@@ -241,7 +241,7 @@ export default function LandingPage() {
         <Reveal soft>
           <div className="flex flex-col items-start gap-6 rounded-card border border-line bg-surface p-6 sm:p-8 md:flex-row md:items-center md:justify-between">
             <div className="max-w-xl">
-              <h2 className="text-2xl font-semibold tracking-tight text-ink">
+              <h2 className="text-2xl font-semibold tracking-tight text-brand-ink">
                 Put it on your phone
               </h2>
               <p className="mt-2 text-body leading-relaxed text-ink3">
@@ -320,7 +320,7 @@ function DeviceMock() {
 function Stepper({ title, steps }: { title: string; steps: { title: string; body: string }[] }) {
   return (
     <div className="h-full rounded-card border border-line bg-surface p-6">
-      <h3 className="text-base font-semibold text-ink">{title}</h3>
+      <h3 className="text-base font-semibold text-brand-ink">{title}</h3>
       <ol className="mt-5 space-y-5">
         {steps.map((step, index) => (
           <li key={step.title} className="flex gap-4">

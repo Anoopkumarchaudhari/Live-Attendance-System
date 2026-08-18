@@ -145,7 +145,7 @@ export function Drawer({
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
         <header className="sticky top-0 flex items-center justify-between gap-4 border-b border-line bg-surface px-5 py-4">
-          <h2 className="text-h1 text-ink">{title}</h2>
+          <h2 className="text-h1 text-brand-ink">{title}</h2>
           <button
             type="button"
             onClick={onClose}

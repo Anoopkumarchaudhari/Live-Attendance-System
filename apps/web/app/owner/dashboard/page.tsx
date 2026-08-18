@@ -183,7 +183,7 @@ export default function DashboardPage() {
     <div className="space-y-8">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
             Dashboard
           </h1>
           <p className="mt-1 text-body text-ink2">

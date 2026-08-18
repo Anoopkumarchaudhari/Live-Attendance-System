@@ -2,15 +2,18 @@
 
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { authedFetch, restoreSession } from "../../lib/useApi";
+import { authedFetch, restoreSession, setSessionUserId } from "../../lib/useApi";
 import { syncPushSubscription } from "../../lib/push";
 import { NoticeBanner, type Notices } from "./NoticeBanner";
 import {
   AppShell,
   ShellLoading,
+  ShellOffline,
   ShellSignedOut,
   type NavItem,
 } from "./AppShell";
+import { isOfflineError } from "../../lib/api";
+import { permittedNav } from "../../lib/delegateNav";
 
 /**
  * §8.1 — the owner console.
@@ -51,7 +54,16 @@ const NAV: readonly NavItem[] = [
 const PRIMARY = NAV.find((item) => item.href === "/owner/live");
 
 interface Session {
-  user: { name: string; role: string; employeeCode: string | null };
+  user: {
+    name: string;
+    role: string;
+    employeeCode: string | null;
+    /**
+     * The console areas a DELEGATE was granted. Absent for an owner, who is not
+     * restricted by a list — that difference is load-bearing, see `permittedNav`.
+     */
+    permissions?: readonly string[];
+  };
   company: {
     name: string;
     companyCode: string;
@@ -64,12 +76,29 @@ interface Session {
 /** How often the waiting-decisions count is re-read while the console is open. */
 const REQUESTS_POLL_MS = 60_000;
 
+/**
+ * What the header calls whoever is signed in.
+ *
+ * "Viewer" for a delegate rather than their username or "Delegate": the word has to answer
+ * "what can this account do to what I am looking at", and read-only is the answer. It is
+ * also the word the schema uses (`role: 'viewer'`), so the screen and the RLS policies
+ * that enforce it say the same thing.
+ */
+const ROLE_LABEL: Record<string, string> = {
+  owner: "Owner",
+  viewer: "Viewer",
+  employee: "Employee",
+};
+
 export function ConsoleShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [session, setSession] = useState<Session | null>(null);
-  const [state, setState] = useState<"loading" | "ready" | "signed-out">(
-    "loading",
-  );
+  /** `offline` is not `signed-out` — see ShellOffline for why the two must not merge. */
+  const [state, setState] = useState<
+    "loading" | "ready" | "signed-out" | "offline"
+  >("loading");
+  /** Bumped by Try again, which re-runs the restore below. */
+  const [attempt, setAttempt] = useState(0);
   const [waiting, setWaiting] = useState(0);
   /**
    * What is waiting for this owner: the strip above the page AND the number on the bell,
@@ -86,13 +115,15 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
       // refresh cookie is what restores the session — that is the whole reason it is
       // a cookie and not something JavaScript can read.
       const restored = await restoreSession();
-      if (!restored) {
-        if (!cancelled) setState("signed-out");
+      if (restored !== "ok") {
+        if (!cancelled) setState(restored);
         return;
       }
       try {
         const me = await authedFetch<{
           user: {
+            /** Stamped onto queued punches — an owner punches like everybody else. */
+            id: string;
             name: string;
             role: string;
             employeeCode: string | null;
@@ -100,9 +131,13 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
             companyCode: string;
             companyLogoUrl: string | null;
             timezone: string;
+            /** Delegate only — see the note on Session.user.permissions. */
+            permissions?: readonly string[];
           };
         }>("/auth/me");
         if (cancelled) return;
+        // Before `ready`, so Live cannot mount and read an empty queue in between.
+        setSessionUserId(me.user.id);
         setSession({
           user: me.user,
           company: {
@@ -113,14 +148,16 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
           },
         });
         setState("ready");
-      } catch {
-        if (!cancelled) setState("signed-out");
+      } catch (err) {
+        // The refresh already succeeded, so this is /auth/me failing on the way. A dead
+        // connection is not a revoked session.
+        if (!cancelled) setState(isOfflineError(err) ? "offline" : "signed-out");
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [attempt]);
 
   /**
    * The count behind the Requests badge.
@@ -198,7 +235,22 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
     void syncPushSubscription();
   }, [state]);
 
+  /** Re-runs the session restore. The offline screen's button, and the listener below. */
+  const retry = useCallback(() => {
+    setState("loading");
+    setAttempt((n) => n + 1);
+  }, []);
+
+  /** Come back by itself when the network does — see EmployeeShell for the reasoning. */
+  useEffect(() => {
+    if (state !== "offline") return;
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [state, retry]);
+
   if (state === "loading") return <ShellLoading />;
+  if (state === "offline")
+    return <ShellOffline loginHref="/owner/login" onRetry={retry} />;
   if (state === "signed-out")
     return <ShellSignedOut loginHref="/owner/login" />;
 
@@ -207,7 +259,25 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
    * constant shared by every mount — writing a count into it would leak one session's
    * backlog into the next one rendered in the same tab.
    */
-  const navWithBadge = NAV.map((item) => {
+  /**
+   * A DELEGATE IS OFFERED ONLY WHAT THEY WERE GRANTED.
+   *
+   * `permissions` is present only on a delegate session — an owner has no list because
+   * they are not restricted by one — so this is `undefined` for an owner and the whole
+   * nav survives. See lib/delegateNav.ts, where the rule lives so it can be tested.
+   *
+   * The server refuses the rest either way; what this removes is a rail of twelve
+   * entries, ten of which answer with "This account has not been given access to that
+   * screen" for somebody granted two.
+   */
+  const visibleNav = permittedNav(NAV, session?.user.permissions);
+
+  /*
+   * The badges are attached HERE rather than stored in NAV, because NAV is a module
+   * constant shared by every mount — writing a count into it would leak one session's
+   * backlog into the next one rendered in the same tab.
+   */
+  const navWithBadge = visibleNav.map((item) => {
     if (item.href === "/owner/requests" && waiting > 0) {
       return { ...item, badge: waiting };
     }
@@ -217,14 +287,29 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
     return item;
   });
 
+  /*
+   * The raised centre button on a phone, but only if Live is one of the screens this
+   * account can actually open. Left unconditional it would put the single most prominent
+   * control in the interface on top of a 403 for a delegate without `live`.
+   */
+  const primary = visibleNav.find((item) => item.href === PRIMARY?.href);
+
   return (
     <AppShell
       nav={navWithBadge}
       pathname={pathname}
       tenantName={session?.company.name ?? ""}
-      tenantSub={`${session?.user.role === "owner" ? "Owner" : "Employee"} · ${session?.user.name ?? ""}`}
+      /*
+       * THREE ROLES REACH THIS CONSOLE, not two. The ternary here read "Owner" or
+       * "Employee", so a delegate — who is neither, and whose whole defining property is
+       * that they may look and not touch — was labelled "Employee" beside their own name.
+       * On a screen showing the entire company's attendance, that is the one label that
+       * misrepresents what the person holding it can do.
+       */
+      tenantSub={`${ROLE_LABEL[session?.user.role ?? ""] ?? "Employee"} · ${session?.user.name ?? ""}`}
       tenantLogoUrl={session?.company.logoUrl ?? null}
-      {...(PRIMARY ? { primary: PRIMARY } : {})}
+      loginHref="/owner/login"
+      {...(primary ? { primary } : {})}
       banner={<NoticeBanner data={notices} onRead={() => void refreshNotices()} />}
     >
       {children}

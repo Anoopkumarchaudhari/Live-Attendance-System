@@ -185,7 +185,7 @@ function CorrectionReason({ reason }: { reason: string | null | undefined }) {
 function GroupHeading({ label, meta }: { label: string; meta: string }) {
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-x-3 border-b border-line pb-1.5 pt-2">
-      <h3 className="text-body font-semibold text-ink">{label}</h3>
+      <h3 className="text-body font-semibold text-brand-ink">{label}</h3>
       <span className="text-label text-ink3">{meta}</span>
     </div>
   );

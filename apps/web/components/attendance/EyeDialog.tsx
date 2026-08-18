@@ -201,7 +201,7 @@ function PunchPanel({
           isCheckIn ? "bg-brand-wash" : "bg-leave-soft/12"
         }`}
       >
-        <h3 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+        <h3 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
           {isCheckIn ? "Check in" : "Check out"}
         </h3>
         <span className="tnum font-mono text-label text-ink2">

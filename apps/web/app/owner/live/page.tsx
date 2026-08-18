@@ -1,15 +1,27 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { PunchCard } from "../../../components/attendance/PunchCard";
 import {
   AttendanceTable,
   type AttendanceRow,
 } from "../../../components/attendance/AttendanceTable";
 import { Card, KpiTile } from "../../../components/ui/primitives";
-import { authedFetch, formatTime, useApi } from "../../../lib/useApi";
+import {
+  authedFetch,
+  currentUserId,
+  formatTime,
+  useApi,
+} from "../../../lib/useApi";
 import { uploadPunchPhoto } from "../../../lib/punchPhoto";
 import { currentPosition } from "../../../lib/geolocate";
+import { isOfflineError } from "../../../lib/api";
+import {
+  enqueue,
+  pendingPunches,
+  startDraining,
+  subscribe,
+} from "../../../lib/punchOutbox";
 import { useFaceGate } from "../../../components/attendance/useFaceGate";
 import { usePermission } from "../../../components/ui/PermissionDialog";
 
@@ -91,55 +103,105 @@ export default function LivePage() {
     return () => clearInterval(timer);
   }, [reload]);
 
+  /** Punches this device is holding — the owner's own, drained the same way. */
+  const [queuedCount, setQueuedCount] = useState(0);
+  useEffect(() => {
+    const refresh = () => void pendingPunches().then((q) => setQueuedCount(q.length));
+    refresh();
+    const unsubscribe = subscribe(refresh);
+    const stop = startDraining();
+    return () => {
+      unsubscribe();
+      stop();
+    };
+  }, []);
+
   async function punch(direction: "in" | "out", lateReason?: string) {
     // Same helper and the same guard the employee console punches through — see the notes
     // there. A blocked location an owner cannot recover is the same dead end for them as
     // for their staff, and they are the person who has to explain it to everybody else.
     const position = await permission.guard("location", () => currentPosition());
 
+    let queuedOffline = false;
+
     await face.guard(direction, async ({ face: verdict, photo }) => {
+      // Fixed at the tap and carried unchanged however long delivery takes — the id is
+      // what makes a replay safe, the timestamp is what keeps a late delivery on the
+      // right day. Same reasoning as the employee console; see the notes there.
+      const clientEventId = crypto.randomUUID();
+      const punchedAt = new Date().toISOString();
+      const coords = {
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+      };
+      const faceVerdict = verdict
+        ? {
+            // The SERVER identifies from this. The device never names anybody.
+            descriptor: verdict.descriptor,
+            similarity: verdict.similarity,
+            liveness: verdict.liveness,
+            antispoof: verdict.antispoof,
+          }
+        : undefined;
+
       // Never throws, and never hangs — see uploadPunchPhoto. A failure returns null
       // and the punch is still attempted; the server decides whether a check-in
       // without a photograph is acceptable, which depends on whether it can tell that
       // this device was online at the time.
       const photoKey = photo ? await uploadPunchPhoto(photo) : null;
 
-      const result = await authedFetch<{
-        identified: { name: string; similarity: number } | null;
-      }>(`/attendance/check-${direction}`, {
-        method: "POST",
-        body: {
-          photoKey,
-          coords: {
-            lat: position.coords.latitude,
-            lng: position.coords.longitude,
-            accuracy: position.coords.accuracy,
+      let result: { identified: { name: string; similarity: number } | null };
+      try {
+        result = await authedFetch<{
+          identified: { name: string; similarity: number } | null;
+        }>(`/attendance/check-${direction}`, {
+          method: "POST",
+          body: {
+            photoKey,
+            coords,
+            clientEventId,
+            punchedAt,
+            // The owner explains a late arrival on the same terms their staff do. A rule
+            // the person who wrote it is exempt from is one nobody else will respect.
+            ...(lateReason ? { lateReason } : {}),
+            ...(faceVerdict ? { face: faceVerdict } : {}),
           },
-          clientEventId: crypto.randomUUID(),
-          punchedAt: new Date().toISOString(),
-          // The owner explains a late arrival on the same terms their staff do. A rule
-          // the person who wrote it is exempt from is one nobody else will respect.
+        });
+      } catch (err) {
+        /*
+         * The owner's punch is held on the device exactly as everyone else's is — the
+         * same argument as the rule above. An owner on a site visit is on the same
+         * network as the site, and a punch of theirs lost in a dead spot is a gap in the
+         * one record they cannot ask anybody else to correct.
+         */
+        const meId = currentUserId();
+        if (!isOfflineError(err) || !meId) throw err;
+
+        await enqueue({
+          clientEventId,
+          userId: meId,
+          direction,
+          punchedAt,
+          coords,
           ...(lateReason ? { lateReason } : {}),
-          ...(verdict
-            ? {
-                face: {
-                  // The SERVER identifies from this. The device never names anybody.
-                  descriptor: verdict.descriptor,
-                  similarity: verdict.similarity,
-                  liveness: verdict.liveness,
-                  antispoof: verdict.antispoof,
-                },
-              }
-            : {}),
-        },
-      });
+          ...(faceVerdict ? { face: faceVerdict } : {}),
+          photoKey,
+          photo: photoKey ? null : (photo ?? null),
+        });
+
+        queuedOffline = true;
+        result = { identified: null };
+      }
 
       // Handed back so the result overlay can name whoever the SERVER identified,
       // rather than assuming it was the person whose device this is.
       return { identified: result.identified };
     });
 
-    reload();
+    // The connection that just refused the punch is still down, so there is nothing new
+    // to read back — and the roster below keeps whatever it last showed.
+    if (!queuedOffline) reload();
   }
 
   const todayRows = (data?.rows ?? []).filter(
@@ -155,7 +217,7 @@ export default function LivePage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
           Live
         </h1>
         <p className="mt-1 text-body text-ink2">Your shift, right now.</p>
@@ -188,6 +250,7 @@ export default function LivePage() {
         timezone={rules.data?.timezone ?? data?.timezone ?? null}
         lateReason={mine?.lateReason?.text ?? null}
         onPunch={punch}
+        pendingCount={queuedCount}
       />
 
       {face.overlay}

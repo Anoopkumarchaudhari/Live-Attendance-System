@@ -296,7 +296,7 @@ function rulesFromSnapshot(snapshot: Record<string, unknown>): DerivationRules {
     weekOffDays: asNumberArray(snapshot.weekOffDays),
     halfDayAfter: asTime(snapshot.halfDayAfter, '09:15'),
     absentAfter: asTime(snapshot.absentAfter, '13:00'),
-    minFullDayMinutes: asInt(snapshot.minFullDayMinutes, 480),
+    minFullDayMinutes: asInt(snapshot.minFullDayMinutes, 464),
     minHalfDayMinutes: asInt(snapshot.minHalfDayMinutes, 240),
     // The one field with no safe default — a wrong zone shifts arrival times by
     // hours and turns punctual people into half days.

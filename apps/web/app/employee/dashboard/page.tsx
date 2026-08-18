@@ -56,7 +56,7 @@ export default function EmployeeDashboardPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">Your month</h1>
+      <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">Your month</h1>
 
       {/* Row 1 */}
       <div className="grid gap-4 sm:grid-cols-2">
@@ -107,7 +107,7 @@ export default function EmployeeDashboardPage() {
 
       {/* Row 2 */}
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
           Totals for {monthName(data.period)}
         </h2>
         <dl className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -137,7 +137,7 @@ export default function EmployeeDashboardPage() {
 
       {/* Row 3 */}
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Your calendar</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Your calendar</h2>
         <PersonalCalendar days={data.calendar} />
         <p className="mt-3 text-[11px] text-ink3">
           P present · H half day · A absent · L leave · W week off · F holiday. Every day

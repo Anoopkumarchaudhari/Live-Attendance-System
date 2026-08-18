@@ -80,7 +80,7 @@ export default function AnnouncementsPage() {
     <div className="space-y-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
             Announcements
           </h1>
           <p className="mt-1 max-w-2xl text-body text-ink2">
@@ -115,7 +115,7 @@ export default function AnnouncementsPage() {
                         Urgent
                       </span>
                     )}
-                    <h2 className="font-display text-body font-bold uppercase tracking-wide text-ink">
+                    <h2 className="font-display text-body font-bold uppercase tracking-wide text-brand-ink">
                       {notice.title}
                     </h2>
                   </div>

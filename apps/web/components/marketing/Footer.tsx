@@ -16,7 +16,7 @@ export function Footer() {
     <footer className="border-t border-line bg-raised">
       <div className="mx-auto grid max-w-6xl gap-10 px-6 py-12 sm:grid-cols-2 lg:grid-cols-4">
         <div>
-          <h2 className="flex items-center gap-2 text-body font-semibold uppercase tracking-wide text-ink">
+          <h2 className="flex items-center gap-2 text-body font-semibold uppercase tracking-wide text-brand-ink">
             {/*
              * The logo, from NEXT_PUBLIC_APP_LOGO_URL.
              *
@@ -146,7 +146,7 @@ export function Footer() {
         </div>
 
         <div>
-          <h2 className="text-body font-semibold uppercase tracking-wide text-ink">Contact</h2>
+          <h2 className="text-body font-semibold uppercase tracking-wide text-brand-ink">Contact</h2>
           <ul className="mt-3 space-y-2 text-body text-ink3">
             <li>
               <a
@@ -172,7 +172,7 @@ export function Footer() {
         {/* §7f — the address, repeated in the Terms contact clause. */}
         {hasAddress && (
           <div>
-            <h2 className="text-body font-semibold uppercase tracking-wide text-ink">
+            <h2 className="text-body font-semibold uppercase tracking-wide text-brand-ink">
               Address
             </h2>
             <address className="mt-3 space-y-1 text-body not-italic text-ink3">
@@ -184,7 +184,7 @@ export function Footer() {
         )}
 
         <div>
-          <h2 className="text-body font-semibold uppercase tracking-wide text-ink">Legal</h2>
+          <h2 className="text-body font-semibold uppercase tracking-wide text-brand-ink">Legal</h2>
           <ul className="mt-3 space-y-2 text-body text-ink3">
             <li>
               <Link className="underline underline-offset-2 hover:text-brand-ink" href="/terms">

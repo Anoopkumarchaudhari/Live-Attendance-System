@@ -423,7 +423,7 @@ function PermissionSheet({
             <div className="min-w-0 flex-1">
               <h2
                 id="permission-title"
-                className="font-display text-body font-semibold uppercase tracking-wide text-ink"
+                className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink"
               >
                 {copy.title}
               </h2>

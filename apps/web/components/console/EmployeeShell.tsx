@@ -6,10 +6,12 @@ import { NoticeBanner, type Notices } from "./NoticeBanner";
 import {
   AppShell,
   ShellLoading,
+  ShellOffline,
   ShellSignedOut,
   type NavItem,
 } from "./AppShell";
-import { authedFetch, restoreSession } from "../../lib/useApi";
+import { isOfflineError } from "../../lib/api";
+import { authedFetch, restoreSession, setSessionUserId } from "../../lib/useApi";
 import { syncPushSubscription } from "../../lib/push";
 
 /**
@@ -53,6 +55,8 @@ const NOTICES_POLL_MS = 60_000;
 
 interface Me {
   user: {
+    /** Stamped onto queued punches so they can never drain under another account. */
+    id: string;
     name: string;
     role: string;
     status: string;
@@ -67,9 +71,15 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [me, setMe] = useState<Me["user"] | null>(null);
-  const [state, setState] = useState<"loading" | "ready" | "signed-out">(
-    "loading",
-  );
+  /**
+   * `offline` IS NOT `signed-out`, and collapsing the two is what made staff on a weak
+   * connection believe they had been logged out. See ShellOffline for the full account.
+   */
+  const [state, setState] = useState<
+    "loading" | "ready" | "signed-out" | "offline"
+  >("loading");
+  /** Bumped by the offline screen's Try again, which re-runs the restore below. */
+  const [attempt, setAttempt] = useState(0);
   /**
    * What is waiting for this employee: the strip above the page AND the number on the
    * bell, from ONE read. Two copies of the same payload — a poll here and a fetch inside
@@ -83,8 +93,9 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      if (!(await restoreSession())) {
-        if (!cancelled) setState("signed-out");
+      const session = await restoreSession();
+      if (session !== "ok") {
+        if (!cancelled) setState(session);
         return;
       }
       try {
@@ -107,19 +118,29 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
           return;
         }
 
+        /*
+         * BEFORE the state flips to ready, so the Live screen cannot mount and read an
+         * empty queue in the frame between. See `setSessionUserId` for what this guards.
+         */
+        setSessionUserId(result.user.id);
         setMe(result.user);
         setState("ready");
         if (result.user.status === "pending" && !onPendingPage) {
           router.replace("/employee/pending");
         }
-      } catch {
-        if (!cancelled) setState("signed-out");
+      } catch (err) {
+        /*
+         * The refresh succeeded, so the session is real — this is /auth/me failing. A
+         * dropped connection between the two requests is not a reason to declare somebody
+         * signed out, for exactly the reasons in ShellOffline.
+         */
+        if (!cancelled) setState(isOfflineError(err) ? "offline" : "signed-out");
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [router, onPendingPage]);
+  }, [router, onPendingPage, attempt]);
 
   /**
    * The number on the bell.
@@ -180,7 +201,30 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
     void syncPushSubscription();
   }, [state]);
 
+  /** Re-runs the session restore. The offline screen's button, and the listener below. */
+  const retry = useCallback(() => {
+    setState("loading");
+    setAttempt((n) => n + 1);
+  }, []);
+
+  /**
+   * COME BACK BY ITSELF when the network does.
+   *
+   * Without this, somebody who walked out of a dead spot is still looking at "No
+   * connection" until they think to press a button — and the whole complaint this work
+   * came from is that these are people who should not have to think about the app at all.
+   * `online` is a coarse signal (it means "an interface came up", not "the server is
+   * reachable"), which is fine: a retry that fails simply lands back on this screen.
+   */
+  useEffect(() => {
+    if (state !== "offline") return;
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, [state, retry]);
+
   if (state === "loading") return <ShellLoading />;
+  if (state === "offline")
+    return <ShellOffline loginHref="/employee/login" onRetry={retry} />;
   if (state === "signed-out")
     return <ShellSignedOut loginHref="/employee/login" />;
 
@@ -207,6 +251,7 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
       // whose workplace this record belongs to.
       tenantLogoUrl={me?.companyLogoUrl ?? null}
       showSync={!pending}
+      loginHref="/employee/login"
       // A pending employee has no nav, so no bar and nothing to raise into it.
       {...(PRIMARY && !pending ? { primary: PRIMARY } : {})}
       // A pending employee has no console to put a strip above.

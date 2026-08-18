@@ -271,7 +271,7 @@ export function InstallGuide() {
             tabIndex={-1}
             className="mt-5 rounded-card border border-line bg-surface p-5 outline-none sm:p-6"
           >
-            <h2 className="mb-4 font-display text-h2 font-bold uppercase tracking-wide text-ink">
+            <h2 className="mb-4 font-display text-h2 font-bold uppercase tracking-wide text-brand-ink">
               {steps.title}
             </h2>
 

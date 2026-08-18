@@ -73,10 +73,10 @@ export default function EmployeeProfilePage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">Profile</h1>
+      <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">Profile</h1>
 
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">You</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">You</h2>
 
         <div className="mt-4">
           <ProfilePhoto
@@ -102,7 +102,7 @@ export default function EmployeeProfilePage() {
       </section>
 
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Your company</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Your company</h2>
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Company" value={data.company.name} />
           <Row label="Company code" value={data.company.companyCode} />
@@ -110,7 +110,7 @@ export default function EmployeeProfilePage() {
       </section>
 
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Pay</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Pay</h2>
         {data.compensation ? (
           <dl className="mt-4 space-y-2 text-body">
             <Row label="Monthly salary" value={formatMoney(data.compensation.monthlySalary)} />
@@ -134,7 +134,7 @@ export default function EmployeeProfilePage() {
       </section>
 
       <form onSubmit={save} className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Your details</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Your details</h2>
         <p className="mt-1 text-body text-ink3">These are yours to change.</p>
 
         <div className="mt-4 space-y-4">

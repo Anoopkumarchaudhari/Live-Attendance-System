@@ -5,6 +5,7 @@ import {
   formatHhMm,
   formatWorkedDuration,
   formatWorkedHours,
+  parseWorkedHours,
   instantFromLocalTime,
   timeInZone,
   weekdayName,
@@ -206,6 +207,73 @@ describe('formatWorkedHours', () => {
     // Only reachable through a bug upstream — and "-1:-30" would be a second bug
     // printed on top of the first.
     expect(formatWorkedHours(-90)).toBe('00:00');
+  });
+});
+
+/**
+ * The inverse, for the working-hours rules an owner TYPES.
+ *
+ * This decides what number is written to `min_full_day_minutes` and
+ * `min_half_day_minutes` — the thresholds `deriveDayStatus` judges every day against. A
+ * parser that guesses turns a typo into a month of wrong attendance, and nothing about
+ * the screen would look broken while it happened.
+ */
+describe('parseWorkedHours', () => {
+  it('round-trips whatever formatWorkedHours produced', () => {
+    // The pair is used together on one field: format into the box, parse back out.
+    for (const minutes of [0, 59, 60, 240, 464, 480, 1439, 1440]) {
+      expect(parseWorkedHours(formatWorkedHours(minutes))).toBe(minutes);
+    }
+  });
+
+  it('reads H:MM, padded or not', () => {
+    expect(parseWorkedHours('7:44')).toBe(464);
+    expect(parseWorkedHours('07:44')).toBe(464);
+    expect(parseWorkedHours('0:30')).toBe(30);
+  });
+
+  it('takes a bare number as whole HOURS', () => {
+    // What people type when the answer is round. Reading '8' as eight minutes would be
+    // technically defensible and completely wrong about what was meant.
+    expect(parseWorkedHours('8')).toBe(480);
+    expect(parseWorkedHours('0')).toBe(0);
+  });
+
+  it('ignores surrounding space', () => {
+    expect(parseWorkedHours('  7:44  ')).toBe(464);
+  });
+
+  it('returns null for input that is still being typed', () => {
+    /*
+     * THE LOAD-BEARING CASE. This runs on every keystroke, so these are the normal
+     * states of a box somebody is editing, not errors. Null tells the caller to keep the
+     * last good value and leave the text alone — anything else rewrites the field under
+     * the cursor, which is how '7:4' on the way to '7:44' becomes '7:04'.
+     */
+    expect(parseWorkedHours('')).toBeNull();
+    expect(parseWorkedHours('7:')).toBeNull();
+    expect(parseWorkedHours(':')).toBeNull();
+  });
+
+  it('refuses minutes past 59 rather than carrying them', () => {
+    // '7:75' is a typo. Reading it as 8:15 would silently save something nobody typed.
+    expect(parseWorkedHours('7:75')).toBeNull();
+    expect(parseWorkedHours('7:60')).toBeNull();
+  });
+
+  it('refuses a total longer than a day', () => {
+    // 1440 is the ceiling RulesUpdateRequest enforces. Letting it through would fail the
+    // whole PATCH — and this form saves every rule on the page in one.
+    expect(parseWorkedHours('24:00')).toBe(1440);
+    expect(parseWorkedHours('24:01')).toBeNull();
+    expect(parseWorkedHours('99')).toBeNull();
+  });
+
+  it('refuses anything that is not a duration', () => {
+    expect(parseWorkedHours('abc')).toBeNull();
+    expect(parseWorkedHours('-1:00')).toBeNull();
+    expect(parseWorkedHours('7.5')).toBeNull();
+    expect(parseWorkedHours('7:44:00')).toBeNull();
   });
 });
 

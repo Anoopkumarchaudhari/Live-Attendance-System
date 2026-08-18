@@ -293,7 +293,7 @@ export function AlertProvider({ children }: { children: React.ReactNode }) {
                 <div className="min-w-0 flex-1">
                   <h2
                     id={`alert-title-${entry.id}`}
-                    className="font-display text-body font-semibold uppercase tracking-wide text-ink"
+                    className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink"
                   >
                     {entry.title ?? "Something went wrong"}
                   </h2>

@@ -38,7 +38,7 @@ export function Card({
     >
       {title && (
         <header className="mb-4 flex items-center justify-between gap-4 border-b border-line pb-3">
-          <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+          <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
             {title}
           </h2>
           {meta && !actions && (

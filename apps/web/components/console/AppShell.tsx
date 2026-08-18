@@ -84,6 +84,7 @@ export function AppShell({
   tenantSub,
   tenantLogoUrl = null,
   showSync = true,
+  loginHref,
   primary,
   banner,
   children,
@@ -92,6 +93,21 @@ export function AppShell({
   pathname: string;
   tenantName: string;
   tenantSub: string;
+  /**
+   * WHERE SIGNING OUT LANDS — the sign-in form for THIS console's role.
+   *
+   * It used to land on `/`, the marketing page, for every one of the four sign-out
+   * controls below. That is the wrong destination for essentially everybody who reaches
+   * it: signing out of a shop-floor handset is almost always the handover to the next
+   * person on shift, and what they need is the form, not a product pitch with a "Create
+   * an account" button on it. Staff who are not confident with phones read the landing
+   * page as "the app has logged me out and lost me", and have to find their way through
+   * Sign in → Staff before they can type anything.
+   *
+   * Required rather than defaulted, deliberately: a default is how the old `/` survived
+   * in four call sites without anybody deciding it should. Each console names its own.
+   */
+  loginHref: Route;
   /**
    * The company's own logo, beside its name. Null for a company that has not set one,
    * which is most of them — the tenant block then reads exactly as it always has.
@@ -443,7 +459,7 @@ export function AppShell({
            * nearly invisible. The default is now a filled `btn-danger`, which carries
            * its own white label and needs nothing special to sit on a coloured field.
            */}
-            {!hasNav && <SignOutButton />}
+            {!hasNav && <SignOutButton loginHref={loginHref} />}
           </div>
         </div>
       </header>
@@ -558,7 +574,7 @@ export function AppShell({
              * now, and the rail only exists when there is a nav. A pending employee has
              * neither, so on that one screen it stays up here.
              */}
-            {!hasNav && <SignOutButton />}
+            {!hasNav && <SignOutButton loginHref={loginHref} />}
           </div>
         </div>
       </header>
@@ -704,7 +720,7 @@ export function AppShell({
                * is no nav at all — see the fallbacks up there. Neither of those folds:
                * a sheet a person opened deliberately is already the fold.
                */}
-              <RailSettings collapsed={collapsed} showSync={showSync} />
+              <RailSettings collapsed={collapsed} showSync={showSync} loginHref={loginHref} />
             </div>
           </nav>
         )}
@@ -949,7 +965,7 @@ export function AppShell({
                 }`}
               >
                 {showSync && <SyncPill />}
-                <SignOutButton />
+                <SignOutButton loginHref={loginHref} />
               </div>
             }
           >
@@ -1149,13 +1165,82 @@ export function ShellLoading() {
 export function ShellSignedOut({ loginHref }: { loginHref: Route }) {
   return (
     <div className="mx-auto max-w-md px-6 py-20 text-center">
-      <h1 className="font-display text-h1 font-bold uppercase tracking-wide text-ink">
+      <h1 className="font-display text-h1 font-bold uppercase tracking-wide text-brand-ink">
         Please sign in
       </h1>
       <p className="mt-2 text-body text-ink2">Your session has ended.</p>
       <Link href={loginHref} className="btn btn-primary mt-6">
         Sign in
       </Link>
+    </div>
+  );
+}
+
+/**
+ * NO CONNECTION — and emphatically NOT "please sign in".
+ *
+ * THE DISTINCTION THIS DRAWS IS THE WHOLE REASON IT EXISTS. Both screens used to be
+ * `ShellSignedOut`, so a phone that could not reach the server was told "Your session has
+ * ended" — which is false, and worse, it is ACTIONABLE in the wrong direction. The person
+ * believes they have been logged out, goes to the sign-in form, and types an email, a
+ * password and a twelve-character company code into a device that has no network and
+ * therefore cannot sign them in either. They end up somewhere worse than where they
+ * started, having done work that could not possibly have helped.
+ *
+ * So: name the real problem, and offer the only thing that can actually fix it. The
+ * session is untouched — `restoreSession` no longer drops the hint on this path — so
+ * Try again picks straight up where they were once there is signal.
+ *
+ * SIGNING IN IS STILL REACHABLE, quietly, below the fold of the main action. Somebody on
+ * a shared handset may genuinely want a different account, and a screen with no way off
+ * it is its own trap. It is a footnote rather than the headline because for almost
+ * everybody who lands here it is the wrong move.
+ */
+export function ShellOffline({
+  loginHref,
+  onRetry,
+  retrying = false,
+}: {
+  loginHref: Route;
+  onRetry: () => void;
+  retrying?: boolean;
+}) {
+  return (
+    <div className="mx-auto max-w-md px-6 py-20 text-center">
+      <h1 className="font-display text-h1 font-bold uppercase tracking-wide text-brand-ink">
+        No connection
+      </h1>
+      <p className="mt-2 text-body text-ink2">
+        We could not reach the server. You are still signed in — this is your network, not
+        your account.
+      </p>
+      <button
+        type="button"
+        onClick={onRetry}
+        disabled={retrying}
+        className="btn btn-primary mt-6"
+      >
+        {retrying ? "Trying…" : "Try again"}
+      </button>
+      <p className="mt-6 text-label text-ink3">
+        Signing in again will not help until the connection is back.{" "}
+        {/*
+         * `?signin=1` IS LOAD-BEARING HERE, in a way it is not on the signed-out screen.
+         *
+         * The session hint cookie is deliberately still set — that is the fix this whole
+         * component is part of — so `middleware.ts` would bounce a bare /employee/login
+         * straight back to the console this person is standing in front of, and the link
+         * would look broken. The bypass param is exactly the escape hatch the middleware
+         * documents for this case. ShellSignedOut needs none of it: that path drops the
+         * hint before it renders.
+         */}
+        <Link
+          href={`${loginHref}?signin=1` as Route}
+          className="underline underline-offset-2"
+        >
+          Sign in as someone else
+        </Link>
+      </p>
     </div>
   );
 }

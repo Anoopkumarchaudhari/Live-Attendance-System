@@ -2,6 +2,11 @@
 
 import { useEffect, useState } from "react";
 import { authedFetch } from "../../lib/useApi";
+import {
+  flush as flushDevice,
+  pendingPunches,
+  subscribe as subscribeDevice,
+} from "../../lib/punchOutbox";
 import { RAIL_ICON, RAIL_ROW } from "./railRow";
 
 /**
@@ -56,16 +61,63 @@ const DOT = {
  */
 const listeners = new Set<(status: SyncStatus) => void>();
 let timer: ReturnType<typeof setInterval> | null = null;
+/** The SERVER's answer, as it came. Merged with the device's queue by `merged()`. */
 let latest: SyncStatus | null = null;
+/** Punches sitting in THIS device's queue — see lib/punchOutbox. */
+let deviceDepth = 0;
+
+/**
+ * ONE NUMBER FOR TWO QUEUES, because the person reading it has one question.
+ *
+ * "Is my punch saved?" does not distinguish between a punch waiting on this phone and a
+ * punch waiting in the API's outbox — both mean not-yet-in-the-database, and both clear
+ * themselves. Reporting only the server's half was actively misleading once the device
+ * grew a queue of its own: the poll that reads `/sync/status` is exactly the request that
+ * CANNOT succeed while the phone is offline, so a handset holding three unsent punches
+ * would sit on its last answer — "Synced" — which is the one word that must never appear
+ * over undelivered attendance.
+ *
+ * The device's count therefore does not depend on the poll at all. It is read locally and
+ * merged in whether or not the server ever answers.
+ */
+function merged(): SyncStatus {
+  const server = latest ?? {
+    state: "synced" as const,
+    outboxDepth: 0,
+    failed: 0,
+    lastSuccessAt: null,
+  };
+  const depth = server.outboxDepth + deviceDepth;
+  return {
+    ...server,
+    outboxDepth: depth,
+    // A server-side `error` outranks a backlog: it needs a person, whereas a queue drains
+    // itself. Otherwise any depth at all is "pending".
+    state: server.state === "error" ? "error" : depth > 0 ? "pending" : "synced",
+  };
+}
+
+function publish(): void {
+  const status = merged();
+  for (const listener of listeners) listener(status);
+}
+
+async function readDeviceQueue(): Promise<void> {
+  deviceDepth = (await pendingPunches()).length;
+}
 
 async function pollOnce(): Promise<void> {
+  // First, and never in the same try as the request: this is local, it cannot fail for
+  // network reasons, and it is the half that has to be right while the network is down.
+  await readDeviceQueue();
+
   try {
     latest = await authedFetch<SyncStatus>("/sync/status");
-    for (const listener of listeners) listener(latest);
   } catch {
-    // A failed poll is not itself a sync error — the pill keeps its last known state
-    // rather than flashing red because one request was slow.
+    // A failed poll is not itself a sync error — the pill keeps its last known SERVER
+    // state rather than flashing red because one request was slow.
   }
+  publish();
 }
 
 /**
@@ -88,21 +140,33 @@ export function useSyncStatus(): SyncStatus | null {
 
 function subscribe(listener: (status: SyncStatus) => void): () => void {
   listeners.add(listener);
-  if (latest) listener(latest);
+  if (latest) listener(merged());
 
   if (timer === null) {
     void pollOnce();
     timer = setInterval(() => void pollOnce(), 30_000);
   }
 
+  /*
+   * The device queue changes without any poll — a punch is queued the instant somebody
+   * taps the button with no signal, and drains the instant one comes back. Waiting up to
+   * thirty seconds to reflect either would leave the pill contradicting the line under
+   * the punch button, which is the fastest way to make both untrustworthy.
+   */
+  const unsubscribeDevice = subscribeDevice(() => {
+    void readDeviceQueue().then(publish);
+  });
+
   return () => {
     listeners.delete(listener);
+    unsubscribeDevice();
     if (listeners.size === 0 && timer !== null) {
       clearInterval(timer);
       timer = null;
       // Dropped too: on the next sign-in the first pill must show that session's
       // state, not the previous one's.
       latest = null;
+      deviceDepth = 0;
     }
   };
 }
@@ -140,7 +204,15 @@ export function SyncPill({
   /** Flush the outbox now. Shared by both variants — one behaviour, two shapes. */
   const retry = () => {
     setRetrying(true);
-    return authedFetch("/sync/retry", { method: "POST" })
+    /*
+     * BOTH QUEUES, because the button says "Retry now" and the pill counts both.
+     *
+     * The device's own punches are flushed first and locally, so this still does
+     * something useful when the server cannot be reached at all — which is precisely the
+     * state somebody pressing this button is most likely to be in.
+     */
+    return flushDevice()
+      .then(() => authedFetch("/sync/retry", { method: "POST" }))
       .catch(() => {})
       // Re-read straight away rather than leaving the old count on screen for up to
       // thirty seconds after the person asked for it to be cleared.

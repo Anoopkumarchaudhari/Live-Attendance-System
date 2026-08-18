@@ -331,7 +331,7 @@ export default function AttendancePage() {
      */
     <div className="space-y-6 print:hidden">
       <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
           Attendance
         </h1>
         <p className="mt-1 text-body text-ink2">

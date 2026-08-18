@@ -812,6 +812,10 @@ describe('§8.3 charts and §8.7 rules', () => {
       halfDayAfter: '10:15',
       absentAfter: '14:30',
       minFullDayMinutes: 400,
+      // The screen sends both halves of "working hours" together. Only the full-day one
+      // was ever exercised here, which is part of why the half-day minimum reached the
+      // rules page with no control and, for a while, /me/rules with no field.
+      minHalfDayMinutes: 180,
       geofence: {
         label: 'Nirman Vihar office',
         lat: 28.635308,
@@ -843,6 +847,7 @@ describe('§8.3 charts and §8.7 rules', () => {
     expect(rules.halfDayAfter).toBe('10:15');
     expect(rules.absentAfter).toBe('14:30');
     expect(rules.minFullDayMinutes).toBe(400);
+    expect(rules.minHalfDayMinutes).toBe(180);
     expect(rules.geofence.label).toBe('Nirman Vihar office');
     expect(rules.geofence.lat).toBeCloseTo(28.635308, 5);
     expect(rules.geofence.lng).toBeCloseTo(77.281624, 5);
@@ -851,6 +856,48 @@ describe('§8.3 charts and §8.7 rules', () => {
     expect(Number(rules.defaultPfPercent)).toBe(12);
     expect(Number(rules.defaultAllowance)).toBe(1500);
     expect(rules.paidLeavePerMonth).toBe(1.5);
+  });
+
+  /**
+   * The working-hours pair is the one place on the rules screen where two fields
+   * constrain each other, and the refusal has to come from the server rather than only
+   * from the form — a half day that requires MORE time than a full day makes
+   * `deriveDayStatus` unsatisfiable, so every day worked would fall through to absent.
+   */
+  it('refuses a half day longer than a full day', async () => {
+    const res = await h.inject({
+      method: 'PATCH',
+      url: '/api/owner/rules',
+      headers: auth(),
+      payload: { minFullDayMinutes: 300, minHalfDayMinutes: 400 },
+    });
+    expect(res.statusCode, res.body).toBe(400);
+
+    // And nothing was written: the whole PATCH is one transaction, so a rejected pair
+    // must not leave the full-day value moved.
+    const after = await h.inject({ method: 'GET', url: '/api/owner/rules', headers: auth() });
+    expect(after.json().minFullDayMinutes).toBe(400);
+    expect(after.json().minHalfDayMinutes).toBe(180);
+  });
+
+  it('accepts a half day exactly equal to a full day', async () => {
+    // The boundary the `<=` refine allows. A company where any attendance at all counts
+    // as a full day is unusual but not incoherent, and the schema says `<=` not `<`.
+    const res = await h.inject({
+      method: 'PATCH',
+      url: '/api/owner/rules',
+      headers: auth(),
+      payload: { minFullDayMinutes: 400, minHalfDayMinutes: 400 },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    // Put it back, so later tests in this file see the values they were left with.
+    await h.inject({
+      method: 'PATCH',
+      url: '/api/owner/rules',
+      headers: auth(),
+      payload: { minFullDayMinutes: 400, minHalfDayMinutes: 180 },
+    });
   });
 
   /**
@@ -1656,7 +1703,7 @@ describe('a correction re-runs the rules over the day', () => {
     weekOffDays: [],
     halfDayAfter: '23:59',
     absentAfter: '23:59',
-    minFullDayMinutes: 480,
+    minFullDayMinutes: 464,
     minHalfDayMinutes: 240,
     timezone: tz,
   });

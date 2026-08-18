@@ -63,7 +63,7 @@ export default function EmployeesPage() {
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
           Employees
         </h1>
         <p className="mt-1 text-body text-ink2">
@@ -119,7 +119,7 @@ export default function EmployeesPage() {
 
       <section className="overflow-hidden rounded-card border border-line bg-surface">
         <header className="flex items-center justify-between gap-4 border-b border-line px-4 py-3 sm:px-5">
-          <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+          <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
             Roster
           </h2>
           <span className="tnum font-mono text-label uppercase tracking-[0.12em] text-brand-ink">
@@ -460,7 +460,7 @@ function SalaryDialog({
         className="my-auto w-full max-w-sm space-y-4 rounded-card border border-line bg-surface p-5 sm:p-6"
         aria-label={`Compensation for ${employee.name}`}
       >
-        <h3 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+        <h3 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
           {employee.name}
         </h3>
 

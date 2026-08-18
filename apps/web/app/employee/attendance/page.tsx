@@ -273,7 +273,7 @@ export default function EmployeeAttendancePage() {
      */
     <div className="space-y-4 print:hidden">
       <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">Attendance</h1>
+        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">Attendance</h1>
         <p className="mt-1 text-body text-ink3">
           {formatDate(data.period.from)} to {formatDate(data.period.to)}. This is your own
           record only.

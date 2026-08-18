@@ -1,9 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import type { Route } from "next";
 import { apiFetch } from "../../lib/api";
 import { forgetSessionHint, setAccessToken } from "../../lib/useApi";
 import { forgetPushOnSignOut } from "../../lib/push";
+import { forgetAll as forgetLastKnown } from "../../lib/lastKnown";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { RAIL_ICON, RAIL_ROW } from "./railRow";
 
@@ -31,7 +33,22 @@ import { RAIL_ICON, RAIL_ROW } from "./railRow";
  * into a console they just left.
  */
 export function SignOutButton({
-  loginHref = "/",
+  /**
+   * WHERE THIS LANDS. The sign-in form for the console being left — never `/`.
+   *
+   * It defaulted to the landing page, and all four call sites took the default. That put
+   * a marketing pitch in front of somebody whose actual next step is handing the handset
+   * to the next person on shift, and left staff who are not confident with phones
+   * believing the app had lost them: they get a "Create an account" button where they
+   * expected a password box, and have to find Sign in → Staff before they can type
+   * anything. The role is known at every call site; the default was only ever a way of
+   * not deciding.
+   *
+   * NO `?signin=1` NEEDED. `forgetSessionHint()` runs below before the navigation, so
+   * `middleware.ts` has nothing left to bounce this on. (The offline screen DOES need the
+   * bypass, because there the hint deliberately survives — see ShellOffline.)
+   */
+  loginHref,
   /**
    * Overrides the colour only.
    *
@@ -75,7 +92,7 @@ export function SignOutButton({
    */
   row = false,
 }: {
-  loginHref?: string;
+  loginHref: Route;
   /** A `.btn` variant class, not free-form colours. */
   tone?: string;
   compact?: boolean;
@@ -183,6 +200,18 @@ export function SignOutButton({
             .finally(() => {
               setAccessToken(null);
               forgetSessionHint();
+              /*
+               * The company's cutoff, zone and office coordinates, kept so the punch card
+               * works with no network. Same shared-handset reasoning as the push
+               * subscription above: left behind, they would hand the next person's
+               * employer the previous company's geofence.
+               *
+               * The QUEUED PUNCHES are deliberately NOT cleared here. They belong to
+               * whoever tapped the button, they are already addressed to that person's
+               * session on the server, and deleting them would destroy attendance that
+               * has not been delivered yet — see punchOutbox.
+               */
+              forgetLastKnown();
               window.location.href = loginHref;
             });
         }}

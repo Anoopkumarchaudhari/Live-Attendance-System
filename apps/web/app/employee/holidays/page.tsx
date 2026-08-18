@@ -100,7 +100,7 @@ export default function EmployeeHolidaysPage() {
   return (
     <div className="space-y-6">
       <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
           Holidays
         </h1>
         <p className="mt-1 max-w-2xl text-body text-ink2">
@@ -147,7 +147,7 @@ export default function EmployeeHolidaysPage() {
         <div className="space-y-5">
           {months.map(([month, list]) => (
             <section key={month} className="overflow-hidden rounded-card border border-line bg-surface">
-              <h2 className="border-b border-line px-4 py-2 font-display text-body font-semibold uppercase tracking-wide text-ink">
+              <h2 className="border-b border-line px-4 py-2 font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
                 {MONTHS[month]}
               </h2>
               <ul className="divide-y divide-line">

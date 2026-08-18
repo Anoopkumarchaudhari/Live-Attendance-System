@@ -281,7 +281,7 @@ export function FormSection({
     <section className="space-y-4">
       <div>
         <div className="flex items-baseline justify-between gap-4 border-b border-line pb-2">
-          <h2 className="font-display text-lg font-semibold uppercase tracking-wide text-ink">
+          <h2 className="font-display text-lg font-semibold uppercase tracking-wide text-brand-ink">
             {title}
           </h2>
           {meta && (
@@ -435,7 +435,7 @@ export function AuthCard({
       <div
         className={`mx-auto w-full ${back ? "mt-2" : ""} ${wide ? "max-w-4xl" : "max-w-md"}`}
       >
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink sm:text-4xl">
+        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink sm:text-4xl">
           {title}
         </h1>
         {subtitle && <p className="mt-2 text-body text-ink3">{subtitle}</p>}

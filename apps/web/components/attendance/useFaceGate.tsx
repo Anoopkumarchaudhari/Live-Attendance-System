@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import type { Route } from "next";
 import { authedFetch } from "../../lib/useApi";
+import { recall, remember } from "../../lib/lastKnown";
 import { prefetchFaceEngine, type FaceVerdict } from "../../lib/face";
 import { useOptionalPermission } from "../ui/PermissionDialog";
 import { PermissionBlockedError } from "../../lib/permissions";
@@ -183,14 +184,41 @@ export function useFaceGate(options: {
         };
         known.current = next;
         setState(next);
+        /*
+         * KEPT, so the scan still runs with no network.
+         *
+         * The models are already cached by the service worker, so the only thing standing
+         * between an offline device and a real face check was this reference template.
+         * Without it an offline punch is queued with NO face evidence at all — and a
+         * company that requires one gets a punch it will refuse hours later, during a
+         * drain, with nobody left to re-scan. Cached, the check happens on the device at
+         * the moment of the punch exactly as it does online, and the descriptor travels
+         * with the queued punch for the server to verify when it arrives.
+         *
+         * Cleared on sign-out with everything else in lastKnown, which matters more here
+         * than anywhere else it is used: this is a biometric template on a handset that
+         * is very often shared.
+         */
+        remember("me.face", next);
         return next;
       })
       .catch(() => {
-        // Offline, or the route is unreachable. NOT cached as "no photo" — that answer
-        // would be wrong for anyone who is enrolled, and caching it would keep them
-        // out of the scanner for the rest of the session. Returning null lets `guard`
-        // punch and leave the decision to the server, which holds the template.
-        return null;
+        /*
+         * Offline, or the route is unreachable. NOT cached as "no photo" — that answer
+         * would be wrong for anyone who is enrolled, and caching it would keep them out
+         * of the scanner for the rest of the session.
+         *
+         * The last known template is used when there is one, which is what lets somebody
+         * who has opened the app before punch with a real face check in a dead spot.
+         * Falling back to null when there is not leaves the previous behaviour intact:
+         * `guard` punches and leaves the decision to the server, which holds the template.
+         */
+        const remembered = recall<FaceState>("me.face");
+        if (remembered) {
+          known.current = remembered;
+          setState(remembered);
+        }
+        return remembered;
       })
       .finally(() => {
         inFlight.current = null;

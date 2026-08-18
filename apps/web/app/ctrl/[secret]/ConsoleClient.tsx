@@ -269,7 +269,7 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
     <main className="mx-auto max-w-6xl space-y-6 p-4 lg:p-8">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="font-display text-lg font-semibold text-ink">Developer console</h1>
+          <h1 className="font-display text-lg font-semibold text-brand-ink">Developer console</h1>
           {/*
            * SAID OUT LOUD, on the screen, every time. This console reads across every
            * tenant in the system, and the privacy policy has to describe that honestly —
@@ -571,7 +571,7 @@ function DeleteDialog({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
     >
       <div className="w-full max-w-md rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold text-ink">Delete {company.name}?</h2>
+        <h2 className="font-display text-body font-semibold text-brand-ink">Delete {company.name}?</h2>
 
         <p className="mt-2 text-body text-ink2">
           Everyone at this company is signed out at their next request and cannot sign in

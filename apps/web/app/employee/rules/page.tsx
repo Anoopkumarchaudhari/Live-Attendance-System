@@ -1,6 +1,6 @@
 'use client';
 
-import { formatHhMm } from '../../../lib/dates';
+import { formatHhMm, formatWorkedDuration } from '../../../lib/dates';
 import { useApi } from '../../../lib/useApi';
 
 /**
@@ -16,6 +16,7 @@ interface Rules {
   halfDayAfter: string;
   absentAfter: string;
   minFullDayMinutes: number;
+  minHalfDayMinutes: number;
   geofence: {
     label: string | null;
     lat: number | null;
@@ -44,7 +45,7 @@ export default function EmployeeRulesPage() {
   return (
     <div className="space-y-6">
       <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">Rules</h1>
+        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">Rules</h1>
         <p className="mt-1 text-body text-ink3">
           How your attendance is judged. Set by your employer, and shown here so there
           is nothing to guess about.
@@ -52,7 +53,7 @@ export default function EmployeeRulesPage() {
       </header>
 
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Your week</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Your week</h2>
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Days off" value={weekOff} />
           {/* Through formatHhMm, not raw. The API sends these as 'HH:MM', and printing
@@ -75,9 +76,22 @@ export default function EmployeeRulesPage() {
             label="Absent if you arrive after"
             value={formatHhMm(data.absentAfter)}
           />
+          {/*
+            Through formatWorkedDuration rather than `(minutes / 60).toFixed(1)`, which is the
+            same class of mistake as printing the raw 'HH:MM' above. It rendered 464
+            minutes as "7.7 hours" — a number nobody can act on, and one that reads as
+            seven hours and seven minutes to most people who see it. It also silently
+            rounded: 7h 44m and 7h 47m both printed as "7.7 hours". Now that an owner can
+            set this to any value rather than leaving it at a round eight hours, the
+            decimal is wrong far more often than it used to be.
+          */}
+          <Row label="A full day needs" value={formatWorkedDuration(data.minFullDayMinutes)} />
+          {/* The floor underneath it. Below this a day worked counts for nothing at all,
+              which is the one threshold on this page somebody can cross by leaving
+              early — and it was not shown anywhere. */}
           <Row
-            label="A full day needs"
-            value={`${(data.minFullDayMinutes / 60).toFixed(1)} hours`}
+            label="Less than this counts as nothing"
+            value={formatWorkedDuration(data.minHalfDayMinutes)}
           />
           <Row label="Times shown in" value={data.timezone} />
         </dl>
@@ -89,7 +103,7 @@ export default function EmployeeRulesPage() {
         able to find out why here instead of assuming the app is broken.
       */}
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">How you punch</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">How you punch</h2>
         {data.requireFacePunch ? (
           <>
             <p className="mt-3 text-body text-ink2">
@@ -117,7 +131,7 @@ export default function EmployeeRulesPage() {
       </section>
 
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Where you can punch</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Where you can punch</h2>
         {data.geofence.lat === null ? (
           <p className="mt-3 text-body text-ink3">
             No office area has been set, so your location is not checked.
@@ -146,7 +160,7 @@ export default function EmployeeRulesPage() {
       </section>
 
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">Leave and pay</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Leave and pay</h2>
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Paid leave per month" value={`${data.paidLeavePerMonth} days`} />
           <Row label="Default PF" value={`${data.defaultPfPercent}%`} />

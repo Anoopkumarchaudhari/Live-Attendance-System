@@ -1,4 +1,5 @@
 import { env } from './env';
+import { ApiError, type ApiErrorShape } from './apiErrors';
 
 /**
  * The browser's view of the API.
@@ -7,23 +8,14 @@ import { env } from './env';
  * cookie — the browser must send it and JavaScript must never be able to read it.
  */
 
-export interface ApiErrorShape {
-  code: string;
-  message: string;
-  details?: Record<string, unknown>;
-}
-
-export class ApiError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-    message: string,
-    readonly details?: Record<string, unknown>,
-  ) {
-    super(message);
-    this.name = 'ApiError';
-  }
-}
+/*
+ * The error type and its classifiers live in ./apiErrors, which imports nothing — this
+ * module imports ./env, which throws when the NEXT_PUBLIC_* keys are absent and so cannot
+ * be reached from a plain node test. Re-exported here so every existing caller keeps
+ * importing them from the module it already does.
+ */
+export { ApiError, isOfflineError, isRetryableError } from './apiErrors';
+export type { ApiErrorShape } from './apiErrors';
 
 export async function apiFetch<T>(
   path: string,

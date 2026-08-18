@@ -89,7 +89,7 @@ export default function HolidaysPage() {
   return (
     <div className="space-y-6">
       <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
           Holidays
         </h1>
         <p className="mt-1 max-w-2xl text-body text-ink2">
@@ -176,7 +176,7 @@ function MonthGrid({
 
   return (
     <section className="rounded-card border border-line bg-surface p-3">
-      <h2 className="px-1 pb-2 font-display text-body font-semibold uppercase tracking-wide text-ink">
+      <h2 className="px-1 pb-2 font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
         {label}
       </h2>
 

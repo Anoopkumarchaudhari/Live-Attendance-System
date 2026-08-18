@@ -308,7 +308,7 @@ function Gallery() {
   return (
     <main className="mx-auto max-w-content px-4 py-8 sm:px-6">
       <header className="mb-8">
-        <h1 className="text-display text-ink">Component preview</h1>
+        <h1 className="text-display text-brand-ink">Component preview</h1>
         <p className="mt-1 text-body text-ink2">
           Every state, before anything is wired to real data. Resize to 360,
           768, 1280 and 1920; toggle your OS between light and dark and between
@@ -320,7 +320,7 @@ function Gallery() {
         <div className="grid gap-6 lg:grid-cols-2">
           {PUNCH_STATES.map((s) => (
             <div key={s.title}>
-              <h3 className="mb-2 text-h2 text-ink">{s.title}</h3>
+              <h3 className="mb-2 text-h2 text-brand-ink">{s.title}</h3>
               <PunchCard
                 dayStatus={null}
                 liveStatus={null}
@@ -336,7 +336,7 @@ function Gallery() {
           ))}
 
           <div>
-            <h3 className="mb-2 text-h2 text-ink">
+            <h3 className="mb-2 text-h2 text-brand-ink">
               Live — with queued offline punches
             </h3>
             <PunchCard
@@ -355,7 +355,7 @@ function Gallery() {
           </div>
 
           <div>
-            <h3 className="mb-2 text-h2 text-ink">
+            <h3 className="mb-2 text-h2 text-brand-ink">
               Interactive — real state machine
             </h3>
             <PunchCard
@@ -374,7 +374,7 @@ function Gallery() {
           </div>
 
           <div>
-            <h3 className="mb-2 text-h2 text-ink">Error path</h3>
+            <h3 className="mb-2 text-h2 text-brand-ink">Error path</h3>
             <PunchCard
               dayStatus={null}
               liveStatus="not_started"
@@ -605,7 +605,7 @@ function Gallery() {
             )
           }
         />
-        <h3 className="mb-2 mt-6 text-h2 text-ink">Empty</h3>
+        <h3 className="mb-2 mt-6 text-h2 text-brand-ink">Empty</h3>
         <AttendanceTable rows={[]} formatTime={() => "—"} />
         <EyeDialog evidence={evidence} onClose={() => setEvidence(null)} />
       </Section>
@@ -742,7 +742,7 @@ function Section({
 }) {
   return (
     <section className="mb-12 border-t border-line pt-6">
-      <h2 className="mb-4 text-h1 text-ink">{title}</h2>
+      <h2 className="mb-4 text-h1 text-brand-ink">{title}</h2>
       {children}
     </section>
   );

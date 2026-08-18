@@ -234,7 +234,7 @@ describe('§6.5 markAbsent', () => {
     weekOffDays: [0],
     halfDayAfter: '09:15',
     absentAfter: '13:00',
-    minFullDayMinutes: 480,
+    minFullDayMinutes: 464,
     minHalfDayMinutes: 240,
     timezone: 'Asia/Kolkata',
   };

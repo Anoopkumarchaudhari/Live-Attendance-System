@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { WEEKDAY_LABELS } from '@liveattendance/shared';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
+import { formatWorkedHours, parseWorkedHours } from '../../../lib/dates';
 import { Card } from '../../../components/ui/primitives';
 import { Segmented } from '../../../components/ui/Segmented';
 import {
@@ -24,7 +25,18 @@ interface Rules {
   workdayStart: string;
   halfDayAfter: string;
   absentAfter: string;
+  /**
+   * How long somebody has to actually WORK, as opposed to when they have to arrive.
+   *
+   * Both have always been stored, snapshotted onto every attendance row and read by
+   * `deriveDayStatus` — and neither had a control on this screen. `minFullDayMinutes`
+   * was in this interface and in the PATCH body, so the page faithfully sent back
+   * whatever the server gave it and no owner could ever change it; `minHalfDayMinutes`
+   * was not here at all. The only way to move either was to edit the column default in
+   * the migration, which changes nothing for a company that already exists.
+   */
   minFullDayMinutes: number;
+  minHalfDayMinutes: number;
   geofence: GeofenceValue & { strict: boolean };
   requireFacePunch: boolean;
   empIdPrefix: string;
@@ -140,6 +152,7 @@ export default function RulesPage() {
           halfDayAfter: current.halfDayAfter,
           absentAfter: current.absentAfter,
           minFullDayMinutes: current.minFullDayMinutes,
+          minHalfDayMinutes: current.minHalfDayMinutes,
           geofence: {
             label: current.geofence.label,
             lat: current.geofence.lat,
@@ -173,7 +186,7 @@ export default function RulesPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
           Rules
         </h1>
         <p className="mt-1 text-body text-ink3">
@@ -276,8 +289,51 @@ export default function RulesPage() {
         )}
       </Card>
 
-      {/* ---- 3. how a punch is proved ---------------------------------- */}
-      <Card title="3. Attendance check" meta="Rule 03">
+      {/* ---- 3. working hours ----------------------------------------- */}
+      {/*
+        A CARD OF ITS OWN, not two more boxes under Day cutoffs.
+
+        Those three answer WHEN SOMEBODY HAS TO ARRIVE; these two answer HOW LONG THEY
+        HAVE TO STAY. `deriveDayStatus` reads both — somebody who arrives on time and
+        leaves after two hours is not a full day, and no arrival cutoff can express that
+        — but they are separate questions, and an owner looking for "working hours" needs
+        to be able to find them under that name rather than inside a card about cutoffs.
+      */}
+      <Card title="3. Working hours" meta="Rule 03">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Duration
+            label="Full day"
+            minutes={current.minFullDayMinutes}
+            onChange={(v) => set('minFullDayMinutes', v)}
+            hint="Work at least this long and the day counts in full."
+          />
+          <Duration
+            label="Half day"
+            minutes={current.minHalfDayMinutes}
+            onChange={(v) => set('minHalfDayMinutes', v)}
+            hint="Below this, a day worked is not counted at all."
+          />
+        </div>
+
+        {/*
+          The same refusal the server applies (`minHalfDayMinutes <= minFullDayMinutes`),
+          said before the save rather than after it. The whole form goes in one PATCH, so
+          a rejection here costs every other rule on the page its save too.
+        */}
+        {current.minHalfDayMinutes > current.minFullDayMinutes && (
+          <p role="alert" className="mt-3 text-label text-leave">
+            A half day cannot require more time than a full day.
+          </p>
+        )}
+
+        <p className="mt-3 text-label text-ink3">
+          These count time actually worked between the first check-in and the last
+          check-out — not the hours between the cutoffs above.
+        </p>
+      </Card>
+
+      {/* ---- 4. how a punch is proved ---------------------------------- */}
+      <Card title="4. Attendance check" meta="Rule 04">
         <Segmented
           label="How attendance is recorded"
           options={MODE_OPTIONS}
@@ -331,8 +387,8 @@ export default function RulesPage() {
         )}
       </Card>
 
-      {/* ---- 4. office area -------------------------------------------- */}
-      <Card title="4. Office area" meta="Rule 04">
+      {/* ---- 5. office area -------------------------------------------- */}
+      <Card title="5. Office area" meta="Rule 05">
         <p className="text-body text-ink3">
           Checked on every punch, in both modes above.
         </p>
@@ -390,8 +446,8 @@ export default function RulesPage() {
 
       </Card>
 
-      {/* ---- 5. employee IDs ------------------------------------------ */}
-      <Card title="5. Employee IDs" meta="Rule 05">
+      {/* ---- 6. employee IDs ------------------------------------------ */}
+      <Card title="6. Employee IDs" meta="Rule 06">
         {data.employeeIdLocked ? (
           <>
             <p className="text-body text-ink2">
@@ -496,8 +552,8 @@ export default function RulesPage() {
         )}
       </Card>
 
-      {/* ---- 6. pay defaults ------------------------------------------ */}
-      <Card title="6. Pay defaults" meta="Rule 06">
+      {/* ---- 7. pay defaults ------------------------------------------ */}
+      <Card title="7. Pay defaults" meta="Rule 07">
         <p className="text-body text-ink3">
           Applied to each employee&rsquo;s first compensation record when you approve
           them. Changing these does not touch anybody already on the roster.
@@ -532,8 +588,8 @@ export default function RulesPage() {
         </div>
       </Card>
 
-      {/* ---- 7. paid leave -------------------------------------------- */}
-      <Card title="7. Paid leave" meta="Rule 07">
+      {/* ---- 8. paid leave -------------------------------------------- */}
+      <Card title="8. Paid leave" meta="Rule 08">
         <label className="block text-body">
           <span className={labelText}>Paid days per month</span>
           <input
@@ -571,6 +627,101 @@ export default function RulesPage() {
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * A length of time — ONE box, written the way a duration is written: `7:44`.
+ *
+ * IT WAS TWO BOXES, an hours spinner and a minutes spinner. That is more honest about the
+ * units and worse to use: four number inputs across one card, each with its own stepper
+ * arrows, and the eye has to work out which pairs belong together before it can read
+ * either value. One box holds the whole answer.
+ *
+ * NOT A BARE MINUTE BOX, which is what the column holds and what the API takes. "A full
+ * day is 8 hours" is the sentence an owner has in their head; asking them to type 480 —
+ * and to work out that seven and three quarter hours is 465 — is arithmetic homework, and
+ * it is how a value nobody meant ends up in the row.
+ *
+ * NOT `<input type="time">` either, tempting as it is beside the cutoffs above. Browsers
+ * render that in the locale's clock format, which here is 12-hour: eight hours of work
+ * would display as "08:00 AM". A duration has no meridiem.
+ *
+ * The parent still holds one number, so the PATCH body is unchanged.
+ */
+function Duration({
+  label,
+  minutes,
+  onChange,
+  hint,
+}: {
+  label: string;
+  minutes: number;
+  onChange: (minutes: number) => void;
+  hint?: string;
+}) {
+  /*
+   * The TEXT is the state while the box has focus, not the number.
+   *
+   * A field derived straight from `minutes` cannot be typed in: clearing it to start again
+   * would re-render "0:00" into the box, and typing "7:4" on the way to "7:44" would be
+   * rewritten as "7:04" under the cursor.
+   */
+  const [text, setText] = useState(() => formatWorkedHours(minutes));
+
+  /*
+   * What we last handed upward. It is how an edit made HERE is told apart from one made
+   * elsewhere — Discard changes, or a reload after saving — which is the only case where
+   * the box should be overwritten from the outside.
+   */
+  const emitted = useRef(minutes);
+  useEffect(() => {
+    if (minutes !== emitted.current) {
+      emitted.current = minutes;
+      setText(formatWorkedHours(minutes));
+    }
+  }, [minutes]);
+
+  const type = (next: string) => {
+    setText(next);
+    const parsed = parseWorkedHours(next);
+    // Unparseable means "still typing", so the last good number stands. The blur below
+    // is what settles it.
+    if (parsed !== null) {
+      emitted.current = parsed;
+      onChange(parsed);
+    }
+  };
+
+  return (
+    <label className="block text-body">
+      <span className={labelText}>{label}</span>
+      <div className="relative">
+        <input
+          type="text"
+          inputMode="numeric"
+          value={text}
+          onChange={(event) => type(event.target.value)}
+          /*
+           * Snapped back to canonical form on the way out, so "8" becomes "8:00" and
+           * anything unparseable returns to the value that is actually saved rather than
+           * sitting there looking accepted.
+           */
+          onBlur={() => setText(formatWorkedHours(emitted.current))}
+          aria-describedby={`${label}-unit`}
+          className={`${field} tnum pr-16`}
+        />
+        {/* Inside the box rather than beside it: the unit belongs to the value, and a
+            suffix outside would put a gap where the next field starts. */}
+        <span
+          id={`${label}-unit`}
+          className="pointer-events-none absolute inset-y-0 right-3 top-1.5 flex items-center font-mono text-label text-ink3"
+        >
+          hh:mm
+        </span>
+      </div>
+      {hint && <span className="mt-1.5 block text-label text-ink3">{hint}</span>}
+    </label>
   );
 }
 

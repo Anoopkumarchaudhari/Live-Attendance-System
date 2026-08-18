@@ -12,12 +12,24 @@
  * from a badge waiting to be discovered into a line on a lock screen. See the notification
  * section below the update handshake.
  *
- * WHAT IT DELIBERATELY DOES NOT DO: queue writes. A punch that happens offline is not
- * held here. The API owns that queue (apps/api/src/offline/) and it is durable, ordered
- * and replayed by a worker on the server — a copy of it in a browser cache would be a
- * SECOND source of truth for attendance, with no way to reconcile the two when a phone
- * that was offline for a day finally reconnects. Offline here means the app opens and
- * says so; it does not mean the app quietly accepts a punch it may never deliver.
+ * WHAT IT DELIBERATELY DOES NOT DO: queue writes. Not here, in the CACHE — and the
+ * distinction matters, because punches made offline ARE now held on the device.
+ *
+ * This file used to argue that holding them anywhere on the client would be a SECOND
+ * source of truth for attendance, with no way to reconcile the two when a phone that was
+ * offline for a day finally reconnects. That is still exactly right about a queue built
+ * out of the Cache API: replaying opaque POSTs that carry no identity is unreconcilable.
+ * It is not right about a queue that carries the reconciliation key, and one always
+ * existed — `client_event_id` is UNIQUE on `punches`, so the same punch arriving twice is
+ * discarded by the database rather than doubling somebody's day.
+ *
+ * So the device queue lives in IndexedDB, in lib/punchOutbox.ts, where it can hold a
+ * timestamp, a position, a face descriptor and a photo Blob as structured data and replay
+ * them as ordinary authenticated requests. The server's outbox (apps/api/src/offline/) is
+ * unchanged and still owns the other half of the problem — the API up, PostgreSQL down.
+ * Neither is a source of truth; both are delivery buffers in front of the one that is.
+ *
+ * What this file does about offline is unchanged: the app OPENS and says so.
  *
  * WRITTEN BY HAND, and not with Workbox or next-pwa. next-pwa is unmaintained and pins an
  * old Workbox; both generate a precache manifest over the whole build, which for this app

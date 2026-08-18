@@ -1305,6 +1305,14 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       halfDayAfter: rules.halfDayAfter,
       absentAfter: rules.absentAfter,
       minFullDayMinutes: rules.minFullDayMinutes,
+      /**
+       * The floor underneath a full day: work less than this and the day counts for
+       * nothing at all. It was omitted here while `minFullDayMinutes` was sent, so the
+       * one threshold an employee can cross by leaving early was the one their Rules
+       * screen could not show them — on a screen whose whole purpose is that nothing
+       * about how they are judged is a surprise.
+       */
+      minHalfDayMinutes: rules.minHalfDayMinutes,
       geofence: {
         label: rules.geofence.label,
         lat: rules.geofence.lat,

@@ -41,7 +41,7 @@ export default function ChooseRolePage() {
       {/* At the page's left edge, outside the centred column, like every auth screen. */}
       <BackButton href="/" />
       <div className="mx-auto mt-2 w-full max-w-3xl">
-      <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink sm:text-4xl">
+      <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink sm:text-4xl">
         Which describes you?
       </h1>
       <p className="mt-2 text-body text-ink3">
@@ -54,7 +54,7 @@ export default function ChooseRolePage() {
               <p className="font-mono text-label uppercase tracking-[0.14em] text-ink3">
                 {role.index}
               </p>
-              <h2 className="mt-2 font-display text-xl font-bold uppercase tracking-wide text-ink">
+              <h2 className="mt-2 font-display text-xl font-bold uppercase tracking-wide text-brand-ink">
                 {role.title}
               </h2>
               <p className="mt-2 text-body leading-relaxed text-ink2">{role.body}</p>

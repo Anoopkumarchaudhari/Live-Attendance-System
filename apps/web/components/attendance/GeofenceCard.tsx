@@ -35,7 +35,7 @@ export function GeofenceCard({
   return (
     <section className="rounded-card border border-line/60 bg-surface p-5">
       <header className="mb-4">
-        <h2 className="text-h2 text-ink">Where you are</h2>
+        <h2 className="text-h2 text-brand-ink">Where you are</h2>
         <p className="mt-0.5 text-label text-ink3">{officeName}</p>
       </header>
 

@@ -290,6 +290,21 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
         );
       }
 
+      /*
+       * A bare membership test is enough, and deliberately so.
+       *
+       * It looks like it should also check the area against DELEGATE_AREAS — `permissions`
+       * and `profile` are real /owner/ screens that are not grantable, so a permission list
+       * naming one would match a real destination. It cannot happen, and not merely because
+       * the write routes validate: `AccessTokenClaims` parses this claim as
+       * `z.array(DelegateArea)`, so a token carrying an ungrantable area FAILS VERIFICATION
+       * and the session is refused outright at requireAuth. A tampered `delegates.permissions`
+       * column therefore produces an account that cannot sign in at all, which is a safer
+       * failure than the one a second check here would produce.
+       *
+       * Left as one test on purpose. A redundant copy of the shared list here is the
+       * "second, weaker copy" 0019 warns about, and it would go stale quietly.
+       */
       const area = areaOf(req.url);
       if (!area || !tenant.permissions?.includes(area)) {
         throw new AppError(

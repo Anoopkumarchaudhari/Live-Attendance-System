@@ -231,7 +231,7 @@ export default function LeaderboardPage() {
           is while the run they want to restart is still going.
         */}
         <div style={{ opacity: opening, transform: `translateY(${(1 - opening) * -8}px)` }}>
-          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
             Leaderboard
           </h1>
           <p className="mt-1 text-body text-ink2">
@@ -270,7 +270,7 @@ export default function LeaderboardPage() {
           */
           style={{ opacity: awardsIn, pointerEvents: awardsIn < 1 ? 'none' : undefined }}
         >
-          <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+          <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
             Awarded this month
           </h2>
           <ul className="mt-2 space-y-2">
@@ -384,7 +384,7 @@ export default function LeaderboardPage() {
 
       {data.awards.length > awardsThisMonth.length && (
         <section>
-          <h2 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+          <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
             Previous months
           </h2>
           <ul className="mt-2 divide-y divide-line border-y border-line">
@@ -934,7 +934,7 @@ function OverviewDrawer({
             difference between a score somebody accepts and one they argue with.
           */}
           <section>
-            <h3 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+            <h3 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
               How the score was made up
             </h3>
             <dl className="mt-2 divide-y divide-line border-y border-line">
@@ -963,7 +963,7 @@ function OverviewDrawer({
           </section>
 
           <section>
-            <h3 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+            <h3 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
               The month
             </h3>
             <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 text-body sm:grid-cols-3">

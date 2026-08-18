@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, apiFetch } from './api';
+import { ApiError, apiFetch, isOfflineError } from './api';
 import { useOptionalAlert } from '../components/ui/AlertDialog';
 
 /**
@@ -16,6 +16,32 @@ let accessToken: string | null = null;
 
 export function setAccessToken(token: string | null): void {
   accessToken = token;
+}
+
+/**
+ * WHO IS SIGNED IN — the user id, held beside the token and dropped with it.
+ *
+ * THIS IS NOT CONVENIENCE, IT IS THE GUARD ON THE PUNCH QUEUE. Queued punches outlive a
+ * session by design: the whole point is that a punch survives until it can be delivered.
+ * These are shared shop-floor handsets, so "still queued" and "somebody else is now signed
+ * in on this phone" happen together routinely — and a drain that did not check would
+ * deliver the morning shift's check-in under the afternoon shift's token, recording one
+ * person's attendance against another's name. There is no worse bug this app could have.
+ *
+ * So every queued punch is stamped with the id that made it and only ever drained under
+ * that same id. See punchOutbox.
+ *
+ * The id is not a secret and grants nothing — the access token is the credential, and the
+ * server scopes every write to the token it was sent with regardless of what this says.
+ */
+let sessionUserId: string | null = null;
+
+export function setSessionUserId(id: string | null): void {
+  sessionUserId = id;
+}
+
+export function currentUserId(): string | null {
+  return sessionUserId;
 }
 
 /**
@@ -34,15 +60,41 @@ export function forgetSessionHint(): void {
   document.cookie = 'la_session=; Max-Age=0; path=/; SameSite=Lax';
 }
 
-/** Exchanges the refresh cookie for an access token. Called once on console load. */
-export async function restoreSession(): Promise<boolean> {
+/**
+ * The outcome of trying to pick a session back up.
+ *
+ * THREE STATES, NOT TWO, and the third one is the entire fix for staff being made to
+ * sign in over and over. `offline` means we never got an answer — the session on the
+ * server is very probably fine, and the right response is to say "no connection" and
+ * offer to retry, NOT to tear the session down.
+ */
+export type SessionState = 'ok' | 'signed-out' | 'offline';
+
+/**
+ * Exchanges the refresh cookie for an access token. Called once on console load.
+ *
+ * THE HINT IS ONLY DROPPED ON A REAL REFUSAL. This used to call `forgetSessionHint()` on
+ * every failure, and that was the single worst bug in the app for the people who actually
+ * use it: an employee opening the app on a factory floor with no signal had the refresh
+ * request fail on the network, the hint deleted, and the console flip to "please sign in"
+ * — for a session the server had never revoked. They then had to type an email, a
+ * password and a twelve-character company code, on a phone, to get back to something they
+ * were never signed out of. Every dead spot cost them a full sign-in.
+ *
+ * The loop the old behaviour was defending against is real, and it is still defended
+ * against — see `forgetSessionHint` above. But the fix for "a hint outliving its session"
+ * is to drop it when the server SAYS the session is gone, which is exactly what this now
+ * does. An unreachable server says nothing about the session, so it changes nothing.
+ */
+export async function restoreSession(): Promise<SessionState> {
   try {
     const result = await apiFetch<{ accessToken: string }>('/auth/refresh', { method: 'POST' });
     accessToken = result.accessToken;
-    return true;
-  } catch {
+    return 'ok';
+  } catch (err) {
+    if (isOfflineError(err)) return 'offline';
     forgetSessionHint();
-    return false;
+    return 'signed-out';
   }
 }
 
@@ -60,7 +112,11 @@ export async function authedFetch<T>(
   try {
     return await apiFetch<T>(path, { ...init, token: accessToken ?? undefined });
   } catch (err) {
-    if (err instanceof ApiError && err.code === 'TOKEN_EXPIRED' && (await restoreSession())) {
+    if (
+      err instanceof ApiError &&
+      err.code === 'TOKEN_EXPIRED' &&
+      (await restoreSession()) === 'ok'
+    ) {
       return apiFetch<T>(path, { ...init, token: accessToken ?? undefined });
     }
     throw err;

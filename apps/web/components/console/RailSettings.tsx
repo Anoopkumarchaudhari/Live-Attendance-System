@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import type { Route } from "next";
 import { ChangePasswordButton } from "./ChangePasswordButton";
 import { NotificationToggle } from "./NotificationToggle";
 import { ThemeToggle } from "./ThemeToggle";
@@ -39,9 +40,12 @@ import { syncBadge } from "../../lib/syncBadge";
 export function RailSettings({
   collapsed,
   showSync,
+  loginHref,
 }: {
   collapsed: boolean;
   showSync: boolean;
+  /** Threaded from AppShell so signing out here lands on the role's own sign-in form. */
+  loginHref: Route;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -170,7 +174,7 @@ export function RailSettings({
             }`}
           >
             {showSync && <SyncPill />}
-            <SignOutButton />
+            <SignOutButton loginHref={loginHref} />
           </div>
         }
       >

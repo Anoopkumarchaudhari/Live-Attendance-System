@@ -1358,10 +1358,95 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     },
   );
 
+  /**
+   * The delegate half of `sessionUser`, in the same shape.
+   *
+   * SAME KEYS, DELIBERATELY. Both consoles read one payload and neither should have to
+   * ask what kind of account it belongs to just to draw a header. The values that have no
+   * delegate equivalent are honest nulls rather than absent: a delegate has no employee
+   * code and no profile photograph, and saying so is different from leaving the client to
+   * guess from `undefined`.
+   *
+   * `status: 'approved'` is the closest true statement in a vocabulary built for staff.
+   * The account is active — an inactive one is refused above — and the alternative,
+   * 'pending', is a state the shells respond to by redirecting to an approval-waiting
+   * screen that has nothing to do with a delegate.
+   */
+  async function sessionDelegate(
+    req: FastifyRequest,
+    companyId: string,
+    delegate: { id: string; name: string; email: string },
+    permissions: readonly string[],
+  ) {
+    const company = await loadCompany(pool, companyCache, companyId);
+    return {
+      id: delegate.id,
+      name: delegate.name,
+      email: delegate.email,
+      role: 'viewer' as const,
+      status: 'approved' as const,
+      employeeCode: null,
+      photoUrl: null,
+      companyId,
+      companyName: company?.name ?? '',
+      companyCode: company?.companyCode ?? '',
+      companyLogoUrl: await signCompanyLogo(req, company?.logoKey),
+      timezone: company?.timezone ?? env.DEFAULT_TIMEZONE,
+      /**
+       * Which console areas they may read. Carried on the access token already — this
+       * only hands the same list to the client so the navigation can stop offering
+       * screens the server is going to refuse.
+       */
+      permissions,
+    };
+  }
+
   /** Who am I — used by the web app on load to restore session state. */
   fastify.get('/auth/me', { preHandler: fastify.requireAuth }, async (req) => {
     const tenant = req.tenant;
     if (!tenant) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+
+    /**
+     * A DELEGATE IS RESOLVED FROM `delegates`, because they have no row in `users`.
+     *
+     * This route used to have no such branch, and the consequence was that delegate
+     * sign-in did not work AT ALL: both login legs succeeded, `/auth/refresh` issued a
+     * perfectly good token — it has had this branch since 0019 — and then the console's
+     * very first call landed on the query below, found nothing for an id that was never
+     * going to be in `users`, and threw 401. The shell read that as a dead session and
+     * showed "Please sign in. Your session has ended." to somebody who had signed in
+     * seconds earlier, on a session the server had just minted.
+     *
+     * `withCompany` rather than `withTenant`, and that is required rather than
+     * incidental: `delegates` carries a RESTRICTIVE `owner_or_system` policy (0019), so a
+     * transaction running as `viewer` cannot see the table at all — deliberately, since
+     * reading it would tell one delegate which other accounts exist and what each may
+     * see. `withCompany` sets `app.role = 'system'`, which is the same context
+     * `/auth/refresh` uses for exactly this lookup, and it is scoped here to a single row
+     * by primary key.
+     */
+    if (tenant.role === 'viewer') {
+      const delegate = await fastify.withCompany(tenant.companyId, async (client) => {
+        const { rows } = await client.query<{
+          id: string;
+          name: string;
+          email: string;
+          is_active: boolean;
+        }>(`SELECT id, name, email, is_active FROM delegates WHERE id = $1`, [tenant.userId]);
+        return rows[0] ?? null;
+      });
+
+      // Re-read rather than trusted from the token, so an account the owner switched off
+      // stops working at the next console load rather than at the next sign-in.
+      if (!delegate || !delegate.is_active) {
+        throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+      }
+
+      return {
+        user: await sessionDelegate(req, tenant.companyId, delegate, tenant.permissions ?? []),
+        today: localDateFor(req.company?.timezone ?? env.DEFAULT_TIMEZONE),
+      };
+    }
 
     const user = await fastify.withTenant(tenant, async (client) => {
       const { rows } = await client.query<LoginRow>(

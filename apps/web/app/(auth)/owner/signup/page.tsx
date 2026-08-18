@@ -389,7 +389,7 @@ export default function OwnerSignupPage() {
         <form onSubmit={submitCode}>
           <StepPanel step="verify" direction={direction} className="space-y-6">
             <div>
-              <h2 className="font-display text-lg font-semibold uppercase tracking-wide text-ink">
+              <h2 className="font-display text-lg font-semibold uppercase tracking-wide text-brand-ink">
                 Check your email
               </h2>
               <p className="mt-1 text-body text-ink3">
@@ -467,7 +467,7 @@ export default function OwnerSignupPage() {
       {step === 4 && (
         <StepPanel step="finish" direction={direction} className="space-y-6">
           <div>
-            <h2 className="font-display text-lg font-semibold uppercase tracking-wide text-ink">
+            <h2 className="font-display text-lg font-semibold uppercase tracking-wide text-brand-ink">
               Ready to create
             </h2>
             <p className="mt-1 text-body text-ink3">

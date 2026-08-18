@@ -49,7 +49,7 @@ export default function InstallPage() {
     <div className="mx-auto max-w-3xl px-6 py-12 sm:py-16">
       <header>
         <p className="font-mono text-label uppercase tracking-[0.12em] text-ink3">Install</p>
-        <h1 className="mt-2 font-display text-h1 font-bold uppercase tracking-wide text-ink">
+        <h1 className="mt-2 font-display text-h1 font-bold uppercase tracking-wide text-brand-ink">
           Get {env.NEXT_PUBLIC_APP_NAME} on your device
         </h1>
         <p className="mt-3 max-w-2xl text-body text-ink2">
@@ -70,13 +70,13 @@ export default function InstallPage() {
       <InstallGuide />
 
       <section className="mt-14">
-        <h2 className="font-display text-h2 font-bold uppercase tracking-wide text-ink">
+        <h2 className="font-display text-h2 font-bold uppercase tracking-wide text-brand-ink">
           Why install it
         </h2>
         <ul className="mt-5 grid gap-px overflow-hidden rounded-card border border-line/60 bg-line/60 sm:grid-cols-2">
           {BENEFITS.map((benefit) => (
             <li key={benefit.title} className="bg-surface p-5">
-              <h3 className="text-body font-semibold text-ink">{benefit.title}</h3>
+              <h3 className="text-body font-semibold text-brand-ink">{benefit.title}</h3>
               <p className="mt-1.5 text-body text-ink2">{benefit.body}</p>
             </li>
           ))}
@@ -90,7 +90,7 @@ export default function InstallPage() {
        * is a fair question and a vague answer is worse than none.
        */}
       <section className="mt-14">
-        <h2 className="font-display text-h2 font-bold uppercase tracking-wide text-ink">
+        <h2 className="font-display text-h2 font-bold uppercase tracking-wide text-brand-ink">
           What it can and cannot do
         </h2>
         <dl className="mt-5 space-y-5 text-body">

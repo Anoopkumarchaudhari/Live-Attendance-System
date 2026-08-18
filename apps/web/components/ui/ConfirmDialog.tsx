@@ -192,7 +192,7 @@ export function ConfirmDialog({
             <div className="min-w-0 flex-1">
               <h2
                 id="confirm-title"
-                className="font-display text-body font-semibold uppercase tracking-wide text-ink"
+                className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink"
               >
                 {title}
               </h2>

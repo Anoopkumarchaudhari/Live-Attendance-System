@@ -32,7 +32,7 @@ export function LegalPage({
       {/* Falls back to the landing page, which is where these are linked from. */}
       <BackButton href="/" />
 
-      <h1 className="mt-4 text-3xl font-semibold tracking-tight text-ink">{title}</h1>
+      <h1 className="mt-4 text-3xl font-semibold tracking-tight text-brand-ink">{title}</h1>
 
       <p className="mt-3 text-body text-ink3">
         Effective {env.NEXT_PUBLIC_TERMS_EFFECTIVE_DATE}
@@ -64,7 +64,7 @@ export function LegalPage({
       <div className="mt-10 space-y-9">
         {clauses.map((clause, index) => (
           <section key={clause.heading}>
-            <h2 className="text-lg font-semibold text-ink">
+            <h2 className="text-lg font-semibold text-brand-ink">
               {index + 1}. {clause.heading}
             </h2>
             {clause.paragraphs.map((paragraph) => (
@@ -77,7 +77,7 @@ export function LegalPage({
 
         {/* §7f — the address again, in the contact clause. */}
         <section>
-          <h2 className="text-lg font-semibold text-ink">{clauses.length + 1}. Contact</h2>
+          <h2 className="text-lg font-semibold text-brand-ink">{clauses.length + 1}. Contact</h2>
           <p className="mt-3 leading-relaxed text-ink2">
             Questions about this document, or any request concerning your personal data,
             should go to {legalEntity} at{' '}

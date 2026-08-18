@@ -63,7 +63,7 @@ export default function EmployeeSalaryPage() {
           thing with height and the sheet ends where the document does. */}
       <div className="space-y-6 print:hidden">
         <div>
-          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">
+          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
             Salary
           </h1>
           <p className="mt-1 text-body text-ink3">

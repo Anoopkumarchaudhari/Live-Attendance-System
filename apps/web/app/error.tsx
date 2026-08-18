@@ -40,7 +40,7 @@ export default function RouteError({
       <div className="overflow-hidden rounded-card border border-line bg-surface">
         <div aria-hidden="true" className="h-1 w-full bg-leave" />
         <div className="p-5">
-          <h1 className="font-display text-h1 font-bold uppercase tracking-wide text-ink">
+          <h1 className="font-display text-h1 font-bold uppercase tracking-wide text-brand-ink">
             {described.title}
           </h1>
           <p className="mt-2 text-body text-ink2">

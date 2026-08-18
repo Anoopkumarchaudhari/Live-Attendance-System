@@ -9,9 +9,20 @@ import { Button, Card } from "../../../components/ui/primitives";
 import { useFaceGate } from "../../../components/attendance/useFaceGate";
 import { useAlert } from "../../../components/ui/AlertDialog";
 import { usePermission } from "../../../components/ui/PermissionDialog";
-import { authedFetch, useApi } from "../../../lib/useApi";
+import { authedFetch, currentUserId, useApi } from "../../../lib/useApi";
 import { uploadPunchPhoto } from "../../../lib/punchPhoto";
 import { currentPosition } from "../../../lib/geolocate";
+import { isOfflineError } from "../../../lib/api";
+import { recall, remember } from "../../../lib/lastKnown";
+import {
+  discard,
+  enqueue,
+  pendingPunches,
+  permanentlyFailed,
+  startDraining,
+  subscribe,
+  type QueuedPunch,
+} from "../../../lib/punchOutbox";
 
 /**
  * §9 Live — DESIGN_PROMPT §3.4.
@@ -102,9 +113,71 @@ function asDayStatus(v: string | undefined): DayStatusish {
 
 export default function EmployeeLivePage() {
   const { data, error, reload } = useApi<Attendance>("/me/attendance");
-  const rules = useApi<Rules>("/me/rules");
+  const live = useApi<Rules>("/me/rules");
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  /**
+   * THE RULES, WITH A FALLBACK — and the fallback is what makes an offline punch correct
+   * rather than merely accepted.
+   *
+   * Three things on this screen come from `/me/rules`: the half-day cutoff (which decides
+   * whether the card demands a reason before it will check somebody in), the geofence, and
+   * whether a face is required. With no network the read fails and all three go null —
+   * which reads as "not late, no fence, no camera". Online that is harmless because the
+   * server refuses a reasonless late check-in and the card asks then; offline the refusal
+   * would arrive hours later, during a drain, with nobody left to answer it.
+   *
+   * So the last known copy is written on every success and read whenever the live one is
+   * missing. See lib/lastKnown.ts for why this is deliberately not a general cache.
+   */
+  /*
+   * READ ONCE, INTO STATE, rather than calling `recall` inline. It parses JSON and returns
+   * a fresh object every call, so an inline read would hand the geofence effect below a
+   * new `fence` identity on every render and restart `watchPosition` in a loop.
+   */
+  const [storedRules] = useState(() => recall<Rules>("me.rules"));
+  const rulesData = live.data ?? storedRules;
+  useEffect(() => {
+    if (live.data) remember("me.rules", live.data);
+  }, [live.data]);
+
+  /** Punches this device is holding, and the ones it has given up on. */
+  const [queued, setQueued] = useState<QueuedPunch[]>([]);
+  const [failed, setFailed] = useState<QueuedPunch[]>([]);
+
+  /**
+   * Drain on mount and keep draining, then mirror the queue into state.
+   *
+   * The refresh is subscribed rather than polled: `punchOutbox` fires on every change, so
+   * the count under the button drops the moment a punch is delivered rather than at the
+   * next tick of a timer.
+   */
+  useEffect(() => {
+    const refresh = () => {
+      void pendingPunches().then(setQueued);
+      void permanentlyFailed().then(setFailed);
+    };
+    refresh();
+    const unsubscribe = subscribe(refresh);
+    const stop = startDraining();
+    return () => {
+      unsubscribe();
+      stop();
+    };
+  }, []);
+
+  /*
+   * A delivered punch is not in `/me/attendance` until the page asks again. Without this
+   * the card would keep saying "Not started" for a punch that reached the server thirty
+   * seconds ago, which is exactly the state that makes somebody punch a second time.
+   */
+  const queuedCount = queued.length;
+  useEffect(() => {
+    if (queuedCount === 0) reload();
+    // Keyed on the COUNT alone. `reload` is a fresh callback whenever its query re-renders,
+    // so including it would turn this into a refetch on every render.
+  }, [queuedCount]);
 
   /**
    * The second ask, for a permission somebody blocked by mistake.
@@ -126,7 +199,7 @@ export default function EmployeeLivePage() {
    * resolves the unknown itself; it does not need to be lied to.
    */
   const face = useFaceGate({
-    required: rules.data?.requireFacePunch,
+    required: rulesData?.requireFacePunch,
     profileHref: "/employee/profile",
   });
 
@@ -145,7 +218,7 @@ export default function EmployeeLivePage() {
    * they are out of range AFTER committing to the action, and waits fifteen seconds
    * for a fix to find out. Watching means the card can say "38 m" before they decide.
    */
-  const fence = rules.data?.geofence;
+  const fence = rulesData?.geofence;
   useEffect(() => {
     if (!("geolocation" in navigator) || !fence) return;
     const id = navigator.geolocation.watchPosition(
@@ -201,46 +274,98 @@ export default function EmployeeLivePage() {
       identified: { name: string; similarity: number } | null;
     };
 
+    /** True when the punch went to the device's queue instead of to the server. */
+    let queuedOffline = false;
+
     await face.guard(direction, async ({ face: verdict, photo }) => {
+      /*
+       * FIXED HERE, AT THE TAP, and carried unchanged however long delivery takes.
+       *
+       * The id is what makes a replay safe — `client_event_id` is UNIQUE on `punches`, so
+       * the same punch arriving twice is discarded by the database rather than doubling
+       * somebody's day. The timestamp is what makes a late delivery CORRECT: the server
+       * derives the work date from it, so a punch made at 08:55 in a dead spot and
+       * delivered at 18:00 still belongs to the morning.
+       */
+      const clientEventId = crypto.randomUUID();
+      const punchedAt = new Date().toISOString();
+      const coords = {
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+        accuracy: position.coords.accuracy,
+      };
+      const faceVerdict = verdict
+        ? {
+            // The SERVER identifies from this. The device never names anybody.
+            descriptor: verdict.descriptor,
+            similarity: verdict.similarity,
+            liveness: verdict.liveness,
+            antispoof: verdict.antispoof,
+          }
+        : undefined;
+
       // Never throws, and never hangs — see uploadPunchPhoto. A failure returns null
       // and the punch is still attempted; the server decides whether a check-in
       // without a photograph is acceptable, which depends on whether it can tell that
       // this device was online at the time.
       const photoKey = photo ? await uploadPunchPhoto(photo) : null;
 
-      result = await authedFetch<{
-        geofence: { flagged: boolean; distance: number | null };
-        identified: { name: string; similarity: number } | null;
-      }>(`/attendance/check-${direction}`, {
-        method: "POST",
-        body: {
-          photoKey,
-          coords: {
-            lat: position.coords.latitude,
-            lng: position.coords.longitude,
-            accuracy: position.coords.accuracy,
+      try {
+        result = await authedFetch<{
+          geofence: { flagged: boolean; distance: number | null };
+          identified: { name: string; similarity: number } | null;
+        }>(`/attendance/check-${direction}`, {
+          method: "POST",
+          body: {
+            photoKey,
+            coords,
+            clientEventId,
+            punchedAt,
+            /*
+             * Sent WITH the punch, never after it. The reason is durable exactly as the
+             * punch is — one request, one outbox row — so a connection that dies between
+             * them cannot leave a half day with nothing said about it.
+             */
+            ...(lateReason ? { lateReason } : {}),
+            ...(faceVerdict ? { face: faceVerdict } : {}),
           },
-          clientEventId: crypto.randomUUID(),
-          punchedAt: new Date().toISOString(),
-          /*
-           * Sent WITH the punch, never after it. The reason is durable exactly as the
-           * punch is — one request, one outbox row — so a connection that dies between
-           * them cannot leave a half day with nothing said about it.
-           */
+        });
+      } catch (err) {
+        /*
+         * THE PUNCH NEVER REACHED THE SERVER — so it is kept, not lost.
+         *
+         * This is invariant 3 on the side that always needed it. Everything required to
+         * deliver it later was gathered above and none of it can be re-derived at drain
+         * time: the moment, the position, the face descriptor, and the reason they gave
+         * for being late. See lib/punchOutbox.ts.
+         *
+         * ONLY an unreachable server takes this path. A refusal — out of the geofence in
+         * strict mode, a face that did not match, a missing late reason — is a real answer
+         * and must still be thrown, so the card can show it and the person can act on it.
+         * Queueing a punch the server has already rejected would be a lie told twice.
+         */
+        const me = currentUserId();
+        if (!isOfflineError(err) || !me) throw err;
+
+        await enqueue({
+          clientEventId,
+          userId: me,
+          direction,
+          punchedAt,
+          coords,
           ...(lateReason ? { lateReason } : {}),
-          ...(verdict
-            ? {
-                face: {
-                  // The SERVER identifies from this. The device never names anybody.
-                  descriptor: verdict.descriptor,
-                  similarity: verdict.similarity,
-                  liveness: verdict.liveness,
-                  antispoof: verdict.antispoof,
-                },
-              }
-            : {}),
-        },
-      });
+          ...(faceVerdict ? { face: faceVerdict } : {}),
+          // Whichever half of the two-request upload survived: the key if storage took
+          // it, otherwise the bytes themselves, to be uploaded on the way out.
+          photoKey,
+          photo: photoKey ? null : (photo ?? null),
+        });
+
+        queuedOffline = true;
+        // Nothing was measured server-side, so nothing is claimed. The card reads this
+        // for its banner and shows the queued message below instead of a distance.
+        result = { geofence: { flagged: false, distance: null }, identified: null };
+      }
 
       // Handed back so the scanner's result can name the person attendance was
       // actually recorded against, rather than assuming it was whoever is signed in.
@@ -252,20 +377,34 @@ export default function EmployeeLivePage() {
       accuracy: position.coords.accuracy,
     });
 
-    // Recorded-but-flagged is NOT an error and must not read as one: the punch is
-    // saved. Saying so plainly beats letting someone punch again because they think
-    // it failed.
+    /*
+     * QUEUED IS A SUCCESS, AND HAS TO READ AS ONE.
+     *
+     * The person tapped the button and their attendance IS recorded — on this phone, with
+     * the right time on it, and it will reach the server by itself. Saying anything
+     * hedged here is how somebody decides it did not work and punches again when the
+     * signal returns, or worse, goes to find a supervisor. What it must NOT do is claim
+     * the server has it: the sentence says where it is and what happens next.
+     */
     setNotice(
-      result.geofence.flagged
-        ? `Recorded, but you were about ${result.geofence.distance} m from the office. Your employer will see that.`
-        : null,
+      queuedOffline
+        ? "Saved on this phone — no connection right now. It will be sent automatically when you are back online. You do not need to punch again."
+        : // Recorded-but-flagged is NOT an error and must not read as one: the punch is
+          // saved. Saying so plainly beats letting someone punch again because they think
+          // it failed.
+          result.geofence.flagged
+          ? `Recorded, but you were about ${result.geofence.distance} m from the office. Your employer will see that.`
+          : null,
     );
-    reload();
+
+    // Nothing new to read back when it never reached the server, and the request would
+    // fail anyway — the connection that just refused the punch is still down.
+    if (!queuedOffline) reload();
   }
 
   return (
     <div className="space-y-6">
-      <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-ink">Live</h1>
+      <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">Live</h1>
 
       {error && (
         <p role="alert" className="text-body text-leave">
@@ -305,11 +444,51 @@ export default function EmployeeLivePage() {
          * the browser's zone is how somebody two hours ahead gets asked to explain a
          * morning they were early for.
          */
-        halfDayAfter={rules.data?.halfDayAfter ?? null}
-        timezone={rules.data?.timezone ?? data?.timezone ?? null}
+        halfDayAfter={rulesData?.halfDayAfter ?? null}
+        timezone={rulesData?.timezone ?? data?.timezone ?? null}
         lateReason={today?.lateReason?.text ?? null}
         onPunch={punch}
+        /*
+         * The amber line under the button. This prop and its markup have existed since the
+         * card was built — /preview even has a case for it — and nothing has ever passed a
+         * real number, because until now no punch was ever held on the device.
+         */
+        pendingCount={queued.length}
       />
+
+      {/*
+        A PUNCH THAT COULD NOT BE DELIVERED, AND WILL NOT BE.
+
+        The queue gives up on two things: a punch older than the server's 24-hour clock
+        window, and one the server refused outright on replay. Both are somebody's pay, so
+        neither is ever dropped silently — the whole point of holding it on the device was
+        that it must not vanish, and vanishing a day later would be the same failure with
+        a delay on it. It says what to do (tell your employer) and stays until acknowledged.
+      */}
+      {failed.map((entry) => (
+        <div
+          key={entry.clientEventId}
+          role="alert"
+          className="border-l-4 border-leave bg-leave-soft/18 px-4 py-3"
+        >
+          <p className="text-body text-leave">
+            A check-{entry.direction} from{" "}
+            {new Date(entry.punchedAt).toLocaleString()} could not be recorded.{" "}
+            {entry.failedReason}
+          </p>
+          <p className="mt-1 text-label text-ink3">
+            Tell your employer — they can add it for you. This message will not come back
+            once you dismiss it.
+          </p>
+          <Button
+            variant="secondary"
+            className="mt-3"
+            onClick={() => void discard(entry.clientEventId)}
+          >
+            I have told them
+          </Button>
+        </div>
+      ))}
 
       {/* The account they gave this morning, and the day-long window to fix its
           wording. Nothing is rendered when there is none: most days are not late, and
@@ -329,14 +508,14 @@ export default function EmployeeLivePage() {
         to be scanned every morning and suddenly is not will otherwise assume the punch
         did not go through.
       */}
-      {rules.data?.requireFacePunch === true && (
+      {rulesData?.requireFacePunch === true && (
         <p className="text-label text-ink3">
           {face.enrolled
             ? "This company checks your face when you punch. The check runs on this device."
             : "This company checks your face when you punch. Set your profile photo first — that is what it matches against."}
         </p>
       )}
-      {rules.data?.requireFacePunch === false && (
+      {rulesData?.requireFacePunch === false && (
         <p className="text-label text-ink3">
           One tap records your attendance — no camera. Your location is still checked
           against the office area.

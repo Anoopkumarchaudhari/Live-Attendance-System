@@ -178,6 +178,31 @@ export function formatWorkedHours(minutes: number): string {
 }
 
 /**
+ * `formatWorkedHours` backwards: 'H:MM' typed by a person, back to minutes.
+ *
+ * FOR AN EDITABLE DURATION — the working-hours rules, which an owner types rather than
+ * reads. The pair has to round-trip, so the parser lives beside the formatter instead of
+ * inside the one screen that needs it today.
+ *
+ * NULL RATHER THAN A GUESS, and this is the whole design. It runs on every keystroke, so
+ * half-typed input — '', '7', '7:' — is the NORMAL state of a box somebody is editing, not
+ * an error to report or a value to coerce. Returning null lets the caller keep the last
+ * good number and leave the text alone; anything else corrects the field under the cursor
+ * while it is being typed in.
+ *
+ * Bare hours are accepted because it is what people type when the answer is round: '8' is
+ * eight hours, not eight minutes. Minutes are capped at 59 by the pattern — '7:75' is a
+ * typo, not seven and a quarter hours — and the total at 1440, which is the ceiling
+ * `RulesUpdateRequest` enforces and the longest a day can be.
+ */
+export function parseWorkedHours(text: string): number | null {
+  const parts = /^(\d{1,3})(?::([0-5]?\d))?$/.exec(text.trim());
+  if (!parts) return null;
+  const total = Number(parts[1]) * 60 + Number(parts[2] ?? 0);
+  return total > 1440 ? null : total;
+}
+
+/**
  * The same duration with its units spelled on it — '8h 52m'.
  *
  * WHY BOTH EXIST, and it is not a style preference. `formatWorkedHours` above is for a
