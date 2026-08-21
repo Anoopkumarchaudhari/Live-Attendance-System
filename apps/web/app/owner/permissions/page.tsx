@@ -5,6 +5,7 @@ import { DELEGATE_AREAS, type DelegateArea } from '@liveattendance/shared';
 import { Drawer } from '../../../components/ui/Drawer';
 import { Button } from '../../../components/ui/primitives';
 import { useAlert } from '../../../components/ui/AlertDialog';
+import { RevealToggle } from '../../../components/ui/Form';
 import { authedFetch, useApi } from '../../../lib/useApi';
 import { formatDateTime } from '../../../lib/dates';
 
@@ -167,6 +168,7 @@ function AccountDrawer({
   const [name, setName] = useState(existing?.name ?? '');
   const [email, setEmail] = useState(existing?.email ?? '');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [permissions, setPermissions] = useState<Set<DelegateArea>>(
     () => new Set(existing?.permissions ?? []),
   );
@@ -239,6 +241,7 @@ function AccountDrawer({
         body: { password },
       });
       setPassword('');
+      setShowPassword(false);
       alert.show({
         tone: 'success',
         title: 'Password set',
@@ -325,15 +328,21 @@ function AccountDrawer({
             <span className="mb-1 block text-label font-medium text-ink2">
               {existing ? 'Set a new password' : 'Password'}
             </span>
-            <input
-              type="password"
-              required={!existing}
-              minLength={12}
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              autoComplete="new-password"
-              className={field}
-            />
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required={!existing}
+                minLength={12}
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                autoComplete="new-password"
+                className={`${field} pr-16`}
+              />
+              <RevealToggle
+                shown={showPassword}
+                onToggle={() => setShowPassword((v) => !v)}
+              />
+            </div>
             {existing && (
               <Button
                 variant="secondary"

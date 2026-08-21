@@ -91,7 +91,7 @@ export default function manifest(): MetadataRoute.Manifest {
 
     /**
      * The status bar behind the phone header, and the title bar of the installed desktop
-     * window. #050E24 is the chrome navy — `--nav` in globals.css — hand-copied because
+     * window. #050E25 is the chrome navy — `--nav` in globals.css — hand-copied because
      * a manifest cannot read a CSS variable.
      *
      * KEEP THIS IN STEP WITH THE BAND, which has now moved twice. A manifest left behind
@@ -101,7 +101,7 @@ export default function manifest(): MetadataRoute.Manifest {
      * The matching <meta name="theme-color"> lives in the root layout's viewport export;
      * both are needed, because iOS reads the meta tag and ignores this.
      */
-    theme_color: '#050E24',
+    theme_color: '#050E25',
     /**
      * The splash screen Android paints while the app boots. #F2F2F3 is --ground, the
      * phone's own light technical ground, so the splash hands over to the real first

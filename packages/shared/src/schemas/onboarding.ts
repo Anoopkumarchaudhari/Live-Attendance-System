@@ -80,10 +80,22 @@ export const EmployeeDetailsRequest = withMatchingPasswords(
       .string()
       .regex(/^\d{12}$/, 'An Aadhaar number is 12 digits.')
       .optional(),
-    /** State select -> district select -> free-text. Static JSON, no external API. */
-    addressState: z.string().trim().min(1),
-    addressDistrict: z.string().trim().min(1),
-    addressFull: z.string().trim().min(5).max(500),
+    /**
+     * ADDRESS IS NO LONGER ASKED FOR AT SIGNUP, and these stay only so an older client
+     * that still sends them is accepted rather than rejected.
+     *
+     * It moved to the profile page, where an employee edits it through
+     * `EmployeeSelfUpdateRequest`. The reason is drop-off: an address is three more
+     * controls in front of somebody who is trying to reach their employer's approval
+     * queue, and it is worth nothing until they are approved. Nothing in attendance
+     * reads it, so nothing is blocked by its absence.
+     *
+     * `.optional()` rather than deleted: the API is deployed ahead of the web app and
+     * a phone with the previous bundle cached will keep posting all three for a while.
+     */
+    addressState: z.string().trim().max(100).optional(),
+    addressDistrict: z.string().trim().max(100).optional(),
+    addressFull: z.string().trim().max(500).optional(),
   }),
 );
 

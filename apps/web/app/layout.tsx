@@ -99,7 +99,7 @@ export const metadata: Metadata = {
  * The VISION band, and the notch.
  *
  * THEME COLOUR paints the Android status bar and the title bar of an installed desktop
- * window. #050E24 is the chrome navy — `--nav` in globals.css, the field behind the phone
+ * window. #050E25 is the chrome navy — `--nav` in globals.css, the field behind the phone
  * header and, since it also paints the desktop rail, behind every edge of the console —
  * so the system chrome and the app header become one continuous block rather than two
  * colours meeting at a seam.
@@ -122,7 +122,7 @@ export const metadata: Metadata = {
  * 1.4.4): this app is read by people checking a salary figure on a 5-inch screen.
  */
 export const viewport: Viewport = {
-  themeColor: '#050E24',
+  themeColor: '#050E25',
   viewportFit: 'cover',
 };
 

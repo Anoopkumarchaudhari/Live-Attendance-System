@@ -105,12 +105,21 @@ export const EmployeeDepartmentRequest = z.object({
   department: z.string().trim().max(100).nullable().optional(),
 });
 
-/** Salary is never employee-editable — it is not in this schema at all. */
+/**
+ * Salary is never employee-editable — it is not in this schema at all.
+ *
+ * EVERY TEXT FIELD ACCEPTS AN EMPTY STRING, and that is not laxity. The profile form
+ * is the only place these are entered now that the address has left signup, so it is
+ * also the only place they can be TAKEN BACK — somebody who moves house and has not
+ * decided on the new district has to be able to empty the box. A schema that only
+ * accepts well-formed values gives you a field that can be set once and never undone,
+ * which is the limitation the signup form shipped with. The route maps blank to NULL.
+ */
 export const EmployeeSelfUpdateRequest = z.object({
   phone: z
     .string()
     .trim()
-    .regex(/^\+?[0-9 ]{8,20}$/, 'Enter a valid phone number.')
+    .regex(/^(\+?[0-9 ]{8,20})?$/, 'Enter a valid phone number.')
     .optional(),
   addressState: z.string().trim().max(100).optional(),
   addressDistrict: z.string().trim().max(100).optional(),

@@ -9,6 +9,7 @@ import {
   DelegateUpdateRequest,
   AttendanceEditRequest,
   AttendanceReasonRequest,
+  CompanyAddressRequest,
   CompanyLogoRequest,
   CompensationCreateRequest,
   EmployeeDepartmentRequest,
@@ -2971,6 +2972,90 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         },
       };
     });
+  });
+
+  /**
+   * The company address, edited here rather than at signup.
+   *
+   * WHY THIS ENDPOINT EXISTS AT ALL: the address was collected on step 1 of owner
+   * onboarding and then never editable again — six optional inputs in front of
+   * somebody creating an account, whose only consequence was a block of text on the
+   * page below. Moving the inputs to the profile without this route would have made it
+   * un-fillable, so the two changes are one change.
+   *
+   * PARTIAL BY KEY, NOT BY VALUE. `key in body` decides whether a column is touched;
+   * the value decides what it becomes. That is what lets the form clear a line — `null`
+   * and `''` both store NULL — while a key the client did not send keeps whatever is
+   * there. A COALESCE-per-field update, which is the pattern most of this file uses,
+   * cannot express "set this back to empty" and would silently keep the old city.
+   *
+   * `companies` carries no RLS — it is the row every other policy resolves against — so
+   * the company predicate is written out here rather than inherited, and it comes from
+   * the verified session, never from the request body.
+   */
+  fastify.patch('/owner/company/address', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const body = CompanyAddressRequest.parse(req.body);
+    const who = await actor(req);
+
+    const COLUMNS = {
+      addressLine1: 'address_line1',
+      addressLine2: 'address_line2',
+      addressCity: 'address_city',
+      addressState: 'address_state',
+      addressPincode: 'address_pincode',
+      addressCountry: 'address_country',
+    } as const;
+
+    const sent = (Object.keys(COLUMNS) as (keyof typeof COLUMNS)[]).filter(
+      (key) => key in body,
+    );
+    if (sent.length === 0) {
+      throw new AppError(400, 'NOTHING_TO_UPDATE', 'No address fields were sent.');
+    }
+
+    await fastify.withTenant(tenant, async (client) => {
+      const SNAPSHOT = `SELECT address_line1, address_line2, address_city,
+                               address_state, address_pincode, address_country
+                          FROM companies WHERE id = $1`;
+      const { rows: before } = await client.query(SNAPSHOT, [company.id]);
+      if (!before[0]) throw new AppError(404, 'NOT_FOUND', 'Company not found.');
+
+      // $1 is the company id, so the value placeholders start at $2.
+      const assignments = sent.map((key, i) => `${COLUMNS[key]} = $${i + 2}`);
+      await client.query(
+        `UPDATE companies SET ${assignments.join(', ')}, updated_at = now() WHERE id = $1`,
+        [
+          company.id,
+          // An empty string is how a text input says "cleared". Stored as NULL so the
+          // profile's em dash means one thing — not set — rather than sometimes
+          // meaning a line that exists and is blank.
+          ...sent.map((key) => (body[key] ? body[key] : null)),
+        ],
+      );
+
+      const { rows: after } = await client.query(SNAPSHOT, [company.id]);
+
+      // Only what changed, so the change-history drawer can show field / old / new
+      // without the reader diffing two blobs themselves.
+      const changes = diff(before[0], after[0] ?? {});
+      if (Object.keys(changes.after).length > 0) {
+        await writeAudit(client, tenant.companyId, {
+          actorId: who.id,
+          actorName: who.name,
+          actorRole: 'owner',
+          action: 'company.address.update',
+          entity: 'companies',
+          entityId: company.id,
+          before: changes.before,
+          after: changes.after,
+          ip: who.ip,
+          userAgent: who.userAgent,
+        });
+      }
+    });
+
+    return { ok: true };
   });
 
   // -------------------------------------------------------------------------

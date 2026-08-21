@@ -548,9 +548,11 @@ export async function onboardingRoutes(
             draft.password_hash,
             draft.aadhaar_cipher,
             draft.aadhaar_last4,
-            details.addressState,
-            details.addressDistrict,
-            details.addressFull,
+            // Undefined since the address left the signup form — coalesced to NULL so
+            // the column stores "not given yet" rather than a Postgres parameter error.
+            details.addressState ?? null,
+            details.addressDistrict ?? null,
+            details.addressFull ?? null,
           ],
         );
         return rows[0] ?? null;

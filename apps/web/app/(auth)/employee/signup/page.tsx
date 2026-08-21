@@ -2,20 +2,16 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
-import { INDIAN_STATES, DISTRICTS_BY_STATE } from '@liveattendance/shared';
 import { apiFetch } from '../../../../lib/api';
 import { formatDate } from '../../../../lib/dates';
 import { BackButton } from '../../../../components/ui/BackButton';
 import { useAlert } from '../../../../components/ui/AlertDialog';
 import {
   AuthCard,
-  CONTROL,
   Field,
   FieldRow,
   FormSection,
-  Select,
   SubmitButton,
-  Textarea,
 } from '../../../../components/ui/Form';
 import { StepIndicator } from '../../../../components/ui/StepIndicator';
 
@@ -25,8 +21,12 @@ import { StepIndicator } from '../../../../components/ui/StepIndicator';
  * No OTP here, unlike the owner flow. The gate on an employee is the owner's approval,
  * which is a stronger check than an email round trip: somebody has to recognise them.
  *
- * The address is state → district → free text, from a static asset rather than an
- * external API, so the form works on a bad connection.
+ * THE ADDRESS IS NOT ASKED HERE ANY MORE. It used to be a second half of step 1 —
+ * state, district and a full address — and it was three controls standing between
+ * somebody and the approval queue they are actually trying to reach. Nothing in
+ * attendance reads an address, and nothing about this account works differently
+ * without one, so it moved to /employee/profile where it can be filled in later, by
+ * somebody who is already inside and not being asked to prove anything.
  */
 
 interface Details {
@@ -34,9 +34,6 @@ interface Details {
   email: string;
   password: string;
   confirmPassword: string;
-  addressState: string;
-  addressDistrict: string;
-  addressFull: string;
 }
 
 const EMPTY: Details = {
@@ -44,9 +41,6 @@ const EMPTY: Details = {
   email: '',
   password: '',
   confirmPassword: '',
-  addressState: '',
-  addressDistrict: '',
-  addressFull: '',
 };
 
 export default function EmployeeSignupPage() {
@@ -61,8 +55,6 @@ export default function EmployeeSignupPage() {
 
   const set = (key: keyof Details) => (value: string) =>
     setDetails((current) => ({ ...current, [key]: value }));
-
-  const districts = DISTRICTS_BY_STATE[details.addressState as keyof typeof DISTRICTS_BY_STATE];
 
   const guard = async (action: () => Promise<void>) => {
     setPending(true);
@@ -140,7 +132,6 @@ export default function EmployeeSignupPage() {
     <AuthCard
       title="Join your company"
       subtitle="Four steps. You punch in once your employer approves you."
-      wide
       back={
         <BackButton
           href="/choose-role"
@@ -152,9 +143,6 @@ export default function EmployeeSignupPage() {
 
       {step === 1 && (
         <form onSubmit={submitDetails} className="space-y-6">
-          {/* The two halves of the question — the person and the place — sit side by
-              side from md up, matching the owner form. */}
-          <div className="grid gap-6 md:grid-cols-2 md:gap-8">
           <FormSection title="Your details" description="You sign in with this." meta="Step 1 / 4">
             <Field label="Full name" value={details.name} onChange={set('name')} required autoComplete="name" />
             <Field label="Email" type="email" value={details.email} onChange={set('email')} required autoComplete="email" inputMode="email" />
@@ -186,71 +174,6 @@ export default function EmployeeSignupPage() {
             </FieldRow>
           </FormSection>
 
-          <FormSection title="Where you work" description="Helps your employer recognise you.">
-            <FieldRow>
-              <Select
-                label="State"
-                value={details.addressState}
-                onChange={(value) => {
-                  set('addressState')(value);
-                  // The old district belongs to the old state; keeping it would submit
-                  // a district that is not in the state selected.
-                  set('addressDistrict')('');
-                }}
-                options={INDIAN_STATES}
-                placeholder="Select a state"
-                required
-              />
-              <div>
-                <label htmlFor="district" className="block text-label font-medium text-ink2">
-                  District{' '}
-                  <span className="text-leave" aria-hidden="true">
-                    *
-                  </span>
-                </label>
-                {districts ? (
-                  <select
-                    id="district"
-                    required
-                    value={details.addressDistrict}
-                    onChange={(event) => set('addressDistrict')(event.target.value)}
-                    className={CONTROL}
-                  >
-                    <option value="">Select a district</option>
-                    {districts.map((district) => (
-                      <option key={district} value={district}>
-                        {district}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  // The district list is deliberately incomplete (see constants.ts): only
-                  // the smaller union territories are populated, because transcribing ~780
-                  // districts from memory would put wrong names in front of real people.
-                  // A free-text box is honest; a wrong dropdown is not.
-                  <input
-                    id="district"
-                    required
-                    value={details.addressDistrict}
-                    onChange={(event) => set('addressDistrict')(event.target.value)}
-                    placeholder={details.addressState ? 'Type your district' : 'Select a state first'}
-                    disabled={!details.addressState}
-                    className={`${CONTROL} disabled:bg-raised`}
-                  />
-                )}
-              </div>
-            </FieldRow>
-
-            <Textarea
-              label="Full address"
-              value={details.addressFull}
-              onChange={set('addressFull')}
-              required
-              autoComplete="street-address"
-            />
-          </FormSection>
-          </div>
-
           <SubmitButton pending={pending}>Continue — Review</SubmitButton>
         </form>
       )}
@@ -262,9 +185,6 @@ export default function EmployeeSignupPage() {
               {[
                 ['Name', details.name],
                 ['Email', details.email],
-                ['State', details.addressState],
-                ['District', details.addressDistrict],
-                ['Address', details.addressFull],
               ].map(([label, value]) => (
                 <div key={label} className="flex justify-between gap-4 px-4 py-3">
                   <dt className="text-ink3">{label}</dt>

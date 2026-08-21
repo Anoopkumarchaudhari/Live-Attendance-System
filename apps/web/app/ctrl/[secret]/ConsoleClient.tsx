@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, apiFetch } from "../../../lib/api";
 import { Button, Card } from "../../../components/ui/primitives";
 import { ThemeToggle } from "../../../components/console/ThemeToggle";
+import { RevealToggle } from "../../../components/ui/Form";
 
 /**
  * The developer console's screen.
@@ -129,6 +130,7 @@ export function ConsoleTheme({ fixed = false }: { fixed?: boolean }) {
 function SignIn({ base, onSignedIn }: { base: string; onSignedIn: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -174,13 +176,19 @@ function SignIn({ base, onSignedIn }: { base: string; onSignedIn: () => void }) 
 
           <label className="block">
             <span className="mb-1 block text-label font-medium text-ink2">Password</span>
-            <input
-              type="password"
-              autoComplete="current-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="h-11 w-full border border-line bg-raised px-3 text-body text-ink"
-            />
+            <div className="relative">
+              <input
+                type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="h-11 w-full border border-line bg-raised px-3 pr-16 text-body text-ink"
+              />
+              <RevealToggle
+                shown={showPassword}
+                onToggle={() => setShowPassword((v) => !v)}
+              />
+            </div>
           </label>
 
           <label className="block">

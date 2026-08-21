@@ -119,6 +119,64 @@ describe('environment validation', () => {
     expect(result.stderr).toContain('REDIS_URL');
   });
 
+  /**
+   * THE PRODUCTION OUTAGE THIS COMES FROM.
+   *
+   * A missing closing quote in .env swallows the line below it — `--env-file` supports
+   * multi-line quoted values, so
+   *
+   *     SMTP_HOST="smtp.gmail.com
+   *     SMTP_PORT="587"
+   *
+   * arrives as SMTP_HOST = "smtp.gmail.com\nSMTP_PORT=" with SMTP_PORT never set. Every
+   * schema here took a string, so the API booted clean and stayed up. It failed hours
+   * later on the first delegate sign-in, in DNS, with `queryA EBADNAME` naming a hostname
+   * nobody had typed — an error that points nowhere near the file that caused it.
+   */
+  it('refuses a value that swallowed the next line', async () => {
+    const env = exampleEnv();
+    env.SMTP_HOST = 'smtp.gmail.com\nSMTP_PORT=';
+
+    const result = await bootWith(env);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('SMTP_HOST');
+    // Names the CAUSE, not just the key — "invalid hostname" would send somebody
+    // looking at their mail provider rather than at a quote mark.
+    expect(result.stderr).toContain('closing quote');
+  });
+
+  it('catches the swallowed line whichever key it lands on', async () => {
+    // No key in this schema has a legitimate line break, so the check is general rather
+    // than a special case bolted onto SMTP_HOST.
+    const env = exampleEnv();
+    env.S3_BUCKET = 'punches\nS3_REGION=';
+
+    const result = await bootWith(env);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('S3_BUCKET');
+  });
+
+  it('never prints the corrupted value back, which may be a secret', async () => {
+    const env = exampleEnv();
+    env.SMTP_PASSWORD = 'hunter2\nSMTP_FROM=';
+
+    const result = await bootWith(env);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('SMTP_PASSWORD');
+    expect(result.stderr).not.toContain('hunter2');
+  });
+
+  it('rejects an SMTP_HOST with whitespace in it', async () => {
+    // The narrower guard behind the general one: a hostname with a space is not a
+    // hostname, whatever produced it.
+    const env = exampleEnv();
+    env.SMTP_HOST = 'smtp.gmail.com 587';
+
+    const result = await bootWith(env);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain('SMTP_HOST');
+  });
+
   it('exits 1 and names the key when one is missing', async () => {
     const env = exampleEnv();
     delete env.JWT_SECRET;

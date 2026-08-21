@@ -13,11 +13,27 @@ import { InstallButton } from '../pwa/InstallButton';
 export function SiteHeader() {
   return (
     <header className="glass-header sticky top-0 z-20">
-      {/* Tighter gutters and gap on a phone. At 360px — the commonest Android width —
-          the desktop spacing left the nav about 45px short of fitting, and `.btn` is
-          built to grow a two-line label rather than overflow, so the shortfall showed
-          up as "Sign in" over two lines and "Create an account" over three. */}
-      <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:gap-4 sm:px-6">
+      {/*
+       * FULL-BLEED, unlike every section below it.
+       *
+       * This row used to be `mx-auto max-w-6xl`, matching the page content — which on a
+       * 1920px monitor parked the wordmark ~380px in from the left edge and the buttons
+       * the same distance off the right, with a third of the bar empty between them.
+       * A band that spans the viewport whose CONTENTS stop short of it reads as a
+       * floating strip rather than as chrome.
+       *
+       * THE COST IS THE ALIGNMENT: the logo no longer sits on the same vertical as the
+       * hero headline under it. That is the trade — chrome belongs to the window, the
+       * content belongs to the column, and this bar is chrome. It is also the reason the
+       * padding grows in steps rather than being one large value: at `lg` the gutter is
+       * still narrower than the content's own, so nothing appears to hang off the page.
+       *
+       * Tighter gutters and gap on a phone, which is unchanged. At 360px — the commonest
+       * Android width — the desktop spacing left the nav about 45px short of fitting, and
+       * `.btn` is built to grow a two-line label rather than overflow, so the shortfall
+       * showed up as "Sign in" over two lines and "Create an account" over three.
+       */}
+      <div className="flex items-center justify-between gap-3 px-4 py-3 sm:gap-4 sm:px-6 lg:px-10 xl:px-14">
         <Link
           href="/"
           className="flex items-center gap-2 rounded-ctl text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"

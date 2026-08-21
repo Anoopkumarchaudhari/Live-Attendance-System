@@ -1,7 +1,10 @@
 'use client';
 
 import { useState } from 'react';
+import { INDIAN_STATES, DISTRICTS_BY_STATE } from '@liveattendance/shared';
 import { useAlert } from '../../../components/ui/AlertDialog';
+import { CONTROL, Field, FieldRow, Select, Textarea } from '../../../components/ui/Form';
+import { EnterGroup, EnterItem, SwapText } from '../../../components/motion/Enter';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
 import { formatDate } from '../../../lib/dates';
 import { ProfilePhoto } from '../../../components/console/ProfilePhoto';
@@ -9,8 +12,14 @@ import { ProfilePhoto } from '../../../components/console/ProfilePhoto';
 /**
  * §9 Profile.
  *
- * Editable: phone and address (and photo, once uploads land).
+ * Editable: photo, phone and the full address — state, district and street.
  * READ-ONLY: name, employee code, department, joining date, and compensation.
+ *
+ * THE ADDRESS ARRIVED HERE FROM THE SIGNUP FORM, where it was three required controls
+ * standing between somebody and their employer's approval queue. Nothing in attendance
+ * reads an address, so it was a toll on the one flow this product cannot afford to
+ * lose people in. Here it is optional, editable, and in front of somebody who is
+ * already inside — which is also the only place it was ever displayed.
  *
  * Salary is never employee-editable — not merely hidden here. The update endpoint
  * accepts no compensation field, and the app role has no UPDATE grant on the table,
@@ -41,10 +50,21 @@ interface Profile {
   } | null;
 }
 
+/**
+ * What the person has typed, keyed the same as the PATCH body.
+ *
+ * A MISSING KEY MEANS UNTOUCHED, which is what makes the Save button honest and the
+ * request small: only the fields somebody actually edited are sent, so two people on
+ * the same record cannot overwrite each other's untouched columns.
+ */
+type Draft = Partial<Record<'phone' | 'addressState' | 'addressDistrict' | 'addressFull', string>>;
+
+const CARD = 'rounded-card border border-line bg-surface p-5';
+const HEADING = 'font-display text-body font-semibold uppercase tracking-wide text-brand-ink';
+
 export default function EmployeeProfilePage() {
   const { data, error, loading, reload } = useApi<Profile>('/me/profile');
-  const [phone, setPhone] = useState<string | null>(null);
-  const [addressFull, setAddressFull] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Draft>({});
   const [saving, setSaving] = useState(false);
   const alert = useAlert();
 
@@ -52,19 +72,21 @@ export default function EmployeeProfilePage() {
   if (error) return <p className="text-body text-leave">{error}</p>;
   if (!data) return null;
 
+  /** The edited value if there is one, otherwise what is on file. */
+  const value = (key: keyof Draft) => draft[key] ?? data.user[key] ?? '';
+  const set = (key: keyof Draft) => (next: string) =>
+    setDraft((current) => ({ ...current, [key]: next }));
+
+  const districts =
+    DISTRICTS_BY_STATE[value('addressState') as keyof typeof DISTRICTS_BY_STATE];
+  const dirty = Object.keys(draft).length > 0;
+
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
     setSaving(true);
     await alert.run(async () => {
-      await authedFetch('/me/profile', {
-        method: 'PATCH',
-        body: {
-          ...(phone !== null ? { phone } : {}),
-          ...(addressFull !== null ? { addressFull } : {}),
-        },
-      });
-      setPhone(null);
-      setAddressFull(null);
+      await authedFetch('/me/profile', { method: 'PATCH', body: draft });
+      setDraft({});
       reload();
       alert.show({ tone: 'success', title: 'Saved', message: 'Your details are updated.' });
     });
@@ -72,11 +94,15 @@ export default function EmployeeProfilePage() {
   };
 
   return (
-    <div className="space-y-6">
-      <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">Profile</h1>
+    <EnterGroup className="space-y-6">
+      <EnterItem>
+        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
+          Profile
+        </h1>
+      </EnterItem>
 
-      <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">You</h2>
+      <EnterItem as="section" className={CARD}>
+        <h2 className={HEADING}>You</h2>
 
         <div className="mt-4">
           <ProfilePhoto
@@ -99,18 +125,18 @@ export default function EmployeeProfilePage() {
         <p className="mt-3 text-label text-ink3">
           Your name, ID and joining date are set by your employer.
         </p>
-      </section>
+      </EnterItem>
 
-      <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Your company</h2>
+      <EnterItem as="section" className={CARD}>
+        <h2 className={HEADING}>Your company</h2>
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Company" value={data.company.name} />
           <Row label="Company code" value={data.company.companyCode} />
         </dl>
-      </section>
+      </EnterItem>
 
-      <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Pay</h2>
+      <EnterItem as="section" className={CARD}>
+        <h2 className={HEADING}>Pay</h2>
         {data.compensation ? (
           <dl className="mt-4 space-y-2 text-body">
             <Row label="Monthly salary" value={formatMoney(data.compensation.monthlySalary)} />
@@ -131,47 +157,100 @@ export default function EmployeeProfilePage() {
             employer.
           </p>
         )}
-      </section>
+      </EnterItem>
 
-      <form onSubmit={save} className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Your details</h2>
-        <p className="mt-1 text-body text-ink3">These are yours to change.</p>
+      <EnterItem>
+        <form onSubmit={save} className={CARD}>
+          <h2 className={HEADING}>Your details</h2>
+          <p className="mt-1 text-body text-ink3">
+            These are yours to change. Nothing here affects your attendance — it is how
+            your employer reaches you.
+          </p>
 
-        <div className="mt-4 space-y-4">
-          <label className="block text-body">
-            <span className="mb-1 block font-medium text-ink2">Phone</span>
-            <input
-              value={phone ?? data.user.phone ?? ''}
-              onChange={(event) => setPhone(event.target.value)}
+          <div className="mt-4 space-y-4">
+            <Field
+              label="Phone"
+              value={value('phone')}
+              onChange={set('phone')}
+              optional
               autoComplete="tel"
-              className="w-full border border-line px-3 py-2 text-body"
+              inputMode="tel"
             />
-          </label>
 
-          <label className="block text-body">
-            <span className="mb-1 block font-medium text-ink2">Address</span>
-            <input
-              value={addressFull ?? data.user.addressFull ?? ''}
-              onChange={(event) => setAddressFull(event.target.value)}
+            <FieldRow>
+              <Select
+                label="State"
+                value={value('addressState')}
+                onChange={(next) => {
+                  set('addressState')(next);
+                  // The old district belongs to the old state; keeping it would save a
+                  // district that is not in the state now selected.
+                  set('addressDistrict')('');
+                }}
+                options={INDIAN_STATES}
+                placeholder="Select a state"
+                optional
+              />
+              <div>
+                <label
+                  htmlFor="district"
+                  className="block text-label font-medium text-ink2"
+                >
+                  District <span className="ml-1.5 font-normal text-ink3">optional</span>
+                </label>
+                {districts ? (
+                  <select
+                    id="district"
+                    value={value('addressDistrict')}
+                    onChange={(event) => set('addressDistrict')(event.target.value)}
+                    className={CONTROL}
+                  >
+                    <option value="">Select a district</option>
+                    {districts.map((district) => (
+                      <option key={district} value={district}>
+                        {district}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  // The district list is deliberately incomplete (see constants.ts):
+                  // only the smaller union territories are populated, because
+                  // transcribing ~780 districts from memory would put wrong names in
+                  // front of real people. A free-text box is honest; a wrong dropdown
+                  // is not.
+                  <input
+                    id="district"
+                    value={value('addressDistrict')}
+                    onChange={(event) => set('addressDistrict')(event.target.value)}
+                    placeholder={
+                      value('addressState') ? 'Type your district' : 'Select a state first'
+                    }
+                    disabled={!value('addressState')}
+                    className={`${CONTROL} disabled:bg-raised disabled:text-ink3`}
+                  />
+                )}
+              </div>
+            </FieldRow>
+
+            <Textarea
+              label="Full address"
+              value={value('addressFull')}
+              onChange={set('addressFull')}
+              optional
               autoComplete="street-address"
-              className="w-full border border-line px-3 py-2 text-body"
+              maxLength={500}
+              hint="House or flat, street, landmark."
             />
-            <span className="mt-1 block text-label text-ink3">
-              {[data.user.addressDistrict, data.user.addressState].filter(Boolean).join(', ') ||
-                'No district or state on file'}
-            </span>
-          </label>
-        </div>
+          </div>
 
-        <button
-          type="submit"
-          disabled={saving || (phone === null && addressFull === null)}
-          className="btn btn-primary mt-5"
-        >
-          {saving ? 'Saving…' : 'Save'}
-        </button>
-      </form>
-    </div>
+          <button type="submit" disabled={saving || !dirty} className="btn btn-primary mt-5">
+            <SwapText value={saving ? 'saving' : 'idle'} widest="Saving…">
+              {saving ? 'Saving…' : 'Save'}
+            </SwapText>
+          </button>
+        </form>
+      </EnterItem>
+    </EnterGroup>
   );
 }
 

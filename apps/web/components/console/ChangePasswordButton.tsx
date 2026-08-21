@@ -7,6 +7,7 @@ import { useAlert } from "../ui/AlertDialog";
 import { apiFetch } from "../../lib/api";
 import { authedFetch } from "../../lib/useApi";
 import { RAIL_ICON, RAIL_ROW } from "./railRow";
+import { RevealToggle } from "../ui/Form";
 
 /**
  * Resetting your password from inside the console — the rail's counterpart to the
@@ -22,8 +23,9 @@ import { RAIL_ICON, RAIL_ROW } from "./railRow";
  * did was turn away the people who came here because they could no longer remember it.
  *
  * THE CONFIRMATION IS A TYPO GUARD, not a credential, so it never leaves this file: a
- * new password nobody can retype is one nobody can sign in with tomorrow, and every
- * character of it is hidden while it is being chosen.
+ * new password nobody can retype is one nobody can sign in with tomorrow. Both boxes
+ * are masked by default and a single Show reveals them together, because the guard is
+ * against a typo and reading the thing back is the cheapest way to catch one.
  *
  * WHAT IT DOES NOT DO is sign this browser out. The person is standing here and has read
  * the code out of their own mailbox; ending the session they are looking at teaches
@@ -56,6 +58,12 @@ export function ChangePasswordButton({
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [code, setCode] = useState("");
+  /*
+   * ONE switch for both boxes, because they hold the same secret typed twice —
+   * revealing one and not the other would leave the comparison the confirmation exists
+   * to make only half doable.
+   */
+  const [shown, setShown] = useState(false);
   const alert = useAlert();
 
   /*
@@ -100,6 +108,7 @@ export function ChangePasswordButton({
       setConfirmPassword("");
       setCode("");
       setSentTo(null);
+      setShown(false);
 
       alert.show({
         tone: "success",
@@ -206,15 +215,18 @@ export function ChangePasswordButton({
             <span className="mb-1 block text-label font-medium text-ink2">
               New password
             </span>
-            <input
-              type="password"
-              required
-              minLength={12}
-              autoComplete="new-password"
-              value={newPassword}
-              onChange={(event) => setNewPassword(event.target.value)}
-              className={field}
-            />
+            <div className="relative">
+              <input
+                type={shown ? "text" : "password"}
+                required
+                minLength={12}
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+                className={`${field} pr-16`}
+              />
+              <RevealToggle shown={shown} onToggle={() => setShown((v) => !v)} />
+            </div>
             <span className="mt-1 block text-label text-ink3">
               At least 12 characters.
             </span>
@@ -224,18 +236,22 @@ export function ChangePasswordButton({
             <span className="mb-1 block text-label font-medium text-ink2">
               Confirm new password
             </span>
-            <input
-              type="password"
-              required
-              minLength={12}
-              autoComplete="new-password"
-              value={confirmPassword}
-              onChange={(event) => setConfirmPassword(event.target.value)}
-              aria-invalid={mismatch || undefined}
-              // `leave` is this palette's red — the same one FormError draws with. There
-              // is no `danger` token, and `absent` is the amber that means something else.
-              className={`${field} ${mismatch ? "border-leave" : ""}`}
-            />
+            <div className="relative">
+              <input
+                type={shown ? "text" : "password"}
+                required
+                minLength={12}
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                aria-invalid={mismatch || undefined}
+                // `leave` is this palette's red — the same one FormError draws with.
+                // There is no `danger` token, and `absent` is the amber that means
+                // something else.
+                className={`${field} pr-16 ${mismatch ? "border-leave" : ""}`}
+              />
+              <RevealToggle shown={shown} onToggle={() => setShown((v) => !v)} />
+            </div>
             {/*
              * Announced as well as coloured. The mismatch is the one error in this form
              * that is caught before the request, so it is the one a screen reader would

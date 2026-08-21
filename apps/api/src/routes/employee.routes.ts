@@ -259,10 +259,20 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           WHERE id = $1`,
         [
           tenant.userId,
-          body.phone ?? null,
-          body.addressState ?? null,
-          body.addressDistrict ?? null,
-          body.addressFull ?? null,
+          /*
+           * `||`, not `??`. A key that is ABSENT means "leave it alone" and COALESCE
+           * handles that; a key present and BLANK means "clear it", which only reaches
+           * the column as NULL if the empty string is mapped here. With `??` the
+           * profile form would store '' and the page would then render an address line
+           * that exists and is empty — a different claim from "not given".
+           *
+           * `photoKey` keeps `??` because it is never sent blank: it is a storage key
+           * or it is not there at all.
+           */
+          body.phone || null,
+          body.addressState || null,
+          body.addressDistrict || null,
+          body.addressFull || null,
           body.photoKey ?? null,
         ],
       );

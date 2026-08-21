@@ -167,8 +167,40 @@ export const CompanyLogoRequest = z.object({
   photoKey: z.string().min(1).max(300),
 });
 
+/**
+ * The company's postal address, edited on §8.2 Profile.
+ *
+ * IT USED TO BE ASKED AT SIGNUP, folded into a disclosure on step 1, and that was the
+ * wrong place for it twice over: it is six optional inputs standing between somebody
+ * and an account that does not need them, and the only screen that ever DISPLAYED the
+ * result was the profile page. Now it is entered where it is read.
+ *
+ * EVERY FIELD IS NULLABLE, and that is the difference between this and the signup
+ * schema it replaces. A signup form can only ever add an address; a profile form has
+ * to be able to take one away, and `null` is how it says so — the route writes exactly
+ * what it is given for the keys present and leaves the rest alone.
+ *
+ * `addressPincode` accepts an empty string as well as six digits, for the same reason:
+ * `/^\d{6}$/` alone gives you a PIN code that can be set and never cleared, which is
+ * the limitation the signup form shipped with and the one worth not repeating.
+ */
+export const CompanyAddressRequest = z.object({
+  addressLine1: z.string().trim().max(200).nullable().optional(),
+  addressLine2: z.string().trim().max(200).nullable().optional(),
+  addressCity: z.string().trim().max(100).nullable().optional(),
+  addressState: z.string().trim().max(100).nullable().optional(),
+  addressPincode: z
+    .string()
+    .trim()
+    .regex(/^(\d{6})?$/, 'An Indian PIN code is 6 digits.')
+    .nullable()
+    .optional(),
+  addressCountry: z.string().trim().max(100).nullable().optional(),
+});
+
 export type AttendanceMode = z.infer<typeof AttendanceMode>;
 export type AttendanceRules = z.infer<typeof AttendanceRules>;
+export type CompanyAddressRequest = z.infer<typeof CompanyAddressRequest>;
 export type CompanyLogoRequest = z.infer<typeof CompanyLogoRequest>;
 export type RulesUpdateRequest = z.infer<typeof RulesUpdateRequest>;
 export type RulesSnapshot = z.infer<typeof RulesSnapshot>;

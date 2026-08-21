@@ -1,14 +1,21 @@
 /**
- * The company address, from the signup wizard through to the companies row.
+ * The company address, in both places it can now come from.
  *
- * The six address columns and the Zod schema for them existed from 0001_init, but the
- * owner wizard never collected them — so every company created by a real signup had
- * NULLs and the profile page's address block never rendered. These tests cover the
- * path now that it is wired up, and they pin the two behaviours that are easy to break
- * silently:
+ * THE WIZARD NO LONGER ASKS FOR IT. The six inputs were folded into a disclosure on
+ * step 1 — six optional boxes in front of somebody creating an account — and the only
+ * screen that ever displayed the result was /owner/profile, which could not edit it.
+ * The fields moved there, and `PATCH /owner/company/address` is what they post to.
+ *
+ * The wizard's half of this file stays, and is now BACKWARD-COMPATIBILITY coverage: the
+ * API ships ahead of the web app and a browser holding the previous bundle keeps
+ * posting these keys for as long as its cache lives. It still pins the two behaviours
+ * that were easy to break silently —
  *
  *   - a blank optional field must land as NULL, not as an empty string
- *   - a blank PIN CODE must not fail validation, because the wizard omits it
+ *   - a blank PIN CODE must not fail validation
+ *
+ * — and the profile editor below has to honour both of them too, for the harder reason
+ * that it is the only way an address is ever corrected.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -246,5 +253,157 @@ describe('company address', () => {
     const row = await companyRow(complete.json().companyCode);
     expect(row.address_city).toBe('Mysuru');
     expect(row.address_line1).toBeNull();
+  });
+});
+
+/**
+ * PATCH /owner/company/address — the profile page's editor.
+ *
+ * The wizard no longer asks for an address, so this is the ONLY way a real company
+ * gets one, and the only way one is ever corrected. Three behaviours are pinned here
+ * because each of them is silently wrong in a way nobody would notice for months:
+ *
+ *   - a key that was NOT SENT must leave its column alone, or saving the city would
+ *     wipe the street
+ *   - a key sent BLANK must clear its column to NULL, or an address can be set and
+ *     never taken back — the limitation the signup form shipped with
+ *   - the change must reach the audit log, because §8.2 promises every change to the
+ *     company record is on the history below it
+ */
+describe('editing the company address from the profile', () => {
+  /** Signs up an owner with no address at all, which is what the wizard now produces. */
+  async function ownerWithNoAddress(email: string) {
+    return signUpOwner(email, {});
+  }
+
+  const patch = (accessToken: string, payload: Record<string, unknown>) =>
+    h.inject({
+      method: 'PATCH',
+      url: '/api/owner/company/address',
+      headers: { authorization: `Bearer ${accessToken}` },
+      payload,
+    });
+
+  it('fills in an address the wizard never asked for', async () => {
+    const { companyCode, accessToken } = await ownerWithNoAddress('addr-patch-new@example.com');
+    expect(await companyRow(companyCode)).toMatchObject({
+      address_line1: null,
+      address_city: null,
+    });
+
+    const res = await patch(accessToken, {
+      addressLine1: '14 Residency Road',
+      addressCity: 'Bengaluru',
+      addressState: 'Karnataka',
+      addressPincode: '560025',
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    expect(await companyRow(companyCode)).toMatchObject({
+      address_line1: '14 Residency Road',
+      address_city: 'Bengaluru',
+      address_state: 'Karnataka',
+      address_pincode: '560025',
+    });
+  });
+
+  it('leaves a column alone when its key is absent', async () => {
+    const { companyCode, accessToken } = await ownerWithNoAddress('addr-patch-partial@example.com');
+    await patch(accessToken, {
+      addressLine1: '14 Residency Road',
+      addressCity: 'Bengaluru',
+    });
+
+    // Only the city is sent this time. The street must survive it.
+    const res = await patch(accessToken, { addressCity: 'Mysuru' });
+    expect(res.statusCode, res.body).toBe(200);
+
+    expect(await companyRow(companyCode)).toMatchObject({
+      address_line1: '14 Residency Road',
+      address_city: 'Mysuru',
+    });
+  });
+
+  it('clears a column when its key is sent blank', async () => {
+    const { companyCode, accessToken } = await ownerWithNoAddress('addr-patch-clear@example.com');
+    await patch(accessToken, { addressLine2: 'Above the pharmacy', addressPincode: '560025' });
+    expect(await companyRow(companyCode)).toMatchObject({
+      address_line2: 'Above the pharmacy',
+      address_pincode: '560025',
+    });
+
+    // An empty string is how a text box says "I deleted this", and a blank PIN code has
+    // to pass validation for that to be expressible at all.
+    const res = await patch(accessToken, { addressLine2: '', addressPincode: '' });
+    expect(res.statusCode, res.body).toBe(200);
+
+    expect(await companyRow(companyCode)).toMatchObject({
+      address_line2: null,
+      address_pincode: null,
+    });
+  });
+
+  it('rejects a PIN code that is neither six digits nor empty', async () => {
+    const { accessToken } = await ownerWithNoAddress('addr-patch-badpin@example.com');
+    const res = await patch(accessToken, { addressPincode: '5600' });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('rejects a body with no address fields in it', async () => {
+    const { accessToken } = await ownerWithNoAddress('addr-patch-empty@example.com');
+    const res = await patch(accessToken, {});
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('NOTHING_TO_UPDATE');
+  });
+
+  it('records the change in the audit log, field by field', async () => {
+    const { accessToken } = await ownerWithNoAddress('addr-patch-audit@example.com');
+    await patch(accessToken, { addressCity: 'Bengaluru' });
+    await patch(accessToken, { addressCity: 'Mysuru' });
+
+    const audit = await h.inject({
+      method: 'GET',
+      url: '/api/owner/audit?action=company.address.update',
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    expect(audit.statusCode, audit.body).toBe(200);
+
+    const entries = audit.json().entries as {
+      before: Record<string, unknown> | null;
+      after: Record<string, unknown> | null;
+    }[];
+    expect(entries.length).toBe(2);
+
+    // Newest first, so this is the second edit — and it must carry BOTH halves, or the
+    // history drawer has nothing to draw the strike-through from.
+    expect(entries[0]?.before).toMatchObject({ address_city: 'Bengaluru' });
+    expect(entries[0]?.after).toMatchObject({ address_city: 'Mysuru' });
+  });
+
+  it('writes no audit entry when nothing actually changed', async () => {
+    const { accessToken } = await ownerWithNoAddress('addr-patch-noop@example.com');
+    await patch(accessToken, { addressCity: 'Bengaluru' });
+    await patch(accessToken, { addressCity: 'Bengaluru' });
+
+    const audit = await h.inject({
+      method: 'GET',
+      url: '/api/owner/audit?action=company.address.update',
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    // A save button pressed twice is not two facts about the company.
+    expect((audit.json().entries as unknown[]).length).toBe(1);
+  });
+
+  it('is refused to anybody who is not the owner', async () => {
+    const { accessToken } = await ownerWithNoAddress('addr-patch-owner-only@example.com');
+    const res = await h.inject({
+      method: 'PATCH',
+      url: '/api/owner/company/address',
+      payload: { addressCity: 'Bengaluru' },
+    });
+    expect(res.statusCode).toBe(401);
+    // The owner's own token still works, so the 401 above is about the caller and not
+    // about the route being broken.
+    expect((await patch(accessToken, { addressCity: 'Bengaluru' })).statusCode).toBe(200);
   });
 });

@@ -2,6 +2,7 @@
 
 import { useId, useState } from "react";
 import { Collapse } from "../motion/FormStep";
+import { MessageSlot, SwapText } from "../motion/Enter";
 
 /**
  * The shared form primitives, in the "technical drawing" language: squared corners,
@@ -31,6 +32,49 @@ export const CONTROL =
   "hover:border-ink3/50 " +
   "focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand-sub/40 " +
   "aria-[invalid=true]:border-leave aria-[invalid=true]:ring-leave/20";
+
+/**
+ * The reveal control that sits inside a password well.
+ *
+ * A WORD, NOT AN EYE. The rest of the sheet draws its own glyphs, but "Show" / "Hide"
+ * is the one label nobody has to decode — and the people filling these forms in are
+ * warehouse and site staff on a phone, not an audience for a struck-through eyeball.
+ * It reads as a mono annotation, which is how this design already writes the small
+ * print on a drawing.
+ *
+ * It is a real `aria-pressed` toggle, so a screen reader says "Show password, not
+ * pressed" rather than leaving the state of the box a mystery, and it is `bottom-0`
+ * rather than `inset-y-0` because the well carries `mt-1.5` for its label gap and a
+ * full-height overlay would centre the word against the margin instead of the box.
+ */
+export function RevealToggle({
+  shown,
+  onToggle,
+  controls,
+}: {
+  shown: boolean;
+  onToggle: () => void;
+  /** Id of the input it reveals, so the pairing is announced and not just visual. */
+  controls?: string | undefined;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-pressed={shown}
+      aria-controls={controls}
+      aria-label={shown ? "Hide password" : "Show password"}
+      className="absolute bottom-0 right-0 flex h-11 items-center px-3 font-mono text-label uppercase tracking-[0.12em] text-ink3 transition-colors duration-micro hover:text-brand-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-sub/40 focus-visible:text-brand-ink"
+    >
+      {/*
+       * Crossfaded rather than replaced. "Show" and "Hide" are the same width in this
+       * face, but the swap still has to be SEEN to register as the same control
+       * changing state rather than as two controls — and the fade is what carries that.
+       */}
+      <SwapText value={shown ? "hide" : "show"}>{shown ? "Hide" : "Show"}</SwapText>
+    </button>
+  );
+}
 
 function Label({
   htmlFor,
@@ -96,45 +140,69 @@ export function Field({
   const id = useId();
   const errorId = `${id}-error`;
   const hintId = `${id}-hint`;
+  /*
+   * A password box gets a Show control. Hiding what you type protects you from the
+   * person behind you, and on a phone in a yard there is nobody behind you — what
+   * there is, is a thumb keyboard and a password you cannot check. Every wrong
+   * sign-in that follows reads to the person as "the system has locked me out".
+   *
+   * Revealed state is local and starts closed, so it never persists past the field.
+   */
+  const isPassword = type === "password";
+  const [revealed, setRevealed] = useState(false);
 
   return (
     <div>
       <Label htmlFor={id} required={required} optional={optional}>
         {label}
       </Label>
-      <input
-        id={id}
-        type={type}
-        value={value}
-        required={required}
-        autoComplete={autoComplete}
-        inputMode={inputMode}
-        maxLength={maxLength}
-        placeholder={placeholder}
-        onChange={(event) => onChange(event.target.value)}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={
-          [error ? errorId : null, hint ? hintId : null]
-            .filter(Boolean)
-            .join(" ") || undefined
-        }
-        className={CONTROL}
-      />
+      <div className={isPassword ? "relative" : undefined}>
+        <input
+          id={id}
+          type={isPassword && revealed ? "text" : type}
+          value={value}
+          required={required}
+          autoComplete={autoComplete}
+          inputMode={inputMode}
+          maxLength={maxLength}
+          placeholder={placeholder}
+          onChange={(event) => onChange(event.target.value)}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={
+            [error ? errorId : null, hint ? hintId : null]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
+          // Room for the word, so a long password does not slide under it.
+          className={isPassword ? `${CONTROL} pr-16` : CONTROL}
+        />
+        {isPassword && (
+          <RevealToggle
+            shown={revealed}
+            onToggle={() => setRevealed((v) => !v)}
+            controls={id}
+          />
+        )}
+      </div>
       {/*
        * The hint sits BELOW the control, not between the label and it. Above, it
        * pushes every input down by a line and makes a column of fields with mixed
        * hints look ragged; below, it reads as a note on what you just typed.
+       *
+       * Both slots GROW rather than appear. An error arrives while the person is
+       * already looking at the next box, and one that pops in instantly moves the
+       * control they were reaching for.
        */}
-      {hint && !error && (
+      <MessageSlot show={Boolean(hint) && !error}>
         <p id={hintId} className="mt-1.5 text-label text-ink3">
           {hint}
         </p>
-      )}
-      {error && (
+      </MessageSlot>
+      <MessageSlot show={Boolean(error)}>
         <p id={errorId} className="mt-1.5 text-label text-leave">
           {error}
         </p>
-      )}
+      </MessageSlot>
     </div>
   );
 }
@@ -181,11 +249,11 @@ export function Textarea({
         // The shared skin, minus the fixed height a one-line control gets.
         className={`${CONTROL} h-auto min-h-[88px] py-2.5`}
       />
-      {hint && (
+      <MessageSlot show={Boolean(hint)}>
         <p id={hintId} className="mt-1.5 text-label text-ink3">
           {hint}
         </p>
-      )}
+      </MessageSlot>
     </div>
   );
 }
@@ -248,11 +316,11 @@ export function Select({
           );
         })}
       </select>
-      {hint && (
+      <MessageSlot show={Boolean(hint)}>
         <p id={hintId} className="mt-1.5 text-label text-ink3">
           {hint}
         </p>
-      )}
+      </MessageSlot>
     </div>
   );
 }

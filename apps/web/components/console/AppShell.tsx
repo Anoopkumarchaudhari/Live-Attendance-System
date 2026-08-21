@@ -244,7 +244,7 @@ export function AppShell({
        * and a phone user already knows which product they opened — so the space goes
        * to WHOSE data this is, which is the thing worth confirming.
        *
-       * `bg-nav` — #050E24, and SQUARE. Both come straight from the VISION handoff,
+       * `bg-nav` — #050E25, and SQUARE. Both come straight from the VISION handoff,
        * which marks the navy as a brand requirement not to be substituted and sets the
        * radius on chrome to zero. That reverses two things this band has been through
        * recently: the machined black face it wore before, and the rounded bottom it has
@@ -628,7 +628,7 @@ export function AppShell({
                        * here in this list" rather than "this box is selected".
                        */}
                       {active && (
-                        // `accent`, not `brand`: #3D6FA5 against #050E24 is a 3px stripe
+                        // `accent`, not `brand`: #3D6FA5 against #050E25 is a 3px stripe
                         // of one dark blue on another, and the marker's whole job is to
                         // be caught peripherally. The steel reads at a glance.
                         <span

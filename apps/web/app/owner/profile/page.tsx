@@ -1,14 +1,25 @@
 'use client';
 
 import { useState } from 'react';
-import { useApi } from '../../../lib/useApi';
+import { INDIAN_STATES } from '@liveattendance/shared';
+import { authedFetch, useApi } from '../../../lib/useApi';
 import { formatDate, formatDateTime } from '../../../lib/dates';
 import { Card } from '../../../components/ui/primitives';
+import { useAlert } from '../../../components/ui/AlertDialog';
+import { Field, FieldRow, Select } from '../../../components/ui/Form';
+import { EnterGroup, EnterItem, SwapText } from '../../../components/motion/Enter';
 import { ProfilePhoto } from '../../../components/console/ProfilePhoto';
 import { CompanyLogo } from '../../../components/console/CompanyLogo';
 
 /**
- * §8.2 — company and owner profile, the company code, and the change history.
+ * §8.2 — company and owner profile, the company code, the address, and the change
+ * history.
+ *
+ * THE ADDRESS IS EDITED HERE NOW. It used to be collected on step 1 of owner signup,
+ * folded into a disclosure because six optional inputs did not belong in front of
+ * somebody creating an account — and then it was never editable again, only displayed,
+ * on this page. Both halves of that were wrong in the same direction, so the fields
+ * moved to where their output already was.
  */
 
 interface Profile {
@@ -56,23 +67,17 @@ export default function ProfilePage() {
   if (!profile.data) return null;
 
   const { company, owner } = profile.data;
-  const addressLines = [
-    company.address.line1,
-    company.address.line2,
-    [company.address.city, company.address.state].filter(Boolean).join(', '),
-    company.address.pincode,
-    company.address.country,
-  ].filter((line): line is string => Boolean(line && line.trim()));
 
   return (
-    <div className="space-y-6">
-      <div>
+    <EnterGroup className="space-y-6">
+      <EnterItem>
         <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
           Profile
         </h1>
         <p className="mt-1 text-body text-ink3">Your company, on record.</p>
-      </div>
+      </EnterItem>
 
+      <EnterItem>
       <Card title="Company code">
         <p className="text-body text-ink3">
           Share this with your staff so they can join. It cannot be changed.
@@ -88,7 +93,9 @@ export default function ProfilePage() {
             }}
             className="btn btn-secondary btn-sm"
           >
-            {copied ? 'Copied' : 'Copy'}
+            <SwapText value={copied ? 'copied' : 'copy'} widest="Copied">
+              {copied ? 'Copied' : 'Copy'}
+            </SwapText>
           </button>
           {/* Announced, so the confirmation is not sighted-only. */}
           <span role="status" className="sr-only">
@@ -96,8 +103,9 @@ export default function ProfilePage() {
           </span>
         </div>
       </Card>
+      </EnterItem>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <EnterItem className="grid gap-6 lg:grid-cols-2">
         <Card title="Company" meta="Sheet 01">
           {/* Above the details, because it is the one thing on this card that can be
               CHANGED — the rest is a record of what was registered. */}
@@ -120,13 +128,6 @@ export default function ProfilePage() {
                 date. */}
             <Row label="Registered" value={formatDate(company.registeredAt)} />
           </dl>
-          {addressLines.length > 0 && (
-            <address className="mt-4 text-body not-italic text-ink3">
-              {addressLines.map((line) => (
-                <div key={line}>{line}</div>
-              ))}
-            </address>
-          )}
         </Card>
 
         <Card title="Owner" meta="Sheet 02">
@@ -149,8 +150,13 @@ export default function ProfilePage() {
             You are an employee too, so you can punch in like everyone else.
           </p>
         </Card>
-      </div>
+      </EnterItem>
 
+      <EnterItem>
+        <AddressCard address={company.address} onSaved={profile.reload} />
+      </EnterItem>
+
+      <EnterItem>
       <Card title="Change history">
         <p className="text-body text-ink3">
           Every change is recorded permanently. Entries cannot be edited or removed,
@@ -195,7 +201,163 @@ export default function ProfilePage() {
           <p className="mt-4 text-body text-ink3">Nothing has changed yet.</p>
         )}
       </Card>
-    </div>
+      </EnterItem>
+    </EnterGroup>
+  );
+}
+
+/**
+ * The company address, edited in place.
+ *
+ * ITS OWN CARD RATHER THAN A DRAWER. A drawer is right when a form is long enough to
+ * need the screen to itself or dangerous enough to want a deliberate open — this is six
+ * text boxes nobody can hurt themselves with, and putting it behind a button would be
+ * the same instinct that hid it in a disclosure on the signup form.
+ *
+ * A DRAFT KEYED LIKE THE PATCH BODY, where a MISSING KEY MEANS UNTOUCHED. That is what
+ * lets the request carry only what changed — and it is what makes "clear the city"
+ * expressible at all: an empty string is a value, and the route stores it as NULL,
+ * whereas a key that was never sent leaves the column alone.
+ */
+function AddressCard({
+  address,
+  onSaved,
+}: {
+  address: Profile['company']['address'];
+  onSaved: () => void;
+}) {
+  type Key = 'line1' | 'line2' | 'city' | 'state' | 'pincode';
+  const [draft, setDraft] = useState<Partial<Record<Key, string>>>({});
+  const [saving, setSaving] = useState(false);
+  const alert = useAlert();
+
+  const value = (key: Key) => draft[key] ?? address[key] ?? '';
+  const set = (key: Key) => (next: string) =>
+    setDraft((current) => ({ ...current, [key]: next }));
+
+  const dirty = Object.keys(draft).length > 0;
+  /*
+   * Checked here rather than left to the server, so the person is told while the box is
+   * still in front of them. Six digits or nothing — the same rule the schema enforces.
+   */
+  const badPincode = value('pincode').length > 0 && !/^\d{6}$/.test(value('pincode'));
+
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (badPincode) return;
+    setSaving(true);
+    await alert.run(async () => {
+      // The API's keys are prefixed; the form's are not, because "addressAddressLine1"
+      // is what happens when a nested shape is flattened without thinking about it.
+      const body: Record<string, string> = {};
+      for (const [key, v] of Object.entries(draft)) {
+        body[`address${key.charAt(0).toUpperCase()}${key.slice(1)}`] = v;
+      }
+      await authedFetch('/owner/company/address', { method: 'PATCH', body });
+      setDraft({});
+      onSaved();
+      alert.show({
+        tone: 'success',
+        title: 'Address saved',
+        message: 'The change is on your company record and in the history below.',
+      });
+    });
+    setSaving(false);
+  };
+
+  return (
+    <Card title="Company address" meta="Sheet 03">
+      <p className="text-body text-ink3">
+        Optional, and shown on your company record. Nothing about attendance depends on
+        it.
+      </p>
+
+      <form onSubmit={save} className="mt-4 space-y-4">
+        <Field
+          label="Street address"
+          value={value('line1')}
+          onChange={set('line1')}
+          optional
+          autoComplete="address-line1"
+          maxLength={200}
+        />
+        <Field
+          label="Address line 2"
+          value={value('line2')}
+          onChange={set('line2')}
+          optional
+          autoComplete="address-line2"
+          maxLength={200}
+        />
+        <FieldRow>
+          <Field
+            label="City"
+            value={value('city')}
+            onChange={set('city')}
+            optional
+            autoComplete="address-level2"
+            maxLength={100}
+          />
+          {/* inputMode numeric brings up the digit keypad; maxLength stops the
+              six-digit rule being discovered only after a failed save. */}
+          <Field
+            label="PIN code"
+            value={value('pincode')}
+            onChange={set('pincode')}
+            optional
+            inputMode="numeric"
+            maxLength={6}
+            autoComplete="postal-code"
+            hint="Six digits."
+            error={badPincode ? 'An Indian PIN code is 6 digits.' : undefined}
+          />
+        </FieldRow>
+        <Select
+          label="State"
+          value={value('state')}
+          onChange={set('state')}
+          options={INDIAN_STATES}
+          placeholder="Select a state"
+          optional
+          autoComplete="address-level1"
+        />
+
+        {/*
+         * Country is stated, not asked.
+         *
+         * Everything around it is India-shaped already — the state list, the six-digit
+         * PIN rule, GSTIN — so a free-text box that accepts "France" beside a
+         * "Karnataka" dropdown offers a choice the rest of the product cannot honour.
+         * When a second country is supported this becomes a Select, and the state list
+         * has to change with it.
+         */}
+        <p className="flex items-center justify-between rounded-ctl border border-line bg-raised px-3 py-2.5 text-body">
+          <span className="text-ink3">Country</span>
+          <span className="font-medium text-ink">{address.country ?? 'India'}</span>
+        </p>
+
+        <div className="flex items-center gap-3 border-t border-line pt-4">
+          <button
+            type="submit"
+            disabled={saving || !dirty || badPincode}
+            className="btn btn-primary"
+          >
+            <SwapText value={saving ? 'saving' : 'idle'} widest="Saving…">
+              {saving ? 'Saving…' : 'Save address'}
+            </SwapText>
+          </button>
+          {dirty && !saving && (
+            <button
+              type="button"
+              onClick={() => setDraft({})}
+              className="btn btn-ghost btn-sm"
+            >
+              Discard
+            </button>
+          )}
+        </div>
+      </form>
+    </Card>
   );
 }
 

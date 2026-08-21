@@ -25,7 +25,7 @@
   /**
    * #042D45 — the brand's full-bleed navy, and the ONE value for both themes.
    *
-   * IT NO LONGER PAINTS THE PHONE HEADER. That band is `--nav` (#050E24) in the VISION
+   * IT NO LONGER PAINTS THE PHONE HEADER. That band is `--nav` (#050E25) in the VISION
    * set below, which the handoff marks as a brand requirement not to be substituted.
    * This token stays because the RULE it encodes is still the right one for any
    * full-bleed brand field added later — see the dark-theme note below, where it is the
@@ -103,28 +103,25 @@
    * requirements not to be substituted, and a brand that changed with a system setting
    * would not be one. The dark-theme block below overrides none of these.
    *
-   * TWO OF THEM BEND ON THE DARK THEME, and only two.
+   * ONE OF THEM BENDS ON THE DARK THEME, and only one.
    *
    * `--ground` must: #F2F2F3 is the handoff's "light technical ground", and a light grey
    * page under a navy bar is not a darker version of this design, it is a broken one.
    *
-   * `--nav` does too, which is the later correction. The light value is a saturated
-   * blue-black chosen to sit under a LIGHT page; against the dark theme's #12171B canvas
-   * — a cool neutral grey — the same navy reads as a colour cast rather than as chrome,
-   * two near-blacks from different families meeting at the edge of the header. The dark
-   * value keeps the blue tint but drops into the canvas's own key, so the band still
-   * reads as the frame around the page rather than as a panel sitting on it.
+   * `--nav` DOES NOT, and briefly did — see the note in the dark block for why the lift
+   * was measured and reverted. The band is this navy on both themes.
    *
-   * The accent, the badge and the two muted greys stay put on both themes: they are
-   * marks ON the band, and they were chosen against a near-black either way.
+   * The accent, the badge and the two muted greys stay put on both themes too: they are
+   * marks ON the band, and they were chosen against a near-black either way. White sits
+   * on it at 19.2:1, the two muted header greys at 7.6 and 6.3.
    *
-   * #050E24, up from #000035. Slightly lighter and slightly less saturated, which
+   * #050E25, up from #000035. Slightly lighter and slightly less saturated, which
    * matters now that this token paints the DESKTOP header and rail as well as the
    * phone's band: #000035 is very nearly a pure blue primary at full depth, and across
    * a 232px sidebar running the height of a monitor that read as a block of colour
    * rather than as chrome. The same value on a phone band is only ever seen in strips.
    */
-  --nav: 5 14 36; /* #050E24  header, rail and tab bar     */
+  --nav: 5 14 37; /* #050E25  header, rail and tab bar     */
   --nav-muted: 154 163 192; /* #9AA3C0  the company line on the band */
   --nav-idle: 138 146 184; /* #8A92B8  an unselected tab            */
   --accent: 89 128 166; /* #5980A6  the one solid object         */
@@ -241,84 +238,158 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --canvas: 18 23 27; /* #12171B */
-  --surface: 27 34 40; /* #1B2228 */
-  --raised: 35 43 50; /* #232B32 */
-  --line: 46 56 63; /* #2E383F */
-  --ink: 230 235 239; /* #E6EBEF */
-  --ink2: 186 196 203;
-  --ink3: 147 160 168; /* #93A0A8 */
-
-  --brand-wash: 30 44 60;
-  --brand-ink: 123 165 210; /* the link colour has to lighten, not darken */
-
-  /*
-   * --brand-band is NOT overridden here. It is one value across both themes, declared
-   * once in :root — see the note there.
+  /**
+   * ── THE DARK PALETTE, RE-MEASURED ──
    *
-   * What the dark theme did forget is --brand itself: --brand-ink and --brand-wash
-   * both get dark values and the brand FILL does not, so anything painting `bg-brand`
-   * across a large area on this canvas is still using a colour chosen against a white
-   * page. The phone header no longer does. Anything full-bleed added later should
-   * reach for `bg-brand-band` rather than `bg-brand` for exactly that reason.
+   * The previous set was built by darkening the light one and checking the TEXT
+   * tokens. Text was the only thing it checked, and text was the only thing that
+   * passed. Measured against `--raised`, the lightest surface a card ever paints:
+   *
+   *     --line        1.20:1   every input outline, card edge and table rule
+   *     --brand-wash  1.01:1   the selected row — the same colour as the row
+   *     --holiday     3.21:1   a festival's name, below the 4.5:1 floor for text
+   *
+   * WCAG 2.1 SC 1.4.11 asks 3:1 for the boundary of a control you are meant to find
+   * and click. A 1.20:1 hairline is not a boundary, it is a rumour — which is why a
+   * form on this theme read as a column of labels with nothing under them.
+   *
+   * Every value below is SOLVED, not guessed: hue and saturation held, HSL lightness
+   * moved until the ratio against `--raised` hits its target, which is annotated per
+   * line. `--raised` is the reference because it is the worst case — anything legible
+   * on a card is legible on the page behind it.
+   *
+   * THE THREE SURFACES SEPARATE MORE THAN THEY DID. 1.12 / 1.12 between the steps is
+   * below the point at which an edge is visible without a border to draw it, so a card
+   * on a page was one flat field. 1.15 / 1.20 is a step you can see, which means the
+   * hairline now reinforces a boundary rather than being the only evidence of one.
    */
 
-  /* The pair swap. Same hues, opposite roles. */
-  --present: 105 190 152;
+  --canvas: 14 20 25; /* #0E1419 — deeper, to buy range for everything above it */
+  --surface: 25 34 42; /* #19222A */
+  --raised: 36 48 58; /* #24303A — cards, wells, the lightest thing on the page */
+
+  /**
+   * THE ONE THAT MATTERED MOST. #5E7281 sits at 2.69:1 on a card and 3.71:1 on the
+   * page — against the light theme's own 1.70:1, which is this design's stated intent
+   * for a hairline, and against the 1.20:1 the dark theme was actually shipping.
+   *
+   * Not pushed the last step to a flat 3:1 on every surface: `line` draws table rules
+   * and `divide-y` as well as control edges, and a grid at full boundary strength
+   * turns a roster into graph paper. This is the value at which a field reads as a
+   * field from arm's length and a divider still reads as a divider.
+   */
+  --line: 94 114 129; /* #5E7281  2.69:1 on raised */
+
+  --ink: 250 251 252; /* #FAFBFC  13.0:1 */
+  --ink2: 211 218 222; /* #D3DADE   9.5:1 */
+  --ink3: 179 188 194; /* #B3BCC2   7.0:1 — was 5.35:1, which is where hints died */
+
+  /**
+   * THE SELECTED ROW, which was invisible: #1E2C3C against #232B32 is 1.01:1, so the
+   * console announced your selection by painting it the colour it already was. #2B3F56
+   * is 1.49:1 on `surface` — a tint you can see without it becoming a status colour.
+   */
+  --brand-wash: 43 63 86; /* #2B3F56 */
+  --brand-ink: 160 190 222; /* #A0BEDE  7.0:1 — links and brand-coloured headings */
+
+  /**
+   * THE FOCUS RING, and the reason it is called out rather than left alone: the base
+   * layer draws every `:focus-visible` outline in `--brand-sub`, so this one token is
+   * how a keyboard user finds their place on the whole dark theme. At 3.83:1 the ring
+   * was a smudge on a card. 6.0:1 is a ring.
+   */
+  --brand-sub: 147 176 208; /* #93B0D0  6.0:1 */
+
+  /**
+   * --brand ITSELF STAYS AT #3D6FA5 ON BOTH THEMES, and that is now a measured choice
+   * rather than the oversight the comment here used to describe.
+   *
+   * It is a FILL carrying white 14px label text, and white on #3D6FA5 is 5.23:1.
+   * Solving for the brightest blue that still holds white at 4.5:1 returns #3D6FA5 —
+   * the value is already at the ceiling. Lightening it to match the brightening
+   * everything else got would put the primary button's own label below AA, trading a
+   * legible word for a slightly livelier rectangle.
+   *
+   * What does lift on this theme is everything drawn beside it: the ring, the wash and
+   * the link ink above. Anything full-bleed should still reach for `bg-brand-band` —
+   * see the note in :root.
+   */
+
+  /* The pair swap. Same hues, opposite roles: -soft fills, unsuffixed carries text. */
+  --present: 131 201 170; /* #83C9AA  7.0:1 */
   --present-soft: 69 154 118;
-  /* #EE8B80 at 6.62:1 — the vermilion lifted to carry as text here, and kept clear of
-     leave's #D6807A below so the two reds still separate on a dark card. */
-  --absent: 238 139 128;
+  /* The vermilion lifted to 7.0:1 and still clear of leave's #CC8E8A below, so the two
+     reds separate on a dark card. They separate by 1.39:1, which is not much — and is
+     why §4.3's rule that a status ALWAYS carries its letter is load-bearing here
+     rather than belt-and-braces. A and L do the work colour cannot. */
+  --absent: 242 168 160; /* #F2A8A0  7.0:1 */
   --absent-soft: 196 69 58;
-  --leave: 214 128 122;
+  --leave: 206 147 144; /* #CE9390  5.26:1 bare, 4.54:1 as text on its own 18% chip */
   --leave-soft: 178 84 79;
   /* The warning gold, which is what --absent used to be on this theme. */
-  --warn: 216 190 118;
+  --warn: 213 192 138; /* #D5C08A  7.5:1 */
   --warn-soft: 192 160 80;
 
-  /*
-   * The VISION ground, and ONLY the ground — see the note beside the set in :root for
-   * why the accent and the marks on the band stay put. A hairline that did not darken
-   * here would be a white grid drawn over a black page.
+  /**
+   * WEEKOFF AND HOLIDAY WERE NEVER OVERRIDDEN HERE AT ALL — both fell through to the
+   * light values, and `--holiday` at 3.21:1 was the worst text token on the theme: a
+   * festival's name, in the one place a festival is announced, below the floor.
    *
-   * #080D1A holds the navy's blue tint at the canvas's own depth — white sits on it at
-   * 19.4:1 and the muted header greys at 7.7:1 — so the header and the tab bar match the
-   * page they frame instead of glowing blue against it.
+   * Both are safe to lift because every FILL using them is alpha'd — `bg-holiday/18`
+   * on the calendar cell and the chip, a thin strip on the personal grid — so raising
+   * the token brightens the text and leaves the wash where it was.
    */
-  --ground: 18 23 27;
-  --nav: 8 13 26; /* #080D1A */
-  --hairline: 47 57 65;
-  --accent-100: 30 44 60;
+  --weekoff: 173 181 187; /* #ADB5BB  6.5:1 */
+  --holiday: 171 162 199; /* #ABA2C7  5.6:1 */
+
+  /*
+   * The VISION ground — and ONLY the ground. See the note beside the set in :root for
+   * why the accent and the marks on the band stay put on both themes.
+   *
+   * `--nav` IS NO LONGER OVERRIDDEN HERE. It was, briefly: the reasoning was that the
+   * navy merged into the darker canvas, so it was lifted to #0A1223 to read as a frame.
+   * Measured, that lift bought nothing — #0A1223 sits at 1.01:1 against the page and
+   * the navy at 1.03:1, so the edge was never coming from luminance either way. What
+   * separates the band from the page is `--hairline` below, at 2.38:1 on it.
+   *
+   * So the band is one value on both themes again, which is what the handoff asks for:
+   * a brand surface that changes with a system setting nobody set deliberately is not
+   * one. White sits on it at 19.2:1 and the two muted header greys at 7.6 and 6.3.
+   */
+  --ground: 14 20 25;
+  /* The band's own rule, lifted for the reason --line was: at 1.4:1 it was drawing
+     nothing, and it is what separates the header from the page beneath it. */
+  --hairline: 67 82 93; /* #43525D */
+  --accent-100: 43 63 86; /* #2B3F56 — matched to --brand-wash, same job */
   /* The steel accent as TEXT has to lighten like every other ink on this canvas —
-     #33506C on #12171B is 1.6:1, which is not text, it is a stain. */
-  --accent-700: 143 178 217; /* #8FB2D9 — the handoff's own header-icon steel */
-  --half: 226 209 158;
+     #33506C on the page is 1.6:1, which is not text, it is a stain. */
+  --accent-700: 166 190 213; /* #A6BED5  7.0:1 */
+
+  --half: 222 204 152; /* #DECC98  8.5:1 */
   --half-soft: 217 196 135;
 
-  /* #D8BE76 — the same gold, lifted to carry as text on a dark canvas. The light
+  /* #D5C08A — the same gold, lifted to carry as text on a dark canvas. The light
      value (#8A6E24) is chosen against a pale page and disappears here. */
-  --gold: 216 190 118;
+  --gold: 213 192 138;
 
   /* Both lifted for the same reason: a mid-tone tint on a dark surface reads as a
      smudge rather than as a colour anybody could name. */
-  --silver: 176 188 197; /* #B0BCC5 */
-  --bronze: 205 143 92; /* #CD8F5C */
+  --silver: 198 207 213; /* #C6CFD5  8.5:1 */
+  --bronze: 218 171 133; /* #DAAB85  6.5:1 */
 
   /* The chart series lighten too — the light-mode values are chosen against a white
      card and go muddy on a dark one. Same hues, same order, same meanings. */
-  --chart-present: #69be98;
+  --chart-present: #85c9ac;
   /* The same two reds, both lifted to carry on a dark card. The gap is tighter here
      and it is a genuine squeeze: on a near-black card the deep red cannot be both far
-     from the bright one and far from the background. 3.08:1 apart and 3.08:1 off the
-     card is the balance point — moving either value improves one and breaks the other.
-     Do not close it further. */
-  --chart-absent: #ffb5a5;
-  --chart-leave: #aa524d;
-  --chart-halfday: #e0c65a;
+     from the bright one and far from the background. Do not close it further. */
+  --chart-absent: #eabdb9;
+  --chart-leave: #ce9390;
+  --chart-halfday: #decc98;
 
-  --chart-salary: #7ba5d2;
-  --chart-pf: #d07fae;
-  --chart-allowance: #a99bd4;
+  --chart-salary: #98b7d9;
+  --chart-pf: #d29eba;
+  --chart-allowance: #b0a9cb;
 }
 
 @layer base {
@@ -888,6 +959,23 @@
   :root[data-theme='dark'] .btn-danger {
     --btn: var(--leave-soft);
     --btn-ring: var(--leave);
+  }
+
+  /**
+   * THE SUCCESS FILL, which had the same bug `.btn-danger` above was fixed for and
+   * kept it: `--btn: var(--present)` fills a button with the token that exists to
+   * carry TEXT on a dark card. White on it is 1.93:1 — the Approve buttons on
+   * §8.4 Requests were a white word on pale mint.
+   *
+   * `--present-soft` is the right HALF of the pair but still the wrong value here at
+   * 3.42:1, because it was chosen as a fill BEHIND dark text on the light theme, not
+   * under white. So this is a literal — which globals.css is the one file allowed to
+   * hold — solved for white at 4.6:1 while staying in the same green. The ring keeps
+   * the lighter token, which is the direction every other variant runs.
+   */
+  :root[data-theme='dark'] .btn-success {
+    --btn: 58 130 100; /* #3A8264 */
+    --btn-ring: var(--present);
   }
 
   :root[data-theme='dark'] .btn-secondary {

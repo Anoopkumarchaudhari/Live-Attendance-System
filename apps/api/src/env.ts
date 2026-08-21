@@ -139,7 +139,19 @@ const EnvSchema = z.object({
     .string()
     .regex(/^[0-9a-fA-F]{64}$/, 'FIELD_ENCRYPTION_KEY must be 64 hex characters (32 bytes)'),
 
-  SMTP_HOST: required('SMTP_HOST'),
+  /**
+   * A HOSTNAME, checked as one — `required()` alone let a broken value boot.
+   *
+   * An unterminated quote in .env swallows the following line, so this arrived as
+   * `"smtp.gmail.com
+SMTP_PORT="` and passed validation happily. Nothing failed until
+   * the first sign-in, which died in DNS with `queryA EBADNAME` — an error naming a
+   * hostname nobody typed, hours away from the file that caused it.
+   */
+  SMTP_HOST: required('SMTP_HOST').refine(
+    (value) => !/\s/.test(value),
+    'Expected a hostname such as smtp.gmail.com, with no spaces or line breaks.',
+  ),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
   SMTP_SECURE: z.stringbool().default(false),
   SMTP_USER: z.string().default(''),
@@ -251,6 +263,35 @@ export type Env = z.infer<typeof EnvSchema>;
  * attendance against superseded rules until a five-minute TTL expires. Both are found from
  * their consequences or not at all. Refusing to start is loud; neither of those is.
  */
+/**
+ * VALUES THAT CONTAIN A LINE BREAK — almost always an unterminated quote.
+ *
+ * `--env-file` supports multi-line quoted values, so one missing closing quote silently
+ * absorbs every following line up to the next quote it finds:
+ *
+ *     SMTP_HOST="smtp.gmail.com      <- opened, never closed
+ *     SMTP_PORT="587"                <- this quote closes SMTP_HOST
+ *
+ * leaving SMTP_HOST as "smtp.gmail.com
+SMTP_PORT=" and SMTP_PORT never set at all. Every
+ * schema here accepts a string, so it boots — and fails much later, somewhere that names
+ * neither the key nor the file. This one cost a production sign-in outage and a DNS error
+ * about a hostname nobody had typed.
+ *
+ * No key in this schema has a legitimate line break, so any of them is this mistake. The
+ * message names the KEY and the CAUSE, because the value itself is often a secret and
+ * printing it back is exactly what the redaction elsewhere exists to prevent.
+ */
+function multilineValueProblems(source: NodeJS.ProcessEnv): string[] {
+  return Object.keys(EnvSchema.shape)
+    .filter((key) => /[\r\n]/.test(source[key] ?? ''))
+    .map(
+      (key) =>
+        `${key}: the value contains a line break. This is almost always a missing ` +
+        `closing quote on the ${key}= line in .env, which swallows the line below it.`,
+    );
+}
+
 function instanceStoreProblem(env: Env): string | null {
   if (env.API_INSTANCES === 1 || env.REDIS_URL) return null;
   return (
@@ -262,6 +303,21 @@ function instanceStoreProblem(env: Env): string | null {
 }
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
+  /*
+   * BEFORE the schema, because a swallowed line produces two symptoms at once — a
+   * corrupted value AND a key that is silently missing — and the schema would report the
+   * second while saying nothing about the first. Naming the real mistake beats naming
+   * whichever key happened to fall off the end.
+   */
+  const multiline = multilineValueProblems(source);
+  if (multiline.length > 0) {
+    process.stderr.write(
+      `\nEnvironment validation failed (${multiline.length} problem${multiline.length === 1 ? '' : 's'}):\n` +
+        `${multiline.map((line) => `  ${line}`).join('\n')}\n\n`,
+    );
+    process.exit(1);
+  }
+
   const parsed = EnvSchema.safeParse(source);
   if (parsed.success) {
     const problem = instanceStoreProblem(parsed.data);
