@@ -51,7 +51,12 @@ export default function ChooseRolePage() {
       <div className="mt-8 grid gap-6 sm:grid-cols-2">
         {ROLES.map((role) => (
           <div key={role.title} className="flex h-full flex-col rounded-card border border-line bg-raised p-6">
-              <p className="font-mono text-label uppercase tracking-[0.14em] text-ink3">
+              {/* THE INDEX IS THE LABEL, so it is sized and lit like one. At 12px in
+                  `ink3` it was the faintest thing on a card whose whole job is to be
+                  chosen between — a sheet number in the corner of a drawing. It is the
+                  same annotation, three points larger, in brand ink on a brand wash, so
+                  "01 — OWNER" and "02 — STAFF" are what the eye lands on first. */}
+              <p className="inline-flex items-center rounded-ctl bg-brand-wash px-2.5 py-1 font-mono text-h2 uppercase tracking-[0.14em] text-brand-ink">
                 {role.index}
               </p>
               <h2 className="mt-2 font-display text-xl font-bold uppercase tracking-wide text-brand-ink">

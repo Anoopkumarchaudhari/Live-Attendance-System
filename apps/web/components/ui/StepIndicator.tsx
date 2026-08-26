@@ -9,7 +9,8 @@
  *
  * An ordered list with aria-current on the active step. Below 640px the labels hide
  * and only the ordinals show, so a screen-reader-only sentence keeps the full
- * position readable everywhere.
+ * position readable everywhere — and that sentence is why hiding them is safe, while
+ * clipping them was not.
  */
 export function StepIndicator({
   current,
@@ -66,8 +67,20 @@ export function StepIndicator({
                   </>
                 )}
               </span>
+              {/*
+               * IT WRAPS, IT DOES NOT TRUNCATE. `truncate` turned the first cell of
+               * every four-step wizard into "YOUR DE…" — an ellipsis is a promise that
+               * the full text is available somewhere, and here there was nowhere: the
+               * only copy of "Your details" on the screen was the clipped one. A step
+               * name is two words at most, so the honest fix is to let the second word
+               * take a second line and have the grid equalise the row.
+               *
+               * `break-words` is the backstop for a one-word label longer than its cell
+               * ("Approval" on a 360px phone), which has nowhere to wrap and would
+               * otherwise run out over the divider.
+               */}
               <span
-                className={`mt-1 hidden truncate text-label uppercase tracking-[0.08em] sm:block ${
+                className={`mt-1 hidden text-label uppercase leading-tight tracking-[0.08em] [overflow-wrap:anywhere] sm:block ${
                   state === "current" ? "font-medium text-ink" : "text-ink3"
                 }`}
               >

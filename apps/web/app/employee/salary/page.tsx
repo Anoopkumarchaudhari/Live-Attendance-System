@@ -8,6 +8,7 @@ import {
   PeriodFilter,
   monthPeriod,
   type Period,
+  periodQuery,
 } from '../../../components/console/PeriodFilter';
 import {
   SalaryMonthCard,
@@ -25,10 +26,15 @@ import { PayslipDocument } from '../../../components/console/PayslipDocument';
  */
 export default function EmployeeSalaryPage() {
   const [period, setPeriod] = useState<Period | null>(null);
-  const query = period ? `?from=${period.from}&to=${period.to}` : '';
+  /*
+   * `null` while the range reads backwards, which stops a half-typed date being sent to
+   * a server that can only refuse it. See periodQuery — the screen holds what it has
+   * until the date is finished.
+   */
+  const query = periodQuery(period);
 
   const { data, error, loading } = useApi<SalaryPayload & { today?: string }>(
-    `/me/salary${query}`,
+    query === null ? null : `/me/salary${query}`,
   );
 
   // Adopt the server's month once — it knows the company's timezone and the browser

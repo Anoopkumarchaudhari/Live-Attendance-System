@@ -219,6 +219,13 @@ export default function RequestsPage() {
                     <p className="mt-1 text-label text-ink3">{person.addressFull}</p>
                   )}
                 </div>
+                {/*
+                  GREEN AND RED, so a queue can be worked without reading every button.
+                  Reject was the neutral pill, which made the pair "one coloured button
+                  and one that looks like Cancel" — and the two decisions here are equal
+                  and opposite, not an action and a way out of it. The preview gallery
+                  has labelled the danger variant "Reject" since it was written.
+                */}
                 <div className="flex gap-2">
                   <button
                     type="button"
@@ -232,7 +239,7 @@ export default function RequestsPage() {
                     type="button"
                     disabled={busy === person.id}
                     onClick={() => decideJoin(person, 'reject')}
-                    className="btn btn-secondary btn-sm"
+                    className="btn btn-danger btn-sm"
                   >
                     Reject
                   </button>
@@ -304,7 +311,7 @@ export default function RequestsPage() {
                         type="button"
                         disabled={busy === request.id}
                         onClick={() => decideLeave(request, 'rejected')}
-                        className="btn btn-secondary btn-sm"
+                        className="btn btn-danger btn-sm"
                       >
                         Reject
                       </button>
@@ -453,7 +460,7 @@ export default function RequestsPage() {
                       type="button"
                       disabled={busy === request.id}
                       onClick={() => decidePhoto(request, 'rejected')}
-                      className="btn btn-secondary btn-sm"
+                      className="btn btn-danger btn-sm"
                     >
                       Reject
                     </button>

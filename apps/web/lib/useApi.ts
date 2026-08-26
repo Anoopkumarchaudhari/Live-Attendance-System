@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, apiFetch, isOfflineError } from './api';
+import { createLru } from './lru';
 import { useOptionalAlert } from '../components/ui/AlertDialog';
 
 /**
@@ -154,21 +155,29 @@ export interface Query<T> {
  * Deliberately not a full cache library. There is no revalidation, no focus tracking
  * and no cross-tab sync — those need an invalidation story this app does not have, and
  * a wrong answer about attendance is worse than a slow one.
+ *
+ * IT IS, HOWEVER, BOUNDED — and it was not. A plain Map with a timestamp on each entry
+ * is not a cache, it is a leak with an expiry date on the values: nothing sweeps, and an
+ * entry is dropped only when THAT SAME PATH is read again after its ten seconds. The
+ * paths here carry a date range, so almost none are. See lib/lru.ts for the measurement.
  */
 const CACHE_TTL_MS = 10_000;
 
-const cache = new Map<string, { at: number; data: unknown }>();
+/**
+ * How many bodies may be held at once.
+ *
+ * Sized against what this cache is FOR: covering a navigation and a double mount, which
+ * involves a few paths, not hundreds. Sixty leaves every screen in both consoles warm at
+ * the same time and still throws away a month of abandoned date ranges.
+ */
+const CACHE_MAX_ENTRIES = 60;
+
+const cache = createLru<unknown>({ max: CACHE_MAX_ENTRIES, ttl: CACHE_TTL_MS });
 const inFlight = new Map<string, Promise<unknown>>();
 
 /** Undefined when there is nothing fresh — distinct from a cached `null` body. */
 function readCache<T>(path: string): T | undefined {
-  const hit = cache.get(path);
-  if (!hit) return undefined;
-  if (Date.now() - hit.at > CACHE_TTL_MS) {
-    cache.delete(path);
-    return undefined;
-  }
-  return hit.data as T;
+  return cache.get(path) as T | undefined;
 }
 
 /**
@@ -188,7 +197,7 @@ function cachedFetch<T>(path: string): Promise<T> {
 
   const request = authedFetch<T>(path)
     .then((result) => {
-      cache.set(path, { at: Date.now(), data: result });
+      cache.set(path, result);
       return result;
     })
     .finally(() => {
@@ -292,7 +301,6 @@ export function useApi<T>(path: string | null, options?: { silent?: boolean }): 
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        setError(err instanceof ApiError ? err.message : 'Could not load.');
 
         /*
          * TOKEN_EXPIRED is not reported.
@@ -302,17 +310,54 @@ export function useApi<T>(path: string | null, options?: { silent?: boolean }): 
          * person to sign in. A modal saying "you are signed out" on top of a redirect
          * to the sign-in page is telling somebody what they are already looking at.
          */
-        if (silent || alerted.current) return;
-        if (err instanceof ApiError && err.code === 'TOKEN_EXPIRED') return;
+        const unreportable =
+          silent || (err instanceof ApiError && err.code === 'TOKEN_EXPIRED');
+
+        /**
+         * EXACTLY ONE OF THE TWO REPORTS A FAILURE — the dialog, or `error`.
+         *
+         * Both used to. A screen that failed to load showed a modal saying "something
+         * went wrong" on top of a red banner saying the same sentence, and dismissing
+         * the modal revealed the banner still sitting there, which reads as a second,
+         * separate problem rather than the one already read and closed.
+         *
+         * So when the dialog is going to open, `error` stays null and the dialog IS the
+         * report. When it is not — a `silent` query whose failure must never interrupt,
+         * a page with no provider, or the repeat-suppressed second failure in a streak —
+         * the inline message is the only channel left and has to be there.
+         *
+         * That last case is what makes this safe rather than merely quieter: a screen
+         * that keeps failing stops raising modals and ends up with a plain banner and a
+         * usable page, instead of a dialog that reopens every time it is closed.
+         */
+        const willAlert = !unreportable && !alerted.current && alert !== null;
+        setError(
+          willAlert ? null : err instanceof ApiError ? err.message : 'Could not load.',
+        );
+
+        if (!willAlert) return;
 
         alerted.current = true;
-        alert?.showError(err, {
+        alert.showError(err, {
           // An explicit retry re-arms the dialog: pressing "Try again" and being told
           // nothing at all is worse than being told it failed again.
           onRetry: () => {
             alerted.current = false;
             setNonce((n) => n + 1);
           },
+          /**
+           * CLOSING REFETCHES TOO, because the screen behind this dialog has nothing on
+           * it. Leaving it blank asks somebody to work out for themselves that the page
+           * needs reloading, and the most common reason a load fails is a moment of bad
+           * connectivity that has already passed by the time the dialog is read.
+           *
+           * `alerted` is deliberately NOT re-armed here, which is the difference between
+           * this and Try again. If the refetch fails as well, the failure lands on the
+           * branch above: no dialog, an inline banner, and a screen the person can leave
+           * by their own route. Re-arming would reopen the dialog on every close and
+           * leave them nothing to press that gets rid of it.
+           */
+          onDismiss: () => setNonce((n) => n + 1),
         });
       })
       .finally(() => {

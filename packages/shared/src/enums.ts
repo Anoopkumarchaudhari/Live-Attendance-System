@@ -9,7 +9,21 @@ import { z } from 'zod';
 
 export const COMPANY_STATUS = ['active', 'inactive', 'deleted'] as const;
 export const USER_ROLE = ['owner', 'employee'] as const;
-export const USER_STATUS = ['pending', 'approved', 'rejected', 'inactive'] as const;
+/**
+ * 'rejected' and 'deleted' are not the same refusal. Rejected means the join request
+ * was turned down and the person never was staff; deleted means they were, an owner
+ * removed them, and the row stays because every punch, attendance day and payslip
+ * points at it. See 0023.
+ */
+export const USER_STATUS = ['pending', 'approved', 'rejected', 'inactive', 'deleted'] as const;
+
+/**
+ * The three states an owner can move a roster member between, and the only values
+ * PATCH /owner/employees/:id/status accepts. 'pending' and 'rejected' are absent
+ * deliberately: those belong to the approval flow, which is a decision about somebody
+ * who is not on the roster yet.
+ */
+export const EMPLOYEE_STATUS_ACTION = ['approved', 'inactive', 'deleted'] as const;
 
 /**
  * 'weekend' is the enum value; the Tailwind token is named 'weekoff'. Both names are
@@ -97,6 +111,7 @@ export const PUBLIC_OTP_PURPOSE = ['signup', 'password_change'] as const;
 export const CompanyStatus = z.enum(COMPANY_STATUS);
 export const UserRole = z.enum(USER_ROLE);
 export const UserStatus = z.enum(USER_STATUS);
+export const EmployeeStatusAction = z.enum(EMPLOYEE_STATUS_ACTION);
 export const DayStatus = z.enum(DAY_STATUS);
 export const LiveStatus = z.enum(LIVE_STATUS);
 export const PunchType = z.enum(PUNCH_TYPE);
@@ -112,6 +127,7 @@ export const PublicOtpPurpose = z.enum(PUBLIC_OTP_PURPOSE);
 export type CompanyStatus = z.infer<typeof CompanyStatus>;
 export type UserRole = z.infer<typeof UserRole>;
 export type UserStatus = z.infer<typeof UserStatus>;
+export type EmployeeStatusAction = z.infer<typeof EmployeeStatusAction>;
 export type DayStatus = z.infer<typeof DayStatus>;
 export type LiveStatus = z.infer<typeof LiveStatus>;
 export type PunchType = z.infer<typeof PunchType>;

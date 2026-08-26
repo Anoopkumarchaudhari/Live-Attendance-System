@@ -155,6 +155,31 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
 
   log('scheduler started', { jobs: Object.keys(SCHEDULES) });
 
+  /**
+   * ONE CATCH-UP SWEEP AT BOOT, and it is the other half of markAbsent's repair.
+   *
+   * The job knows how to fill a gap, but only while something is running to call it —
+   * and the reason a gap exists is almost always that nothing was. A server that was
+   * down at 00:15 would otherwise carry the hole all day and mend it at the NEXT
+   * midnight, so the morning after an outage is exactly the morning an owner opens
+   * attendance and finds it stops several days ago.
+   *
+   * Safe to run at any hour and on every restart. Each day it touches is guarded by
+   * `NOT EXISTS attendance` and `ON CONFLICT DO NOTHING`, so a day already recorded is
+   * left alone and a real punch can never be overwritten — a deploy at three in the
+   * afternoon does the same nothing as a deploy at one in the morning.
+   *
+   * Deliberately not awaited. Boot must not wait on a sweep, and must not fail because
+   * one did: an API that refuses to start because it could not mark yesterday's
+   * absences has turned a reporting gap into an outage.
+   */
+  void jobs.markAbsent().catch((err: unknown) =>
+    log('ALERT: startup catch-up failed', {
+      job: 'markAbsent',
+      error: String((err as Error).message),
+    }),
+  );
+
   return {
     stop() {
       for (const task of tasks) task.stop();

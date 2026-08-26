@@ -90,6 +90,75 @@ function draftOrThrow<T>(draft: T | null, expired?: boolean): T {
   return draft;
 }
 
+/**
+ * Is this email already spoken for, anywhere in the system?
+ *
+ * ONE QUERY FOR BOTH WIZARDS, and it reads `user_directory` rather than `users` for two
+ * reasons. It is outside RLS, so it answers before a tenant exists — which is the whole
+ * situation a signup form is in. And its primary key is the very constraint that would
+ * reject the insert later, so a "yes" here and a 23505 at commit cannot disagree.
+ *
+ * A REMOVED ACCOUNT IS NOT IN IT. That is what makes a deleted person's address usable
+ * again: 0024's trigger drops their row, and this check — like the constraint behind
+ * it — sees a free address.
+ */
+async function emailIsTaken(pool: Pool, email: string): Promise<boolean> {
+  const { rows } = await pool.query(`SELECT 1 FROM user_directory WHERE email = $1`, [
+    email,
+  ]);
+  return rows.length > 0;
+}
+
+/**
+ * The same collision, arriving as an error instead of an answer.
+ *
+ * Between the check above and the INSERT that commits, somebody else can take the
+ * address — the two signups are separate transactions and nothing serialises them. The
+ * database is what actually decides, and it says so with a unique violation raised by
+ * 0024's trigger. Translating it here is what turns a genuine race into the same
+ * sentence a person would have seen a moment earlier, rather than a 500.
+ */
+function isEmailCollision(err: unknown): boolean {
+  const e = err as { code?: string; constraint?: string };
+  return (
+    e?.code === '23505' &&
+    (e.constraint === 'user_directory_pkey' ||
+      e.constraint === 'users_owner_email_unique' ||
+      e.constraint === 'user_directory_user_id_key')
+  );
+}
+
+const EMAIL_IN_USE = new AppError(
+  409,
+  'EMAIL_IN_USE',
+  'An account already exists for this email. Sign in instead, or use a different address.',
+);
+
+/**
+ * Runs the join insert and turns a cross-company email collision into the sentence a
+ * person can act on.
+ *
+ * A THIN WRAPPER RATHER THAN A TRY BLOCK INLINE, because the insert it guards is thirty
+ * lines of column list and the one thing worth reading about it — that a 23505 here
+ * means a different company's employee already holds this address — should not be
+ * thirty lines below the statement that raises it.
+ */
+async function runJoinInsert<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (isEmailCollision(err)) {
+      throw new AppError(
+        409,
+        'EMAIL_IN_USE',
+        'That email is already registered to another account. Sign in with it, or ' +
+          'use a different address to join this company.',
+      );
+    }
+    throw err;
+  }
+}
+
 function readOnboardingToken(secret: string, token: string) {
   try {
     return verifyOnboardingToken(secret, token);
@@ -123,20 +192,18 @@ export async function onboardingRoutes(
     async (req, reply) => {
       const body = OwnerDetailsRequest.parse(req.body);
 
-      // Owner emails are globally unique (users_owner_email_unique), so this is
-      // checkable before a company exists — via owner_directory, which is outside
-      // RLS precisely so lookups like this one are possible.
-      const { rows: taken } = await pool.query(
-        `SELECT 1 FROM owner_directory WHERE email = $1`,
-        [body.email],
-      );
-      if (taken.length > 0) {
-        throw new AppError(
-          409,
-          "EMAIL_IN_USE",
-          "An account already exists for this email. Sign in instead, or use a different address.",
-        );
-      }
+      /*
+       * WIDENED FROM owner_directory TO user_directory BY 0024.
+       *
+       * It used to ask only whether the address already owned a company, because that
+       * was the only globally unique thing about a user. An address already in use by
+       * an EMPLOYEE — of this company or any other — passed this check and then failed
+       * four steps later at the insert, after the person had entered everything.
+       *
+       * Now one email means one account of either kind, and the question is asked once,
+       * on the first form, where the answer is still actionable.
+       */
+      if (await emailIsTaken(pool, body.email)) throw EMAIL_IN_USE;
 
       const {
         password: _password,
@@ -428,6 +495,10 @@ export async function onboardingRoutes(
         });
       } catch (e) {
         await client.query("ROLLBACK").catch(() => {});
+        // Somebody claimed the address between step 1's check and this commit. The
+        // rollback above already undid the company, its rules and its holidays, so
+        // there is nothing half-provisioned left behind — only a wizard to restart.
+        if (isEmailCollision(e)) throw EMAIL_IN_USE;
         throw e;
       } finally {
         client.release();
@@ -443,6 +514,27 @@ export async function onboardingRoutes(
     { config: { rateLimit: SIGNUP_LIMIT } },
     async (req, reply) => {
       const body = EmployeeDetailsRequest.parse(req.body);
+
+      /*
+       * NO "IS THIS EMAIL TAKEN" CHECK HERE, and its absence is deliberate — it was
+       * written, and removed.
+       *
+       * Employee emails became globally unique in 0024, so the temptation is to refuse a
+       * duplicate on the first form rather than at step 3. But this step does not yet
+       * know which company they are joining — the code arrives two steps later — so the
+       * only refusal available here is the generic one, and it would replace three
+       * messages that actually help:
+       *
+       *   "You have already asked to join. Wait for the owner to approve it."
+       *   "That email already owns this company; sign in as the owner."
+       *   "A previous request from this email was rejected."
+       *
+       * All three are produced by the join step, which knows the company and reads the
+       * row back to say what is true of it. A cross-company collision — the one case
+       * that step could not previously explain — is now caught there too, by
+       * runJoinInsert. So every path already ends in a sentence someone can act on, and
+       * an earlier, vaguer one is worth less than the two steps it saves.
+       */
       const { password, confirmPassword: _c, aadhaar, ...payload } = body;
 
       await pool.query(
@@ -533,7 +625,21 @@ export async function onboardingRoutes(
       // is no user id or role to set. tenant_isolation's WITH CHECK only needs
       // company_id, and inventing a fake owner context to satisfy a signature would
       // put a role claim in the transaction that nothing verified.
-      const created = await fastify.withCompany(company.id, async (client) => {
+      /*
+       * TWO KINDS OF CONFLICT REACH THIS INSERT NOW, and they are not the same event.
+       *
+       * `ON CONFLICT (company_id, email) DO NOTHING` catches the one this route has
+       * always handled: the address is already known TO THIS COMPANY, which the block
+       * below reads back and explains — already a member, already asked, rejected,
+       * inactive, or the owner themselves.
+       *
+       * Since 0024 there is a second: the address belongs to somebody at ANOTHER
+       * company. ON CONFLICT cannot absorb that one — it is raised by an AFTER trigger
+       * on user_directory, after the row has been accepted here — so it arrives as a
+       * thrown 23505 and would otherwise surface as a 500 on a signup form.
+       */
+      const created = await runJoinInsert(async () =>
+        fastify.withCompany(company.id, async (client) => {
         const { rows } = await client.query<{ id: string; created_at: Date }>(
           `INSERT INTO users
                (company_id, role, status, name, email, password_hash,
@@ -556,7 +662,8 @@ export async function onboardingRoutes(
           ],
         );
         return rows[0] ?? null;
-      });
+        }),
+      );
 
       if (!created) {
         /**

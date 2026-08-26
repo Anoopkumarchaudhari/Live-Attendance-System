@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   flattenGroups,
   groupAttendance,
+  rowUnit,
   type GroupableRow,
 } from '../lib/attendanceGroups';
 
@@ -135,5 +136,49 @@ describe('flattenGroups', () => {
 
     // Newest first, so the file matches the table it was downloaded from.
     expect(flat.map((r) => r.workDate)).toEqual(['2026-08-07', '2026-08-05']);
+  });
+});
+
+/**
+ * The word beside the count on the download button and the printed sheet.
+ *
+ * It said "days" while counting ROWS, and a row is one person's day — so five staff on
+ * a single date offered "Download 5 days", and three weeks across a roster read
+ * "71 days": a number matching neither the range on screen nor anything below it.
+ */
+describe('rowUnit', () => {
+  const day = (userId: string, name: string, workDate: string) => ({
+    userId,
+    name,
+    workDate,
+  });
+
+  it('does not call five people on one date five days', () => {
+    const oneDate = ['a', 'b', 'c', 'd', 'e'].map((id) =>
+      day(id, `Person ${id}`, '2026-08-21'),
+    );
+    expect(rowUnit(oneDate)).toBe('records');
+  });
+
+  it('still says days when the table holds one person', () => {
+    const mine = ['2026-08-19', '2026-08-20', '2026-08-21'].map((d) =>
+      day('a', 'Priya', d),
+    );
+    expect(rowUnit(mine)).toBe('days');
+  });
+
+  /** The employee's own history carries no userId — every row there is theirs. */
+  it('reads an id-less roster as one person', () => {
+    expect(rowUnit([{ name: 'Priya' }, { name: 'Priya' }])).toBe('days');
+  });
+
+  it('gets the singular right on both sides', () => {
+    expect(rowUnit([day('a', 'Priya', '2026-08-21')])).toBe('day');
+    // One row survived a filter over a table that holds several people.
+    expect(rowUnit([{ userId: 'a', name: 'Priya' }])).toBe('day');
+  });
+
+  it('counts nothing as days, not records', () => {
+    expect(rowUnit([])).toBe('days');
   });
 });

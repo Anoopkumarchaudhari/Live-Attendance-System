@@ -14,6 +14,7 @@ import {
   fetchPaidLeaveTaken,
   insertSnapshot,
 } from '../db/queries/payroll.queries.js';
+import { activeDuringPeriod } from '../db/queries/employees.queries.js';
 
 /**
  * §5.6 — freeze the previous month.
@@ -66,10 +67,16 @@ export async function snapshotCompany(
   // joining_date comes back too: week offs are paid days now, and somebody hired on the
   // 20th is not owed the Sundays before they started.
   const { rows: users } = await client.query<{ id: string; joining_date: string | null }>(
+    /*
+     * `activeDuringPeriod`, not `status = 'approved'` — somebody let go on the 20th
+     * still worked the first nineteen days, and this is the job that pays them for it.
+     * See the note on that helper for why a status read in the present tense silently
+     * drops a leaver's final month.
+     */
     `SELECT id, joining_date::text AS joining_date
        FROM users
-      WHERE status = 'approved' AND (joining_date IS NULL OR joining_date <= $1)`,
-    [to],
+      WHERE ${activeDuringPeriod(2)} AND (joining_date IS NULL OR joining_date <= $1)`,
+    [to, from],
   );
 
   const { rows: rulesRows } = await client.query<{

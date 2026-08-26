@@ -55,9 +55,13 @@ export function BackButton({
           router.back();
         }
       }}
-      // Uppercase mono annotation, per the drafting-sheet form language. The
-      // uppercasing is CSS, so the accessible name stays the plain word.
-      className="inline-flex items-center gap-1.5 py-1.5 pr-2 font-mono text-label font-medium uppercase tracking-[0.14em] text-brand-ink transition hover:text-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-sub"
+      // A REAL PILL NOW, not a bare word. As a text link at the page's left edge it was
+      // the only control on an auth screen with no shape of its own, which on a phone
+      // meant a 12px target floating in the margin — `.btn` brings the 36px `btn-sm`
+      // geometry and the focus ring with it.
+      //
+      // The uppercasing is still CSS, so the accessible name stays the plain word.
+      className="btn btn-back btn-sm font-mono uppercase tracking-[0.14em]"
     >
       {/* Decorative: the visible word "Back" is already the accessible name, and an
           icon with its own label would make a screen reader say it twice. */}

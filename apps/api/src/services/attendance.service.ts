@@ -111,6 +111,31 @@ export function endOfMonth(date: string): string {
 }
 
 /**
+ * Every calendar date from `from` to `to`, inclusive, oldest first.
+ *
+ * UTC arithmetic on plain date strings, exactly as `localDayOfWeek` and `endOfMonth`
+ * above: these are calendar facts, not instants, so no host zone may shift one. The
+ * dates handed in have already been resolved in the company's own timezone — this only
+ * counts days between two of them, which is the same in every zone.
+ *
+ * `limit` is a backstop rather than a policy. Its callers derive `from` from data, and
+ * a table that is empty or holds one absurd row would otherwise ask for a loop of
+ * unbounded length; the cap turns that into a bounded amount of work.
+ */
+export function datesUpTo(from: string, to: string, limit = 366): string[] {
+  const dates: string[] = [];
+  const cursor = new Date(`${from}T00:00:00Z`);
+  const end = new Date(`${to}T00:00:00Z`);
+  if (Number.isNaN(cursor.getTime()) || Number.isNaN(end.getTime())) return dates;
+
+  while (cursor <= end && dates.length < limit) {
+    dates.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return dates;
+}
+
+/**
  * §4.4 / §6.1 — worked minutes are a pure function of the punch set.
  *
  * Pairs each 'in' with the next 'out'. A trailing unpaired 'in' means the person is

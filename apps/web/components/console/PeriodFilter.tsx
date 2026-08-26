@@ -49,6 +49,50 @@ export function yearPeriod(year: string): Period {
 }
 
 /**
+ * Is this range one the server can be asked about?
+ *
+ * BACKWARDS RANGES ARE A NORMAL KEYSTROKE, not a mistake worth reporting.
+ *
+ * `<input type="date">` does not wait for you to finish. Each digit that completes a
+ * valid date fires a change, so typing "21" into the day box passes through the 2nd on
+ * the way to the 21st — and if the other end of the range is already the 21st, that
+ * intermediate value is a range that ends before it starts. The page then asked the
+ * server about it, the server correctly refused with "the start date must not be after
+ * the end date", and the person was told off for typing the first half of a number.
+ *
+ * There is no fix in the input. Swallowing the intermediate change snaps the box back
+ * to its old value, so the second digit can never be typed at all; clamping the other
+ * end drags it to the 2nd and silently changes the range they were building.
+ *
+ * So the value is accepted — the box shows exactly what was typed — and only the QUERY
+ * waits. See `periodQuery`.
+ */
+export function isQueryablePeriod(period: Period | null): boolean {
+  return period !== null && period.from <= period.to;
+}
+
+/**
+ * The `?from=&to=` a page should append — with THREE distinct answers, because the two
+ * ways of having no range mean opposite things.
+ *
+ *   ''    No period chosen yet. Ask with no range at all and let the server pick the
+ *         default span; that is how every one of these screens starts, and it is also
+ *         where the filter learns which mode to come up in.
+ *   null  A range that reads backwards. Ask nothing — `useApi` treats a null path as
+ *         "do not fetch", which HOLDS the data already on screen instead of clearing
+ *         it, so a half-typed date looks like nothing happening rather than a table
+ *         that empties and refills between digits.
+ *   ?…    A real range.
+ *
+ * Collapsing the first two would either suppress the initial load or fire a request for
+ * a range the server is obliged to refuse.
+ */
+export function periodQuery(period: Period | null): string | null {
+  if (!period) return '';
+  return isQueryablePeriod(period) ? `?from=${period.from}&to=${period.to}` : null;
+}
+
+/**
  * Which mode a from/to pair IS — the inverse of the four constructors above.
  *
  * The server decides the default span (today for the owner's table, the current month
@@ -221,6 +265,31 @@ export function PeriodFilter({
       )}
 
       {actions}
+
+      {/*
+        THE NOTE GOES LAST, AND THAT POSITION IS THE WHOLE OF IT.
+        
+        While the range reads backwards nothing is fetched, so the table below simply
+        does not move — and a screen that ignores you is worse than one that argues. So
+        it says why. But `basis-full` forces a line break wherever it sits in a
+        flex-wrap row, and sitting next to the date boxes it broke the row THERE:
+        Employee and the download button were shoved onto a second line, so a half-typed
+        date rearranged the toolbar around it. The controls jumping is a bigger problem
+        than the silence it was explaining.
+        
+        Rendered after everything else, the break falls past the last control instead of
+        through the middle of them. Every control keeps its place and a line appears
+        underneath, which is the one thing that can be added to a wrapping row without
+        moving what is already in it.
+        
+        A note, not an error: being mid-way through typing a date is not a mistake, and
+        it goes on the next keystroke with nothing having gone wrong.
+      */}
+      {period.mode === "custom" && period.from > period.to && (
+        <p className="basis-full text-label text-ink3">
+          Showing the previous range until the end date is on or after the start date.
+        </p>
+      )}
     </div>
   );
 }

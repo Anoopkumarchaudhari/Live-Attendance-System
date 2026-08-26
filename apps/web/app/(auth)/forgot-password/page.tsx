@@ -12,10 +12,12 @@ import { OtpInput } from '../../../components/ui/OtpInput';
 /**
  * Forgotten passwords — ONE SCREEN FOR BOTH CONSOLES.
  *
- * The two sign-ins differ because their emails differ: an owner's is unique across the
- * whole product, an employee's only within their company. That is one optional field
- * here, not two screens — and a person who has forgotten their password should not also
- * have to work out which kind of account they have before they can say so.
+ * IT ASKS FOR AN EMAIL AND NOTHING ELSE. Staff used to need their company code here as
+ * well, because their address was unique only within a company; migration 0024 made
+ * every email name one account, so the server resolves owner and staff the same way and
+ * the field has gone. That matters more on this screen than on the sign-in it mirrors:
+ * somebody who has forgotten their password has very often mislaid the code too, and
+ * the old form asked them for both at once.
  *
  * WHAT IT DELIBERATELY NEVER SAYS is whether the address exists. The server answers
  * identically either way (§3.6 anti-enumeration), and this screen has to keep that
@@ -29,7 +31,6 @@ export default function ForgotPasswordPage() {
 
   const [stage, setStage] = useState<'ask' | 'reset'>('ask');
   const [email, setEmail] = useState('');
-  const [companyCode, setCompanyCode] = useState('');
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [pending, setPending] = useState(false);
@@ -40,9 +41,7 @@ export default function ForgotPasswordPage() {
     await alert.run(async () => {
       await apiFetch('/auth/password/forgot', {
         method: 'POST',
-        // Sent only when filled in. An owner leaves it blank; the server then resolves
-        // the account through the owner directory instead.
-        body: { email, ...(companyCode ? { companyCode } : {}) },
+        body: { email },
       });
       setStage('reset');
     });
@@ -53,14 +52,9 @@ export default function ForgotPasswordPage() {
     event.preventDefault();
     setPending(true);
     await alert.run(async () => {
-      await apiFetch('/auth/password/reset', {
+      const result = await apiFetch<{ role?: 'owner' | 'employee' }>('/auth/password/reset', {
         method: 'POST',
-        body: {
-          email,
-          ...(companyCode ? { companyCode } : {}),
-          code,
-          newPassword: password,
-        },
+        body: { email, code, newPassword: password },
       });
 
       alert.show({
@@ -71,7 +65,13 @@ export default function ForgotPasswordPage() {
         message:
           'Sign in with your new password. Any other device that was signed in has been signed out.',
       });
-      router.push(companyCode ? '/employee/login' : '/owner/login');
+      /*
+       * The server says which sign-in this account uses; it can, because a reset only
+       * gets this far once a code has been proved. Staff by default when it does not —
+       * an older API build has no `role` in this response, and sending somebody to the
+       * wrong page is a wrong link rather than a wrong outcome.
+       */
+      router.push(result?.role === 'owner' ? '/owner/login' : '/employee/login');
     });
     setPending(false);
   };
@@ -134,34 +134,16 @@ export default function ForgotPasswordPage() {
           autoComplete="email"
           inputMode="email"
         />
-        <Field
-          label="Company code"
-          value={companyCode}
-          onChange={setCompanyCode}
-          /*
-           * Optional, and the hint says who needs it. Staff emails are only unique
-           * within a company, so without this the same address at two employers would
-           * be ambiguous — and a reset landing on the wrong person's account is the one
-           * outcome worth an extra field to avoid.
-           */
-          hint="Staff only — the code on your sign-in screen. Owners can leave this empty."
-        />
         <SubmitButton pending={pending}>Email me a code</SubmitButton>
       </form>
 
       <p className="text-body text-ink3">
         Remembered it?{' '}
-        <Link
-          href="/owner/login"
-          className="underline underline-offset-2 hover:text-brand-ink"
-        >
+        <Link href="/owner/login" className="link-aurora">
           Owner sign-in
         </Link>{' '}
         ·{' '}
-        <Link
-          href="/employee/login"
-          className="underline underline-offset-2 hover:text-brand-ink"
-        >
+        <Link href="/employee/login" className="link-aurora">
           Staff sign-in
         </Link>
       </p>

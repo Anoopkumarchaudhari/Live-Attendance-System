@@ -12,7 +12,7 @@ import { formatDate } from '../../../lib/dates';
  */
 
 interface Status {
-  status: 'pending' | 'approved' | 'rejected' | 'inactive';
+  status: 'pending' | 'approved' | 'rejected' | 'inactive' | 'deleted';
   companyName: string;
   requestedAt: string;
   rejectionReason: string | null;
@@ -23,6 +23,14 @@ const BADGE: Record<string, { label: string; className: string }> = {
   approved: { label: 'Approved', className: 'bg-present-soft/18 text-present' },
   rejected: { label: 'Not approved', className: 'bg-leave-soft/18 text-leave' },
   inactive: { label: 'No longer active', className: 'bg-raised text-ink2' },
+  /*
+   * Barely reachable, and kept anyway. A removed account is dropped from the login
+   * directory and its sessions are revoked, so in practice the person is signed out
+   * before they could open this — but the union has the value, and a badge falling
+   * through to "Awaiting approval" would tell somebody who has been removed that their
+   * employer is still thinking about it.
+   */
+  deleted: { label: 'Removed', className: 'bg-leave-soft/18 text-leave' },
 };
 
 export default function PendingPage() {

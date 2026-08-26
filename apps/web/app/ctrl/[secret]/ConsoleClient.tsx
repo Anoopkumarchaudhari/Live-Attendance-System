@@ -369,10 +369,18 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
                             >
                               {company.status === "active" ? "Deactivate" : "Activate"}
                             </button>
+                            {/*
+                              `btn-danger`, not a ghost tinted with `text-leave`. The
+                              ghost draws its label with `background-clip: text` over a
+                              transparent colour, so a colour utility does not tint it —
+                              it replaces the thing rendering it, leaving flat words with
+                              no pill at all. Deleting a whole company was the least
+                              button-like control on the row.
+                            */}
                             <button
                               type="button"
                               onClick={() => setPendingDelete(company)}
-                              className="btn btn-ghost btn-sm text-leave"
+                              className="btn btn-danger btn-sm"
                             >
                               Delete
                             </button>

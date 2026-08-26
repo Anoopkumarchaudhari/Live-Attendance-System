@@ -12,13 +12,25 @@ export const OwnerLoginRequest = z.object({
 });
 
 /**
- * Employee logs in with a company code, because employee emails are only unique
- * within a company (UNIQUE (company_id, email)).
+ * Employee logs in with email and password. The company code is gone from the form.
+ *
+ * IT USED TO BE REQUIRED, and for a real reason: employee emails were unique only
+ * within a company, so the code was what resolved the tenant before the password could
+ * be checked. 0024 replaced that with `user_directory` — an email now names exactly one
+ * account anywhere in the system, and the lookup resolves the company the same way the
+ * owner sign-in always has.
+ *
+ * `companyCode` SURVIVES AS OPTIONAL rather than being deleted. This is a PWA: a phone
+ * running a service worker cached before the change still posts the old body, and a
+ * strict schema would answer that with a validation error on the sign-in form — the one
+ * screen from which a person cannot update anything. When present it is checked against
+ * the company the email resolved to, so an old client that sends a mismatched code
+ * still gets told, rather than being signed into a company it did not name.
  */
 export const EmployeeLoginRequest = z.object({
   email: Email,
   password: Password,
-  companyCode: CompanyCode,
+  companyCode: CompanyCode.optional(),
 });
 
 /**
@@ -175,11 +187,11 @@ export const ChangePasswordRequest = z.object({
 /**
  * "I have forgotten my password" — step one, which sends a code and nothing else.
  *
- * THE COMPANY CODE IS OPTIONAL FOR A REASON, and it mirrors how the two sign-ins
- * differ: an owner's email is globally unique (the partial index on users), so the
- * account resolves without one. An employee's is only unique within a company, so
- * theirs is required — and asking for it is not an extra hurdle, it is the same field
- * they already fill in to sign in.
+ * THE COMPANY CODE IS OPTIONAL, and since 0024 it is no longer needed by anybody:
+ * every email resolves one account through `user_directory`, owner and employee alike.
+ * It is still accepted because a cached client may send it, and it still narrows the
+ * lookup when it does — but a person who has forgotten their password is very often the
+ * same person who has forgotten the code, and this route no longer asks for both.
  *
  * This route answers identically whether or not the account exists (§3.6
  * anti-enumeration), so nothing here may be shaped to say which case it was.

@@ -7,6 +7,40 @@ import { writeAudit } from '../../services/audit.service.js';
  * No `WHERE company_id` anywhere — RLS supplies it.
  */
 
+/**
+ * The people a payroll run covering a period has to include — "who worked here THEN",
+ * not "who works here now".
+ *
+ * THE DIFFERENCE IS SOMEBODY'S LAST PAY PACKET.
+ *
+ * Every payroll query in this system reads `status = 'approved'`, which was exactly
+ * right while that was the only status a working person could hold. It stopped being
+ * right the moment an owner could deactivate or remove somebody: a person who worked
+ * nineteen days and was let go on the 20th vanishes from the run the instant their
+ * status changes, so the month-end snapshot that should pay them for those nineteen
+ * days never sees them. Nothing errors. There is simply no payslip, and the register's
+ * total is short by one person nobody is looking for.
+ *
+ * `deactivated_at` and `deleted_at` are what make the past tense answerable, and are why
+ * 0024 records them rather than leaning on `updated_at`, which any later edit moves.
+ *
+ * THE BOUNDARY BIASES TOWARDS INCLUSION. Somebody wrongly included computes from their
+ * own attendance rows and produces a zero — visible, harmless, and explained by the
+ * dates printed beside it. Somebody wrongly excluded is invisible, and is discovered
+ * when they ask why they were not paid.
+ *
+ * Takes the placeholder number rather than embedding one, because the call sites
+ * number their parameters differently and a fragment that assumed $1 would be silently
+ * wrong in the two that do not.
+ */
+export function activeDuringPeriod(periodStartParam: number): string {
+  return `(
+       status = 'approved'
+    OR (status IN ('inactive','deleted')
+        AND COALESCE(deactivated_at, deleted_at) >= $${periodStartParam}::date)
+  )`;
+}
+
 export async function fetchPendingApprovals(client: PoolClient) {
   const { rows } = await client.query(
     `SELECT id, name, email, photo_key, created_at,
@@ -179,18 +213,39 @@ export async function rejectEmployee(
  * `monthly_salary` comes from the compensation row in force today, and stays NULL
  * when unset so the UI can render a Set button. Coalescing it to 0 here would erase
  * the distinction the whole design protects.
+ *
+ * REMOVED PEOPLE ARE EXCLUDED BY DEFAULT, not hidden by the client. An owner opening
+ * this screen is nearly always asking about the people who work here now, and a list
+ * that grows forever with everybody who ever did is one they stop reading. `includeRemoved`
+ * is what the "Show removed" toggle sends, and it is the only way to see them.
+ *
+ * A deleted row's `email` column holds a tombstone — 0024 rewrites it so the real
+ * address is free for reuse — so `deleted_email` is what the roster must show. COALESCE
+ * picks whichever is real, which keeps every caller from having to know that.
  */
-export async function fetchRoster(client: PoolClient, asOf: string) {
+export async function fetchRoster(
+  client: PoolClient,
+  asOf: string,
+  options: { includeRemoved?: boolean } = {},
+) {
   const { rows } = await client.query(
-    `SELECT u.id, u.employee_code, u.name, u.email, u.department, u.photo_key,
+    `SELECT u.id, u.employee_code, u.name,
+            COALESCE(u.deleted_email, u.email) AS email,
+            u.department, u.photo_key,
             u.face_enrolled_at, u.status, u.joining_date, u.phone,
+            u.deactivated_at, u.deleted_at,
             (SELECT c.monthly_salary FROM compensation c
               WHERE c.user_id = u.id AND c.effective_from <= $1
               ORDER BY c.effective_from DESC LIMIT 1) AS monthly_salary
        FROM users u
       WHERE u.status IN ('approved','inactive')
-      ORDER BY u.employee_code NULLS LAST, u.name`,
-    [asOf],
+         OR ($2 AND u.status = 'deleted')
+      /*
+       * Removed people sort last whatever their code, so turning the toggle on appends
+       * to the list an owner was already reading rather than shuffling it.
+       */
+      ORDER BY (u.status = 'deleted'), u.employee_code NULLS LAST, u.name`,
+    [asOf, options.includeRemoved === true],
   );
 
   return rows.map((row) => ({
@@ -213,6 +268,8 @@ export async function fetchRoster(client: PoolClient, asOf: string) {
     status: row.status as string,
     joiningDate: row.joining_date as string | null,
     monthlySalary: row.monthly_salary as string | null,
+    deactivatedAt: row.deactivated_at ? new Date(row.deactivated_at).toISOString() : null,
+    deletedAt: row.deleted_at ? new Date(row.deleted_at).toISOString() : null,
   }));
 }
 
@@ -348,4 +405,232 @@ export async function insertCompensation(
   });
 
   return id;
+}
+
+/** The target is the owner's row. It cannot be deactivated or removed. */
+export class NotRemovableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'NotRemovableError';
+  }
+}
+
+/** Restoring somebody whose released email has since been taken by another account. */
+export class EmailTakenError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EmailTakenError';
+  }
+}
+
+export interface StatusChange {
+  /** True when the row actually moved; false when it was already in that state. */
+  changed: boolean;
+  from: string;
+  to: string;
+  name: string;
+  /** The real address after the change — restored on activate, released on delete. */
+  email: string;
+}
+
+/**
+ * Activate, deactivate or remove a roster member.
+ *
+ * WHAT EACH ONE ACTUALLY DOES
+ *
+ *   approved  Back on the roster. If they were removed, their email is taken back out
+ *             of the tombstone and re-claimed — which CAN FAIL, because releasing it
+ *             was the point and somebody else may have signed up with it since.
+ *   inactive  Off the roster, account kept. They cannot sign in; every query that
+ *             drives attendance, payroll and the absent-marking job already reads
+ *             `status = 'approved'`, so this removes them from all of it without a
+ *             single one of those needing to know this feature exists.
+ *   deleted   Removed. The ROW SURVIVES — see 0023 for the argument — and the email is
+ *             released so the address can be used again.
+ *
+ * WHAT IT REFUSES
+ *
+ * The owner, always: their row carries the company through owner_directory, and a
+ * console with no owner is one nobody can get back into. Somebody still awaiting a
+ * decision, too — that is Requests' job, and passing through here would skip the
+ * employee-code allocation that makes them a member.
+ *
+ * SESSIONS ARE NOT ENDED HERE. `self_only` on refresh_sessions keys on app.user_id,
+ * which in this transaction is the OWNER, so the revoking UPDATE would match nothing.
+ * The route does it afterwards in a system context — the same split the delegate
+ * password reset makes, and for the same reason.
+ *
+ * The caller must already be inside a transaction with the tenant context set.
+ */
+export async function setEmployeeStatus(
+  client: PoolClient,
+  input: {
+    companyId: string;
+    userId: string;
+    actorId: string;
+    actorName: string;
+    status: 'approved' | 'inactive' | 'deleted';
+    reason?: string | undefined;
+    ip?: string | null;
+    userAgent?: string | null;
+  },
+): Promise<StatusChange> {
+  const { rows: current } = await client.query<{
+    role: string;
+    status: string;
+    name: string;
+    email: string;
+    deleted_email: string | null;
+  }>(`SELECT role, status, name, email, deleted_email FROM users WHERE id = $1`, [
+    input.userId,
+  ]);
+
+  const row = current[0];
+  // RLS already scoped this to the company, so "no row" and "another company's row"
+  // are the same answer here — and must be, or this becomes a probe for who exists
+  // elsewhere.
+  if (!row) throw new NotRemovableError('No such employee on this roster.');
+
+  if (row.role === 'owner') {
+    throw new NotRemovableError(
+      'The owner account cannot be deactivated or removed. It is what the company is ' +
+        'registered against, and without it nobody could sign in to undo this.',
+    );
+  }
+
+  if (row.status === 'pending' || row.status === 'rejected') {
+    throw new NotRemovableError(
+      'That person is not on the roster yet. Approve or decline their request on the ' +
+        'Requests page first.',
+    );
+  }
+
+  // Idempotent on purpose: two taps on a slow connection are one decision, and the
+  // second must not be an error the owner has to read and dismiss.
+  if (row.status === input.status) {
+    return {
+      changed: false,
+      from: row.status,
+      to: input.status,
+      name: row.name,
+      email: row.deleted_email ?? row.email,
+    };
+  }
+
+  const restoring = row.status === 'deleted';
+
+  try {
+    if (input.status === 'deleted') {
+      /*
+       * THE TOMBSTONE IS WHAT RELEASES THE ADDRESS.
+       *
+       * `UNIQUE (company_id, email)` from 0001 is still on this table, so leaving the
+       * email in place would keep blocking a fresh signup within this company even
+       * after 0024's directory row is gone. Both have to let go, so the column is
+       * rewritten and the real address moves to `deleted_email`.
+       *
+       * The timestamp is in the tombstone because delete -> restore -> delete is a
+       * sequence an owner can perform, and two identical tombstones on one person's
+       * row would collide on that same unique constraint.
+       */
+      await client.query(
+        `UPDATE users
+            SET status = 'deleted',
+                deleted_email = email,
+                email = email || '.deleted.' || to_char(now(), 'YYYYMMDDHH24MISSMS'),
+                deleted_at = now(),
+                -- They stopped being active whenever they stopped; if that was already
+                -- recorded, deletion does not restamp it.
+                deactivated_at = COALESCE(deactivated_at, now()),
+                rejection_reason = COALESCE($2, rejection_reason),
+                updated_at = now()
+          WHERE id = $1`,
+        [input.userId, input.reason ?? null],
+      );
+    } else if (input.status === 'inactive') {
+      await client.query(
+        `UPDATE users
+            SET status = 'inactive',
+                deactivated_at = now(),
+                -- Restoring a removed account takes its address back out of the
+                -- tombstone. On an already-live account both of these are no-ops.
+                email = COALESCE(deleted_email, email),
+                deleted_email = NULL,
+                deleted_at = NULL,
+                rejection_reason = COALESCE($2, rejection_reason),
+                updated_at = now()
+          WHERE id = $1`,
+        [input.userId, input.reason ?? null],
+      );
+    } else {
+      await client.query(
+        `UPDATE users
+            SET status = 'approved',
+                email = COALESCE(deleted_email, email),
+                deleted_email = NULL,
+                deactivated_at = NULL,
+                deleted_at = NULL,
+                rejection_reason = NULL,
+                updated_at = now()
+          WHERE id = $1`,
+        [input.userId],
+      );
+    }
+  } catch (err) {
+    /*
+     * 23505 on the way back in means the released address now belongs to somebody
+     * else — 0024's trigger refuses the claim rather than letting one account take
+     * another's email, and that refusal arrives here as a unique violation.
+     *
+     * Only translated while restoring. Any other 23505 is a genuine fault and is
+     * rethrown, because reporting a database problem as a name clash would send an
+     * owner looking for an account that does not exist.
+     */
+    if (restoring && (err as { code?: string }).code === '23505') {
+      throw new EmailTakenError(
+        `${row.deleted_email ?? row.email} now belongs to a different account — it was ` +
+          `released when this person was removed. Their record can be restored once that ` +
+          `address is free again, or they can sign up with a new one.`,
+      );
+    }
+    throw err;
+  }
+
+  const { rows: after } = await client.query<{
+    email: string;
+    deleted_email: string | null;
+  }>(`SELECT email, deleted_email FROM users WHERE id = $1`, [input.userId]);
+
+  const settled = after[0]?.deleted_email ?? after[0]?.email ?? row.email;
+
+  await writeAudit(client, input.companyId, {
+    actorId: input.actorId,
+    actorName: input.actorName,
+    actorRole: 'owner',
+    /*
+     * One action name per transition rather than a single 'employee.status'. The audit
+     * log is read by a person asking "who removed Raj", and a filter that answers that
+     * without also returning every reactivation is worth three strings.
+     */
+    action:
+      input.status === 'deleted'
+        ? 'employee.delete'
+        : input.status === 'inactive'
+          ? 'employee.deactivate'
+          : 'employee.activate',
+    entity: 'users',
+    entityId: input.userId,
+    before: { status: row.status, email: row.deleted_email ?? row.email },
+    after: { status: input.status, email: settled, reason: input.reason ?? null },
+    ip: input.ip ?? null,
+    userAgent: input.userAgent ?? null,
+  });
+
+  return {
+    changed: true,
+    from: row.status,
+    to: input.status,
+    name: row.name,
+    email: settled,
+  };
 }

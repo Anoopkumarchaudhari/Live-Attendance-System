@@ -71,7 +71,7 @@ interface LoginRow {
   name: string;
   email: string;
   role: 'owner' | 'employee';
-  status: 'pending' | 'approved' | 'rejected' | 'inactive';
+  status: 'pending' | 'approved' | 'rejected' | 'inactive' | 'deleted';
   employee_code: string | null;
   password_hash: string;
   failed_logins: number;
@@ -128,6 +128,37 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     }
     if (ticket.kind !== kind) throw invalidCredentials();
     return ticket;
+  }
+
+  /**
+   * Which company an email belongs to, before any tenant context exists.
+   *
+   * This is the lookup that lets the employee sign-in form drop its company code. The
+   * table it reads is outside RLS for exactly the reason owner_directory is (0004): at
+   * the moment the form is submitted there is no company_id to set, and finding one is
+   * the point of the query.
+   *
+   * IT RESOLVES AT MOST ONE ROW, and that is a schema guarantee rather than a hope —
+   * `user_directory.email` is the primary key, which is the same object that enforces
+   * global uniqueness on signup. There is no ORDER BY here because there is nothing to
+   * order; if that ever stops being true the address has become ambiguous and the sign-in
+   * would be picking a company at random, which is worse than failing.
+   *
+   * A REMOVED ACCOUNT HAS NO ROW. 0024's trigger drops it on deletion, so a deleted
+   * person's email resolves to nothing and gets the identical answer a stranger's does.
+   */
+  async function resolveByEmail(email: string): Promise<string | null> {
+    const { rows } = await pool.query<{ company_id: string }>(
+      `SELECT company_id FROM user_directory WHERE email = $1`,
+      [email],
+    );
+    /*
+     * The ROLE is in that table too, and is deliberately not read here. Refusing an
+     * owner on the staff form before their password is checked would turn it into an
+     * oracle for which addresses own a company — answerable by anyone, without knowing
+     * any password. The role check stays where it is, below argon2.
+     */
+    return rows[0]?.company_id ?? null;
   }
 
   /** Reads the credential row for an email inside a proper tenant transaction. */
@@ -518,23 +549,57 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
   });
 
   // -------------------------------------------------------------------------
-  // Employee login: email + password + company code (§3.6)
+  // Employee login: email + password (§3.6)
   //
-  // No RLS problem here: the form carries the code, so the tenant is known before
-  // the password is checked. That asymmetry is why users has two unique indexes.
+  // THE COMPANY CODE IS GONE FROM THIS FORM, and its absence is the feature.
+  //
+  // It was there because employee emails were unique only within a company, so the
+  // code was what resolved the tenant before a password could be checked. In practice
+  // it was the single most common reason a shop-floor worker could not sign in: twelve
+  // characters, held by their employer, needed on a phone at the start of a shift.
+  //
+  // 0024 replaced that mechanism rather than removing a check. `user_directory` makes
+  // an email name exactly one account anywhere in the system — the same property the
+  // owner sign-in has always relied on — so the tenant is still known before the
+  // password is verified, and this route still has no RLS problem to solve.
   // -------------------------------------------------------------------------
   fastify.post('/auth/login/employee', { config: { rateLimit: LOGIN_LIMIT } }, async (req, reply) => {
     const body = EmployeeLoginRequest.parse(req.body);
 
-    const company = await loadCompanyByCode(
-      pool,
-      companyCache,
-      normaliseCompanyCode(body.companyCode),
-    );
+    const companyId = await resolveByEmail(body.email);
+    if (!companyId) {
+      await burnPasswordVerification();
+      throw invalidCredentials();
+    }
 
-    // A wrong company code is answered exactly like a wrong password. Otherwise the
-    // login form tells an attacker which codes are real.
+    /*
+     * `skipCache`, matching the owner sign-in. The route this replaced went through
+     * loadCompanyByCode, which never reads the cache at all — so serving a cached row
+     * here would quietly weaken the guarantee that deactivating a company stops its
+     * staff signing in on the very next request.
+     */
+    const company = await loadCompany(pool, companyCache, companyId, {
+      skipCache: true,
+    });
     if (!company || company.status !== 'active') {
+      await burnPasswordVerification();
+      throw invalidCredentials();
+    }
+
+    /*
+     * A CACHED CLIENT MAY STILL SEND A CODE, and when it does it is still checked.
+     *
+     * This is a PWA: a phone whose service worker cached the old form keeps posting the
+     * old body for as long as it takes to update. Ignoring the field would be the easy
+     * read of "the code is no longer required", and it would mean an old client that
+     * names the wrong company is signed into the right one anyway — a silent
+     * disagreement between what somebody typed and what happened. So it is treated as
+     * an assertion to verify, not as an input to resolve with.
+     *
+     * A mismatch answers like a wrong password, for the reason it always did: anything
+     * else turns the form into a test for which company codes are real.
+     */
+    if (body.companyCode && normaliseCompanyCode(body.companyCode) !== company.companyCode) {
       await burnPasswordVerification();
       throw invalidCredentials();
     }
@@ -558,7 +623,16 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       throw invalidCredentials();
     }
 
-    if (user.status === 'rejected' || user.status === 'inactive') {
+    /*
+     * Checked AFTER the password, like the owner-account branch below it, so this is
+     * never an oracle for which addresses have accounts in what state.
+     *
+     * 'deleted' is listed for completeness rather than because it is reachable: 0024's
+     * trigger drops a removed account from user_directory, so the lookup above already
+     * failed and this route returned "no such email" long before here. If that ever
+     * changes, a removed person must still not be let in.
+     */
+    if (user.status === 'rejected' || user.status === 'inactive' || user.status === 'deleted') {
       throw new AppError(
         403,
         'ACCOUNT_NOT_ACTIVE',
@@ -697,7 +771,20 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       }>(`SELECT role, employee_code, status FROM users WHERE id = $1`, [claims.sub]);
 
       const row = rows[0];
-      if (!row || row.status === 'inactive' || row.status === 'rejected') return null;
+      /*
+       * THE REFRESH PATH IS WHERE A DEACTIVATION ACTUALLY BITES for anybody already
+       * signed in, so 'deleted' belongs here beside the other two. The status route
+       * revokes their sessions outright, which is faster; this is the backstop for a
+       * row changed by any other means.
+       */
+      if (
+        !row ||
+        row.status === 'inactive' ||
+        row.status === 'rejected' ||
+        row.status === 'deleted'
+      ) {
+        return null;
+      }
       return {
         kind: 'user' as const,
         role: row.role,
@@ -1082,11 +1169,17 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
   /**
    * Which account is being reset, if any.
    *
-   * An owner is resolved by email alone — `owner_directory` makes that unique across
-   * companies, which is the same lookup the owner sign-in uses. An employee needs the
-   * company code, because their email is only unique within a company; without one the
-   * same address at two employers would be ambiguous, and picking either would let a
-   * reset land on the wrong person's account.
+   * EVERY ACCOUNT IS NOW RESOLVED BY EMAIL ALONE, owner and employee alike, through the
+   * same `user_directory` the sign-in uses. Before 0024 an employee had to supply their
+   * company code here, because the same address at two employers was ambiguous and
+   * picking either would land a reset on the wrong person's account. Global uniqueness
+   * removed the ambiguity, and with it the field — which matters most on exactly this
+   * form: somebody who has forgotten their password has very often mislaid the code too.
+   *
+   * The code is still honoured when a cached client sends one. It narrows the lookup to
+   * that company and nothing else; a code naming a different company than the email
+   * resolves to yields no account, which this route reports as it reports everything —
+   * by saying nothing at all (§3.6).
    */
   async function findAccountForReset(
     email: string,
@@ -1103,14 +1196,10 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       return user ? { companyId: company.id, user } : null;
     }
 
-    const { rows } = await pool.query<{ company_id: string }>(
-      `SELECT company_id FROM owner_directory WHERE email = $1`,
-      [email],
-    );
-    const companyId = rows[0]?.company_id;
+    const companyId = await resolveByEmail(email);
     if (!companyId) return null;
 
-    const user = await findUser(companyId, email, 'owner');
+    const user = await findUser(companyId, email);
     return user ? { companyId, user } : null;
   }
 
@@ -1260,6 +1349,20 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
 
     return {
       ok: true,
+      /*
+       * WHICH SIGN-IN TO SEND THEM TO, and it is safe to say here in a way it would not
+       * have been one step earlier.
+       *
+       * The forgot step must never hint that an account exists; this one is past that
+       * gate entirely — the caller has produced a code emailed to that address and had
+       * a password accepted, so they know the account exists better than this response
+       * could tell them.
+       *
+       * It is here because the company code left this form. That field was doubling as
+       * the answer to "owner or staff", and without it the screen would otherwise finish
+       * a successful reset by guessing which of the two sign-in pages to open.
+       */
+      role: found.user.role,
       message: 'Your password has been changed. Sign in with it — other devices have been signed out.',
     };
   });

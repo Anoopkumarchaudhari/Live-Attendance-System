@@ -13,6 +13,7 @@ import {
   PeriodFilter,
   periodOf,
   type Period,
+  periodQuery,
 } from "../../../components/console/PeriodFilter";
 import {
   StatusFilter,
@@ -45,6 +46,7 @@ import { GroupByFilter } from "../../../components/console/GroupByFilter";
 import {
   flattenGroups,
   groupAttendance,
+  rowUnit,
   type GroupBy,
 } from "../../../lib/attendanceGroups";
 import {
@@ -85,9 +87,14 @@ export default function AttendancePage() {
    */
   const [period, setPeriod] = useState<Period | null>(null);
 
-  const query = period ? `?from=${period.from}&to=${period.to}` : "";
+  /*
+   * `null` while the range reads backwards, which stops a half-typed date being sent to
+   * a server that can only refuse it. See periodQuery — the screen holds what it has
+   * until the date is finished.
+   */
+  const query = periodQuery(period);
   const { data, error, loading, reload } = useApi<Payload>(
-    `/owner/attendance${query}`,
+    query === null ? null : `/owner/attendance${query}`,
   );
 
   /**
@@ -115,8 +122,18 @@ export default function AttendancePage() {
    * from the rows on screen. Silent: this is a filter's option list, and a screen whose
    * table loaded fine should not raise a dialog because the dropdown did not.
    */
+  /*
+   * `includeRemoved`, unlike the roster screen — and the two want opposite defaults for
+   * the same reason.
+   *
+   * That screen answers "who works here", so people who have left are noise it hides
+   * behind a toggle. This dropdown filters HISTORY, and a leaver's attendance is
+   * precisely what an owner comes here to look up after they have gone. Their rows are
+   * still in the table either way; leaving them out of the filter would mean the only
+   * way to find them is to scroll, which for a year of days is no way at all.
+   */
   const roster = useApi<{ employees: FilterableEmployee[] }>(
-    "/owner/employees",
+    "/owner/employees?includeRemoved=true",
     { silent: true },
   );
 
@@ -176,6 +193,8 @@ export default function AttendancePage() {
     () => byEmployee.filter((row) => matchesStatus(statuses, row.dayStatus)),
     [byEmployee, statuses],
   );
+
+  const downloadUnit = useMemo(() => rowUnit(rows), [rows]);
 
   const groups = useMemo(() => groupAttendance(rows, groupBy), [rows, groupBy]);
 
@@ -375,7 +394,21 @@ export default function AttendancePage() {
               looks like a broken download rather than an empty filter.
             */}
             <DownloadMenu
-              label={`Download ${rows.length} ${rows.length === 1 ? "day" : "days"}`}
+              /*
+               * "RECORDS", NOT "DAYS", once more than one person is in the table.
+               *
+               * A row here is one PERSON'S day, so with five staff on a single date the
+               * count is five and the word was "days" — a button offering to download
+               * five days of a range one day wide. Over three weeks it read "71 days",
+               * which is not a number of days at all and does not correspond to
+               * anything an owner can see.
+               *
+               * Filtered to one person every row IS a day of theirs, and "days" is
+               * exactly right — which is why the word is derived from the data rather
+               * than picked once. The employee's own history says "days" for the same
+               * reason and needs no such test: every row there is theirs.
+               */
+              label={`Download ${rows.length} ${downloadUnit}`}
               disabled={rows.length === 0}
               options={[
                 {

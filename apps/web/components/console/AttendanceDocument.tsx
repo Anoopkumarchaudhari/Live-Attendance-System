@@ -2,7 +2,7 @@
 
 import { formatDate, formatWorkedHours, weekdayShort } from "../../lib/dates";
 import type { ExportableAttendanceRow } from "../../lib/attendanceCsv";
-import type { AttendanceGroup } from "../../lib/attendanceGroups";
+import { rowUnit, type AttendanceGroup } from "../../lib/attendanceGroups";
 
 /**
  * The filtered attendance, as a document somebody can file or hand over.
@@ -135,6 +135,10 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
   const { rows, formatTime, withEmployee } = data;
 
   const worked = rows.reduce((sum, row) => sum + row.workedMinutes, 0);
+
+  /** See the count below: a row is a person's day, only "a day" on one person's sheet. */
+  const countedUnit = rowUnit(rows);
+
   const counted = (status: string) => rows.filter((r) => r.dayStatus === status).length;
 
   /* One unlabelled section when nothing is grouped — the same shape the screen's table
@@ -192,7 +196,19 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
          */}
         <section className="mt-5 flex flex-wrap items-baseline gap-x-6 gap-y-1 border-l-4 border-[#101920] bg-[#f1f4f6] px-3 py-2 text-sm">
           <span>
-            <strong>{rows.length}</strong> {rows.length === 1 ? "day" : "days"}
+            {/*
+             * "RECORDS" ONCE MORE THAN ONE PERSON IS ON THE SHEET.
+             *
+             * A row is one person's day. An owner's sheet covering the roster therefore
+             * counted person-days and called them days — "71 days" across a three-week
+             * range, a number matching neither the range nor anything printed below it.
+             * On a sheet meant to outlive the screen, that is the figure somebody would
+             * quote back later.
+             *
+             * One person's own sheet is unaffected: every row there IS a day of theirs,
+             * which is why the word is derived here rather than fixed.
+             */}
+            <strong>{rows.length}</strong> {countedUnit}
           </span>
           <span>
             {/* hh:mm, matching the column below it and the screen this printed from. A

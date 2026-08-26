@@ -41,6 +41,16 @@ export interface AlertOptions {
   code?: string | null;
   /** Runs when the person chooses "Try again". Its presence adds the button. */
   onRetry?: (() => void) | undefined;
+  /**
+   * Runs when the dialog is CLOSED without retrying — the Close button, Escape, or the
+   * scrim. Unlike `onRetry` it adds no button; it is what the caller wants to happen
+   * once the person has finished reading.
+   *
+   * It exists for the load-failure case. A screen whose data did not arrive is sitting
+   * behind this dialog with nothing on it, so closing the dialog and leaving it that
+   * way asks somebody to work out for themselves that they should reload the page.
+   */
+  onDismiss?: (() => void) | undefined;
 }
 
 interface AlertEntry extends AlertOptions {
@@ -50,7 +60,10 @@ interface AlertEntry extends AlertOptions {
 
 interface AlertApi {
   /** Show a failure. Accepts anything that was thrown — see describeError. */
-  showError: (err: unknown, options?: { title?: string; onRetry?: () => void }) => void;
+  showError: (
+    err: unknown,
+    options?: { title?: string; onRetry?: () => void; onDismiss?: () => void },
+  ) => void;
   /** Show a confirmation or a note. */
   show: (options: AlertOptions) => void;
   /**
@@ -63,7 +76,7 @@ interface AlertApi {
    */
   run: <T>(
     action: () => Promise<T>,
-    options?: { title?: string; onRetry?: () => void },
+    options?: { title?: string; onRetry?: () => void; onDismiss?: () => void },
   ) => Promise<T | undefined>;
   dismiss: () => void;
 }
@@ -134,10 +147,34 @@ export function AlertProvider({ children }: { children: React.ReactNode }) {
     setEntry({ ...options, tone, id: nextId.current++ });
   }, []);
 
-  const dismiss = useCallback(() => {
+  /**
+   * The live entry, mirrored into a ref.
+   *
+   * `dismiss` is handed to Escape, to the scrim and to the Close button, and it has to
+   * stay referentially stable — the focus-trap effect depends on it, so rebuilding it
+   * whenever the entry changes would tear down and re-run the trap mid-dialog. Reading
+   * the current entry's `onDismiss` from a ref keeps the callback stable while still
+   * letting it see which dialog is actually open.
+   */
+  const entryRef = useRef<AlertEntry | null>(null);
+  useEffect(() => {
+    entryRef.current = entry;
+  }, [entry]);
+
+  /**
+   * `runOnDismiss` is false on exactly one path: the "Try again" button, which closes
+   * the dialog and then runs `onRetry`. Both callbacks usually mean "fetch it again",
+   * so firing them together would send two requests for one press.
+   */
+  const close = useCallback((runOnDismiss = true) => {
+    const onDismiss = entryRef.current?.onDismiss;
     lastKey.current = null;
+    entryRef.current = null;
     setEntry(null);
+    if (runOnDismiss) onDismiss?.();
   }, []);
+
+  const dismiss = useCallback(() => close(true), [close]);
 
   const showError = useCallback<AlertApi["showError"]>(
     (err, options) => {
@@ -151,6 +188,10 @@ export function AlertProvider({ children }: { children: React.ReactNode }) {
         // Only offered when retrying could plausibly work. A "Try again" on a 403 is
         // an invitation to do the same thing and be refused identically.
         onRetry: described.retryable ? options?.onRetry : undefined,
+        // NOT gated on `retryable`. Closing is not retrying: a screen that failed to
+        // load still needs picking up off the floor afterwards, and whether the caller
+        // wants that is the caller's decision rather than this classifier's.
+        onDismiss: options?.onDismiss,
       });
     },
     [show],
@@ -340,7 +381,7 @@ export function AlertProvider({ children }: { children: React.ReactNode }) {
                     type="button"
                     onClick={() => {
                       const retry = entry.onRetry;
-                      dismiss();
+                      close(false);
                       retry?.();
                     }}
                     className="btn btn-primary"

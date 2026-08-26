@@ -14,6 +14,7 @@ import {
   PeriodFilter,
   periodOf,
   type Period,
+  periodQuery,
 } from '../../../components/console/PeriodFilter';
 import {
   StatusFilter,
@@ -178,8 +179,15 @@ export default function EmployeeAttendancePage() {
   const [period, setPeriod] = useState<Period | null>(null);
   const [statuses, setStatuses] = useState<Set<string>>(() => new Set());
 
-  const query = period ? `?from=${period.from}&to=${period.to}` : '';
-  const { data, error, loading } = useApi<Payload>(`/me/attendance${query}`);
+  /*
+   * `null` while the range reads backwards, which stops a half-typed date being sent to
+   * a server that can only refuse it. See periodQuery — the screen holds what it has
+   * until the date is finished.
+   */
+  const query = periodQuery(period);
+  const { data, error, loading } = useApi<Payload>(
+    query === null ? null : `/me/attendance${query}`,
+  );
 
   const counts = useMemo(() => tallyByStatus(data?.rows ?? []), [data]);
   const rows = useMemo(

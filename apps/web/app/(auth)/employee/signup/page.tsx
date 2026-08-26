@@ -8,6 +8,7 @@ import { BackButton } from '../../../../components/ui/BackButton';
 import { useAlert } from '../../../../components/ui/AlertDialog';
 import {
   AuthCard,
+  AuthSwitch,
   Field,
   FieldRow,
   FormSection,
@@ -118,10 +119,7 @@ export default function EmployeeSignupPage() {
           to check.
         </p>
 
-        <Link
-          href="/employee/login"
-          className="btn btn-primary btn-block"
-        >
+        <Link href="/employee/login" className="btn btn-primary btn-lg btn-block">
           Sign in
         </Link>
       </AuthCard>
@@ -225,6 +223,12 @@ export default function EmployeeSignupPage() {
           <SubmitButton pending={pending}>Send request</SubmitButton>
         </form>
       )}
+
+      {/* At the foot of the card, under the submit — the same place the login pages put
+          their cross-links, so the two halves of the auth flow answer each other in the
+          same corner. The page above it was tightened so this stays reachable rather
+          than stranded past the bottom of a tall wizard. */}
+      <AuthSwitch prompt="Already have an account?" href="/employee/login" label="Sign in" />
     </AuthCard>
   );
 }

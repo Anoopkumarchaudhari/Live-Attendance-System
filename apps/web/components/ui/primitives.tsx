@@ -191,6 +191,7 @@ type Variant =
   | "checkin"
   | "checkout"
   | "leave"
+  | "warn"
   | "success";
 
 const VARIANT: Record<Variant, string> = {
@@ -201,6 +202,13 @@ const VARIANT: Record<Variant, string> = {
   checkout: "btn-checkout",
   // "leave" is the request-side name for the danger colour; both point at --leave.
   leave: "btn-danger",
+  /**
+   * Amber. The third thing between commit and destroy: an action that takes something
+   * away and gives it back on the next tap — deactivating an account, pausing a rule.
+   * Blue understates it; red is what the irreversible neighbour wears, and the two must
+   * not be confused at a glance.
+   */
+  warn: "btn-warn",
   success: "btn-success",
 };
 

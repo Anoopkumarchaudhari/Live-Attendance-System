@@ -13,6 +13,7 @@ import {
   CompanyLogoRequest,
   CompensationCreateRequest,
   EmployeeDepartmentRequest,
+  EmployeeStatusRequest,
   HolidayUpsertRequest,
   IsoDate,
   RejectEmployeeRequest,
@@ -50,12 +51,16 @@ import {
 import {
   AlreadyDecidedError,
   EffectiveDateTakenError,
+  activeDuringPeriod,
+  EmailTakenError,
+  NotRemovableError,
   approveEmployee,
   fetchCompensationHistory,
   fetchPendingApprovals,
   fetchRoster,
   insertCompensation,
   rejectEmployee,
+  setEmployeeStatus,
 } from '../db/queries/employees.queries.js';
 import {
   LeaveConflictError,
@@ -525,8 +530,16 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
    */
   fastify.get('/owner/employees', owner, async (req) => {
     const { tenant, company } = context(req);
+    /*
+     * Removed people are off the list unless asked for. A query flag rather than a
+     * separate endpoint, because it is the same roster with the same photo signing and
+     * the same salary lookup — splitting it would be two routes to keep in step.
+     */
+    const includeRemoved =
+      String((req.query as { includeRemoved?: string }).includeRemoved ?? '') === 'true';
+
     const roster = await fastify.withTenant(tenant, (client) =>
-      fetchRoster(client, localDateFor(company.timezone)),
+      fetchRoster(client, localDateFor(company.timezone), { includeRemoved }),
     );
 
     const employees = await Promise.all(
@@ -587,6 +600,108 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
 
       return { ok: true, department: next };
     });
+  });
+
+  /**
+   * Activate, deactivate or remove somebody on the roster.
+   *
+   * ONE ROUTE, THREE VERBS. They share every decision that matters — refuse the owner,
+   * refuse somebody still pending, write the audit row, end their sessions — and three
+   * endpoints would be three copies of that list with one of them eventually out of
+   * date. Which verb it is arrives in the body.
+   *
+   * THE SESSION REVOCATION IS THE HALF THAT IS EASY TO FORGET. Status is checked when a
+   * refresh token is exchanged, so a deactivated person is turned away within fifteen
+   * minutes on their own — but fifteen minutes is long enough to punch out of a shift
+   * they are no longer employed for. Revoking here closes it immediately.
+   *
+   * It runs in a SYSTEM context and outside the tenant transaction, because `self_only`
+   * on refresh_sessions keys on app.user_id: inside the block above that is the owner,
+   * and the UPDATE would silently match nothing. The delegate password reset makes the
+   * same split for the same reason.
+   *
+   * And it runs even when nothing changed. An owner who deactivates somebody twice
+   * because the first tap did not appear to work must still end up with the sessions
+   * gone; making the safety step conditional on `changed` is how a retry becomes a
+   * no-op that leaves the account live.
+   */
+  fastify.patch('/owner/employees/:id/status', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = EmployeeStatusRequest.parse(req.body);
+    const who = await actor(req);
+
+    if (id === who.id) {
+      /*
+       * Checked before anything else so the message is about what they did rather than
+       * about their role. An owner cannot reach this anyway — the query layer refuses
+       * every owner row — but "you cannot remove yourself" is the sentence that
+       * explains it, and a delegate acting as one deserves the same clarity.
+       */
+      throw new AppError(
+        409,
+        'CANNOT_CHANGE_SELF',
+        'You cannot change your own account from here.',
+      );
+    }
+
+    let result;
+    try {
+      result = await fastify.withTenant(tenant, (client) =>
+        setEmployeeStatus(client, {
+          companyId: tenant.companyId,
+          userId: id,
+          actorId: who.id,
+          actorName: who.name,
+          status: body.status,
+          reason: body.reason,
+          ip: who.ip,
+          userAgent: who.userAgent,
+        }),
+      );
+    } catch (err) {
+      if (err instanceof NotRemovableError) {
+        throw new AppError(409, 'EMPLOYEE_NOT_CHANGEABLE', err.message);
+      }
+      if (err instanceof EmailTakenError) {
+        throw new AppError(409, 'EMAIL_IN_USE', err.message);
+      }
+      throw err;
+    }
+
+    if (body.status !== 'approved') {
+      await fastify.withCompany(tenant.companyId, async (client) => {
+        await client.query(
+          `UPDATE refresh_sessions SET revoked_at = now()
+            WHERE user_id = $1 AND revoked_at IS NULL`,
+          [id],
+        );
+      });
+    }
+
+    return {
+      ok: true,
+      status: result.to,
+      changed: result.changed,
+      email: result.email,
+      /*
+       * The sentence the console shows. Written here rather than on the client because
+       * the consequence differs per verb, and the one an owner most needs to be told —
+       * that removing releases the email — is a fact about this route, not about the
+       * button that called it.
+       */
+      message: !result.changed
+        ? `${result.name} was already ${
+            result.to === 'deleted' ? 'removed' : result.to === 'inactive' ? 'deactivated' : 'active'
+          }.`
+        : result.to === 'deleted'
+          ? `${result.name} has been removed. Their attendance and payslips are kept, and ` +
+            `${result.email} is free to be used for a new account.`
+          : result.to === 'inactive'
+            ? `${result.name} has been deactivated. They cannot sign in or record ` +
+              `attendance, and their record is kept.`
+            : `${result.name} is active again and can sign in.`,
+    };
   });
 
   fastify.get('/owner/employees/:id/compensation', owner, async (req) => {
@@ -666,9 +781,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         employee_code: string | null;
         department: string | null;
       }>(
+        // Everybody who was active at any point in the period, not just today's
+        // roster — otherwise the register for a past month quietly omits whoever has
+        // left since, and its total is short with nothing to say so.
         `SELECT id, name, employee_code, department
-           FROM users WHERE status = 'approved'
+           FROM users WHERE ${activeDuringPeriod(1)}
           ORDER BY employee_code NULLS LAST, name`,
+        [from],
       );
 
       const employees = [];
@@ -743,8 +862,9 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         // document that lists people in a different order to the screen it came from
         // reads as a different set of people.
         `SELECT id, name, employee_code, department, joining_date::text AS joining_date
-           FROM users WHERE status = 'approved'
+           FROM users WHERE ${activeDuringPeriod(1)}
           ORDER BY employee_code NULLS LAST, name`,
+        [from],
       );
 
       /**
@@ -916,8 +1036,17 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         department: string | null;
         joining_date: string | null;
       }>(
+        /*
+         * REMOVED PEOPLE ARE INCLUDED HERE, unlike on the roster or the department edit.
+         *
+         * Keeping the row was the whole argument for making deletion a status: their
+         * attendance and their payslips are still the company's records, and a payroll
+         * register that can no longer show the workings for somebody who left in March
+         * is not a record of March. This is a read, and it is the read that makes the
+         * kept data reachable.
+         */
         `SELECT name, employee_code, department, joining_date::text AS joining_date
-           FROM users WHERE id = $1 AND status IN ('approved','inactive')`,
+           FROM users WHERE id = $1 AND status IN ('approved','inactive','deleted')`,
         [id],
       );
       if (!rows[0]) {

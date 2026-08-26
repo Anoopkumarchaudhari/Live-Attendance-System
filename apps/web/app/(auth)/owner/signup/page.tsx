@@ -7,6 +7,7 @@ import { BackButton } from '../../../../components/ui/BackButton';
 import { useAlert } from '../../../../components/ui/AlertDialog';
 import {
   AuthCard,
+  AuthSwitch,
   Field,
   FieldRow,
   FormSection,
@@ -213,10 +214,7 @@ export default function OwnerSignupPage() {
           You are an employee too, so you can punch in like everyone else.
         </p>
 
-        <Link
-          href="/owner/login"
-          className="btn btn-primary btn-lg btn-block"
-        >
+        <Link href="/owner/login" className="btn btn-primary btn-lg btn-block">
           Sign in
         </Link>
       </AuthCard>
@@ -419,6 +417,11 @@ export default function OwnerSignupPage() {
           </button>
         </StepPanel>
       )}
+
+      {/* At the foot of the card, under the submit — the same place the login pages put
+          their cross-links. Shown on every step: the realisation that you have been here
+          before does not reliably arrive on step 1. */}
+      <AuthSwitch prompt="Already registered your company?" href="/owner/login" label="Sign in" />
     </AuthCard>
   );
 }

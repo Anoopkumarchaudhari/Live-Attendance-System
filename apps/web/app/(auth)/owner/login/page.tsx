@@ -135,17 +135,14 @@ export default function OwnerLoginPage() {
       {/* Under the form, not beside the password field: somebody who is about to type a
           password they know should not have their eye drawn to the recovery route. */}
       <p className="text-body text-ink3">
-        <Link
-          href="/forgot-password"
-          className="underline underline-offset-2 hover:text-brand-ink"
-        >
+        <Link href="/forgot-password" className="link-aurora">
           Forgot your password?
         </Link>
       </p>
 
       <p className="text-body text-ink3">
         Not registered yet?{' '}
-        <Link href="/owner/signup" className="underline underline-offset-2 hover:text-brand-ink">
+        <Link href="/owner/signup" className="link-aurora">
           Create a company
         </Link>
       </p>

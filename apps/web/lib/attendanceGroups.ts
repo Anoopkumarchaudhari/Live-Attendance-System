@@ -119,3 +119,26 @@ export function flattenGroups<T extends GroupableRow>(
 ): T[] {
   return groups ? groups.flatMap((group) => group.rows) : [...fallback];
 }
+
+/**
+ * What one row of an attendance table IS, in a word.
+ *
+ * A ROW IS ONE PERSON'S DAY, which is only "a day" when the table holds one person.
+ * Both the download button and the printed sheet counted rows and called them days, so
+ * five staff on a single date offered "5 days" and three weeks across a roster read
+ * "71 days" — a number matching neither the range on screen nor anything beneath it.
+ * On a printed sheet, which outlives the screen that made it, that is the figure
+ * somebody quotes back later.
+ *
+ * Derived rather than fixed, because the singular case is real and common: filtered to
+ * one person, or on their own history, every row IS a day of theirs and "days" is
+ * exactly right.
+ *
+ * Identity falls back to the name only because the employee's own rows carry no
+ * `userId` — there, every row is theirs and one distinct value is the correct answer.
+ */
+export function rowUnit(rows: readonly { userId?: string; name?: string }[]): string {
+  const people = new Set(rows.map((row) => row.userId ?? row.name ?? '')).size;
+  if (people > 1) return rows.length === 1 ? 'record' : 'records';
+  return rows.length === 1 ? 'day' : 'days';
+}

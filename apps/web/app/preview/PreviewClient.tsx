@@ -425,6 +425,8 @@ function Gallery() {
           <Button variant="checkin">Check in</Button>
           <Button variant="checkout">Check out</Button>
           <Button variant="leave">Reject</Button>
+          <Button variant="warn">Deactivate</Button>
+          <Button variant="success">Approve</Button>
           <Button
             variant="primary"
             disabled

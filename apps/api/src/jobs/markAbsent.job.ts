@@ -1,5 +1,10 @@
 import type { Pool, PoolClient } from 'pg';
-import { localDayOfWeek, toRulesSnapshot, type DerivationRules } from '../services/attendance.service.js';
+import {
+  datesUpTo,
+  localDayOfWeek,
+  toRulesSnapshot,
+  type DerivationRules,
+} from '../services/attendance.service.js';
 
 /**
  * §6.5 — the nightly absence job.
@@ -19,6 +24,29 @@ export interface MarkAbsentResult {
   /** Zero on a non-working day: the job ran and correctly did nothing. */
   inserted: number;
   skippedReason?: 'weekend' | 'holiday';
+  /**
+   * How many days this run covered. 1 on an ordinary night; more when it found a gap
+   * and filled it. Reported rather than inferred, because "inserted 0" is ambiguous —
+   * it is equally a weekend and a job that never looked at the four days it missed.
+   */
+  caughtUp?: number;
+}
+
+/**
+ * How far back a gap is worth repairing.
+ *
+ * Long enough to cover any outage somebody would still want fixed automatically — a
+ * fortnight of downtime, a machine that was off over a holiday — and short enough that
+ * this can never quietly turn into backfilling a year. A gap wider than this is not a
+ * missed cron tick; it is a database that needs looking at by a person.
+ */
+const CATCHUP_DAYS = 31;
+
+/** A calendar date shifted by whole days. UTC, because these are dates, not instants. */
+function shiftDate(date: string, days: number): string {
+  const at = new Date(`${date}T00:00:00Z`);
+  at.setUTCDate(at.getUTCDate() + days);
+  return at.toISOString().slice(0, 10);
 }
 
 /**
@@ -123,9 +151,84 @@ export async function runMarkAbsent(
         continue;
       }
 
-      const result = await markAbsentForCompany(client, company.id, workDate, rules);
+      /**
+       * IT CATCHES UP. This job used to mark exactly one day — the one it woke on —
+       * and that made a day's absences depend on the server being alive at 00:15.
+       *
+       * It is not: a deploy, a restart, a crash, a host reboot, or a laptop that was
+       * shut at midnight all land squarely on it. And the loss is silent and permanent.
+       * Nothing retries, the day simply has no rows, and every screen reads that as a
+       * day on which nobody was expected — the attendance table skips it, the dashboard
+       * counts nobody absent, and payroll pays as though it never happened. The first
+       * anybody notices is a month later, wondering why a table stops on the 21st.
+       *
+       * So the job asks what the last day it recorded was, and does every working day
+       * since. Nothing about the per-day work changes: it already refuses to touch a day
+       * that has a row, so re-running over days it has already done is a no-op, and a
+       * real punch can never be overwritten by it.
+       *
+       * `max(work_date)` and not `min(joining_date)`: the question is "where did I stop",
+       * not "when did this company start". Reading it under RLS scopes it to this
+       * company, which is what makes a busy tenant's gap independent of a quiet one's.
+       */
+      const { rows: lastRows } = await client.query<{ last: string | null }>(
+        `SELECT max(work_date)::text AS last FROM attendance`,
+      );
+      const last = lastRows[0]?.last ?? null;
+
+      /*
+       * The window is bounded on both ends, and the floor matters as much as the ceiling.
+       *
+       * Without one, a company whose attendance table is empty — a brand-new tenant, or
+       * a restored database — would have no `last` to start from, and a first run would
+       * either do nothing or try to fill from the beginning of time. CATCHUP_DAYS is how
+       * far back a gap is worth repairing: long enough to cover any realistic outage,
+       * short enough that it can never become a backfill of a year nobody asked for.
+       */
+      const floor = shiftDate(workDate, -CATCHUP_DAYS);
+      const resumeFrom = last && last > floor ? shiftDate(last, 1) : floor;
+
+      /**
+       * TODAY IS ALWAYS SWEPT, whatever the last recorded date turns out to be.
+       *
+       * `max(work_date)` says which day was last TOUCHED, not which day was finished —
+       * and one person's punch is enough to touch it. So on the morning after an outage,
+       * one early punch moves the maximum to today, and resuming from "the day after"
+       * would skip today entirely: that one person is recorded and everybody else is
+       * left with no row at all, on the very day the repair was supposed to cover.
+       *
+       * Sweeping it again costs nothing. The per-day insert is per-user and guarded by
+       * `NOT EXISTS`, so the person who punched keeps their row and only their
+       * colleagues get one.
+       */
+      const from = resumeFrom > workDate ? workDate : resumeFrom;
+      const pending = datesUpTo(from, workDate, CATCHUP_DAYS + 1);
+
+      let inserted = 0;
+      let lastResult: MarkAbsentResult | null = null;
+      for (const date of pending) {
+        const result = await markAbsentForCompany(client, company.id, date, rules);
+        inserted += result.inserted;
+        lastResult = result;
+      }
+
       await client.query('COMMIT');
-      results.push(result);
+
+      /*
+       * One result per company, still — the caller sums `inserted` and logs a count, and
+       * a run that repaired five days should report five days' worth rather than five
+       * separate entries that read like five companies. `caughtUp` is what says a gap
+       * was found, which is the line worth seeing in a log after an outage.
+       */
+      results.push({
+        companyId: company.id,
+        workDate,
+        inserted,
+        caughtUp: pending.length,
+        ...(lastResult?.skippedReason && pending.length === 1
+          ? { skippedReason: lastResult.skippedReason }
+          : {}),
+      });
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       log('markAbsent failed for company', {

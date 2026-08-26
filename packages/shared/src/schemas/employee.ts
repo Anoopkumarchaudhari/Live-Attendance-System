@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Email, EmployeeCode, IsoDate, Money, Uuid } from './common.js';
-import { LeaveStatus, LeaveType, UserStatus } from '../enums.js';
+import { EmployeeStatusAction, LeaveStatus, LeaveType, UserStatus } from '../enums.js';
 
 export const EmployeeSummary = z.object({
   id: Uuid,
@@ -14,6 +14,14 @@ export const EmployeeSummary = z.object({
   /** Null renders as a "Set" button, not as zero. */
   monthlySalary: Money.nullable(),
   payable: Money.nullable(),
+  /**
+   * When the account stopped being active, and when it was removed. Both null on a
+   * working account. They are separate from `updated_at`, which any later edit moves —
+   * an owner asking "when did Raj leave" needs the date of the act, not of the last
+   * time somebody touched the row.
+   */
+  deactivatedAt: z.string().nullable(),
+  deletedAt: z.string().nullable(),
 });
 
 export const PendingApproval = z.object({
@@ -35,6 +43,28 @@ export const ApproveEmployeeRequest = z.object({
 
 export const RejectEmployeeRequest = z.object({
   reason: z.string().trim().min(3).max(500),
+});
+
+/**
+ * Activate, deactivate, or remove somebody already on the roster.
+ *
+ * ONE ROUTE FOR THREE VERBS, because they are one thing: the roster member's status,
+ * and every transition between the three has to make the same decisions — end their
+ * sessions, write the audit row, refuse if the target is the owner. Three endpoints
+ * would be three copies of that, and the day somebody adds a fourth state they will
+ * update two of them.
+ *
+ * NOTHING HERE DESTROYS DATA. 'deleted' is a status, not a DELETE: the row stays, and
+ * with it every punch, attendance day, payslip and audit entry that references it. A
+ * real delete would cascade through all of them and quietly rewrite last month's
+ * payroll register, which is the one thing a payroll record may never do.
+ *
+ * The reason is optional and free text — it is shown back to the owner on the record,
+ * not to the person, so it needs no ceremony.
+ */
+export const EmployeeStatusRequest = z.object({
+  status: EmployeeStatusAction,
+  reason: z.string().trim().max(500).optional(),
 });
 
 /**

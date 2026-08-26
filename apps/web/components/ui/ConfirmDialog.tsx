@@ -196,7 +196,15 @@ export function ConfirmDialog({
               >
                 {title}
               </h2>
-              <p id="confirm-message" className="mt-1 text-body text-ink2">
+              {/*
+                `whitespace-pre-line` so a message can have paragraphs. Most are one
+                sentence and are unaffected; the ones that ask about something with
+                several distinct consequences — what is kept, what is lost, what cannot
+                be undone — are unreadable as a single block, and collapsing their blank
+                lines is how a careful explanation becomes a wall of text nobody reads
+                before pressing the red button.
+              */}
+              <p id="confirm-message" className="mt-1 whitespace-pre-line text-body text-ink2">
                 {message}
               </p>
             </div>

@@ -1,6 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useId, useState } from "react";
+import type { ComponentProps } from "react";
 import { Collapse } from "../motion/FormStep";
 import { MessageSlot, SwapText } from "../motion/Enter";
 
@@ -458,6 +460,44 @@ export function SubmitButton({
 }
 
 /**
+ * The way OUT of a form, for the people who are on the wrong one.
+ *
+ * A signup sheet is where somebody who already has an account most often lands — they
+ * came back a week later, tapped the same link they used the first time, and the page
+ * in front of them is asking for a password they already chose. Until now the only way
+ * across was the browser's back button, which on the owner wizard means leaving mid-flow
+ * with no sign that sign-in was ever an option.
+ *
+ * IT IS A SENTENCE, NOT A BUTTON. It briefly was one — a full-width pill in the aurora
+ * gradient — and that was wrong twice over: the gradient washed out under the button
+ * stack's own shading, and a second full-width pill under the primary submit reads as a
+ * second thing to press rather than as a way out. Two large controls stacked is a choice
+ * being offered; a line of prose with a coloured link in it is an escape hatch, which is
+ * what this is. It matches the cross-links the login pages already carry.
+ */
+export function AuthSwitch({
+  prompt,
+  href,
+  label,
+}: {
+  /** The sentence before the link, e.g. "Already have an account?" */
+  prompt: string;
+  /* Typed routes are on, so this is Link's own href type rather than a bare string —
+     a typo in a destination is a build error, not a 404 somebody finds in production. */
+  href: ComponentProps<typeof Link>["href"];
+  label: string;
+}) {
+  return (
+    <p className="text-body text-ink3">
+      {prompt}{" "}
+      <Link href={href} className="link-aurora">
+        {label}
+      </Link>
+    </p>
+  );
+}
+
+/**
  * role="alert" so a screen reader announces a failed submission immediately. Without
  * it the message appears silently and a non-sighted user is left wondering why
  * nothing happened.
@@ -496,7 +536,17 @@ export function AuthCard({
   children: React.ReactNode;
 }) {
   return (
-    <div className="w-full px-4 py-5 sm:px-6 sm:py-6">
+    /*
+     * ASYMMETRIC PADDING, and the top half is the deliberate one. It was `py-5 sm:py-6`
+     * — even top and bottom — which stacked 24px of its own on top of the back control's
+     * 6px and the 8px above the heading, opening a band of empty canvas between the navy
+     * header and the title on every auth screen. A gap that size reads as the page
+     * having failed to load its first element rather than as breathing room.
+     *
+     * The BOTTOM keeps its original value: that one is doing a real job, holding the
+     * card off the footer.
+     */
+    <div className="w-full px-4 pb-5 pt-3 sm:px-6 sm:pb-6 sm:pt-4">
       {/* The back control sits at the page's left edge, outside the centred column —
           where the eye goes to leave, not where the form happens. */}
       {back}

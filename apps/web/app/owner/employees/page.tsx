@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { useAlert } from '../../../components/ui/AlertDialog';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { Avatar } from '../../../components/console/Avatar';
 import { Drawer } from '../../../components/ui/Drawer';
 import { Button, Field } from '../../../components/ui/primitives';
@@ -43,22 +44,75 @@ interface Employee {
   photoUrl: string | null;
   /** Whether a face template exists. Without one this person cannot punch. */
   faceEnrolled: boolean;
+  /** 'approved' | 'inactive' | 'deleted' — see USER_STATUS in the shared enums. */
   status: string;
   joiningDate: string | null;
   monthlySalary: string | null;
+  deactivatedAt: string | null;
+  deletedAt: string | null;
+}
+
+/**
+ * What the three states are CALLED on screen, which is not what they are called in the
+ * database. 'approved' is a word from the join flow and means nothing to an owner
+ * looking at somebody who has worked here for a year; 'deleted' overstates what happened,
+ * since the record is still there and can be brought back.
+ */
+const STATUS_LABEL: Record<string, string> = {
+  approved: 'Active',
+  inactive: 'Deactivated',
+  deleted: 'Removed',
+};
+
+/**
+ * A badge, and only when there is something to say.
+ *
+ * Nothing is rendered for an active person. A roster where every row carries a green
+ * "Active" pill trains the eye to skip the column, which is the column the two rows that
+ * matter live in.
+ */
+function StatusBadge({ status }: { status: string }) {
+  if (status === 'approved') return null;
+  const removed = status === 'deleted';
+  return (
+    <span
+      className={`mt-0.5 inline-block px-1.5 py-0.5 font-mono text-label uppercase tracking-[0.1em] ${
+        removed ? 'bg-leave-soft/25 text-leave' : 'bg-warn-soft/25 text-warn'
+      }`}
+    >
+      {STATUS_LABEL[status] ?? status}
+    </span>
+  );
 }
 
 export default function EmployeesPage() {
   const pending = useApi<{ pending: Pending[] }>('/owner/employees/pending');
-  const roster = useApi<{ employees: Employee[] }>('/owner/employees');
+  /*
+   * THE TOGGLE IS IN THE URL, so it is the query key too — flipping it fetches the other
+   * list and useApi caches both. Filtering a single list on the client would mean holding
+   * every person who ever worked here in memory to show the handful who still do.
+   */
+  const [showRemoved, setShowRemoved] = useState(false);
+  const roster = useApi<{ employees: Employee[] }>(
+    showRemoved ? '/owner/employees?includeRemoved=true' : '/owner/employees',
+  );
   const [salaryFor, setSalaryFor] = useState<Employee | null>(null);
   const [viewing, setViewing] = useState<Employee | null>(null);
 
   const waiting = pending.data?.pending ?? [];
   const employees = roster.data?.employees ?? [];
-  // Worth counting on its own line: these people are on the roster, look approved, and
-  // cannot record attendance. Nothing else on this screen would say so.
-  const withoutFace = employees.filter((employee) => !employee.faceEnrolled).length;
+  const removedCount = employees.filter((employee) => employee.status === 'deleted').length;
+  const current = employees.length - removedCount;
+  /*
+   * Worth counting on its own line: these people are on the roster, look active, and
+   * cannot record attendance. Nothing else on this screen would say so.
+   *
+   * Removed and deactivated people are excluded — neither can punch anyway, so counting
+   * them here would inflate a warning about a problem nobody has.
+   */
+  const withoutFace = employees.filter(
+    (employee) => !employee.faceEnrolled && employee.status === 'approved',
+  ).length;
 
   return (
     <div className="space-y-8">
@@ -67,7 +121,9 @@ export default function EmployeesPage() {
           Employees
         </h1>
         <p className="mt-1 text-body text-ink2">
-          {roster.data ? `${employees.length} on the roster.` : '…'}
+          {roster.data
+            ? `${current} on the roster${removedCount > 0 ? `, ${removedCount} removed` : ''}.`
+            : '…'}
         </p>
       </div>
       {/* A failed roster load reports itself; the salary dialog carries its own error. */}
@@ -122,9 +178,21 @@ export default function EmployeesPage() {
           <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
             Roster
           </h2>
-          <span className="tnum font-mono text-label uppercase tracking-[0.12em] text-brand-ink">
-            Sheet 01
-          </span>
+          {/*
+            A CHECKBOX, NOT A TAB. Removed people are an occasional errand — checking a
+            payslip, restoring somebody who came back — not a second view of the roster
+            worth half the header. Off by default, and it says how many are behind it so
+            an owner never has to tick it to find out there are none.
+          */}
+          <label className="flex cursor-pointer items-center gap-2 text-label text-ink3">
+            <input
+              type="checkbox"
+              checked={showRemoved}
+              onChange={(event) => setShowRemoved(event.target.checked)}
+              className="h-4 w-4 accent-brand-ink"
+            />
+            Show removed
+          </label>
         </header>
 
         {/*
@@ -154,7 +222,12 @@ export default function EmployeesPage() {
             </thead>
             <tbody className="divide-y divide-line">
               {employees.map((employee) => (
-                <tr key={employee.id}>
+                /*
+                 * Removed rows are dimmed rather than styled apart. They are still the
+                 * same record with the same columns, and a person scanning for one
+                 * should not have to re-learn the table halfway down it.
+                 */
+                <tr key={employee.id} className={employee.status === 'deleted' ? 'opacity-60' : undefined}>
                   <td className="py-3 pl-5 pr-0">
                     <Avatar src={employee.photoUrl} name={employee.name} />
                   </td>
@@ -164,7 +237,9 @@ export default function EmployeesPage() {
                   <td className="px-5 py-3">
                     <span className="font-medium text-ink">{employee.name}</span>
                     <span className="block text-label text-ink3">{employee.email}</span>
-                    {!employee.faceEnrolled && (
+                    <StatusBadge status={employee.status} />
+                    {/* Only ever a problem for somebody who is supposed to be punching. */}
+                    {!employee.faceEnrolled && employee.status === 'approved' && (
                       <span className="mt-0.5 block text-label font-medium text-warn">
                         No photo — cannot check in
                       </span>
@@ -209,7 +284,10 @@ export default function EmployeesPage() {
         {/* ── Phones: the same rows, stacked ── */}
         <ul className="divide-y divide-line md:hidden">
           {employees.map((employee) => (
-            <li key={employee.id} className="p-4">
+            <li
+              key={employee.id}
+              className={`p-4${employee.status === 'deleted' ? ' opacity-60' : ''}`}
+            >
               <div className="flex items-start gap-3">
                 <Avatar src={employee.photoUrl} name={employee.name} size="md" />
 
@@ -224,7 +302,8 @@ export default function EmployeesPage() {
                     {employee.employeeCode ?? '—'}
                     {employee.department ? ` · ${employee.department}` : ''}
                   </p>
-                  {!employee.faceEnrolled && (
+                  <StatusBadge status={employee.status} />
+                  {!employee.faceEnrolled && employee.status === 'approved' && (
                     <p className="mt-1 text-label font-medium text-warn">
                       No photo — cannot check in
                     </p>
@@ -273,6 +352,12 @@ export default function EmployeesPage() {
       <EmployeeRecord
         employee={viewing}
         onClose={() => setViewing(null)}
+        onChanged={() => {
+          // The drawer's copy of this person is now wrong in the one field it is about,
+          // so it closes rather than sitting there describing the previous state.
+          setViewing(null);
+          roster.reload();
+        }}
         onEditSalary={(employee) => {
           // One dialog at a time: the record closes as the compensation sheet opens,
           // so Escape and the backdrop always dismiss the thing on top.
@@ -305,16 +390,26 @@ export default function EmployeesPage() {
  * The photo is shown large and labelled with what it is FOR. An owner who thinks of it
  * as an avatar will not understand why a missing one stops somebody clocking in, and
  * that is the single most common support question this screen exists to prevent.
+ *
+ * IT IS ALSO THE ONLY PLACE ACCESS IS CHANGED. Deactivating and removing are not roster
+ * buttons: a row is a thing you scan past, and a mis-tap on the row you meant to read
+ * should never be able to end somebody's ability to clock in. Reaching those actions
+ * means having opened the record and read the name at the top of it.
  */
 function EmployeeRecord({
   employee,
   onClose,
   onEditSalary,
+  onChanged,
 }: {
   employee: Employee | null;
   onClose: () => void;
   onEditSalary: (employee: Employee) => void;
+  /** The roster is stale after any of this — reload it and close. */
+  onChanged: () => void;
 }) {
+  const removed = employee?.status === 'deleted';
+
   return (
     <Drawer
       open={employee !== null}
@@ -326,9 +421,17 @@ function EmployeeRecord({
             <Button variant="secondary" className="flex-1" onClick={onClose}>
               Close
             </Button>
-            <Button className="flex-1" onClick={() => onEditSalary(employee)}>
-              Edit pay
-            </Button>
+            {/*
+              Pay is not editable on a removed record. Compensation is append-only and
+              effective-dated, so a raise entered here would silently land in a payroll
+              run for somebody who no longer works here — restoring them first is the
+              honest order to do it in.
+            */}
+            {!removed && (
+              <Button className="flex-1" onClick={() => onEditSalary(employee)}>
+                Edit pay
+              </Button>
+            )}
           </div>
         )
       }
@@ -346,7 +449,7 @@ function EmployeeRecord({
                   ? 'Attendance is matched against this photo.'
                   : 'No photo on file.'}
               </p>
-              {!employee.faceEnrolled && (
+              {!employee.faceEnrolled && employee.status === 'approved' && (
                 <p className="mt-1 text-label text-warn">
                   They cannot check in until they take one from their own profile. Only
                   they can — a photo chosen by somebody else would defeat the check.
@@ -360,19 +463,203 @@ function EmployeeRecord({
             <Field label="Phone" value={employee.phone ?? '—'} />
             <Field label="Department" value={employee.department ?? 'Unassigned'} />
             <Field label="Joined" value={employee.joiningDate ?? '—'} />
-            <Field label="Status" value={employee.status} />
+            <Field
+              label="Status"
+              value={STATUS_LABEL[employee.status] ?? employee.status}
+            />
+            {employee.deactivatedAt && employee.status !== 'deleted' && (
+              <Field
+                label="Deactivated"
+                value={new Date(employee.deactivatedAt).toLocaleDateString()}
+              />
+            )}
+            {employee.deletedAt && (
+              <Field
+                label="Removed"
+                value={new Date(employee.deletedAt).toLocaleDateString()}
+              />
+            )}
             <Field label="Monthly salary" value={formatMoney(employee.monthlySalary)} />
           </dl>
 
-          {employee.monthlySalary === null && (
+          {employee.monthlySalary === null && !removed && (
             <p className="text-label text-ink3">
               No salary is configured. That is not the same as zero — payslips stay blank
               until one is set, rather than reporting nothing earned.
             </p>
           )}
+
+          <AccessSection employee={employee} onChanged={onChanged} />
         </div>
       )}
     </Drawer>
+  );
+}
+
+/**
+ * Activate, deactivate, remove, restore.
+ *
+ * EVERY BUTTON SAYS WHAT IT LEAVES BEHIND, in a sentence, before it is pressed. The
+ * people running this are not administrators — the difference between "deactivate" and
+ * "remove" is obvious only to somebody who already knows the data model, and an owner
+ * guessing wrong either strands a current employee or thinks they have deleted a record
+ * that is still there. So the copy is the feature, and the two irreversible-sounding
+ * words are the ones spelled out most plainly.
+ *
+ * REMOVAL ASKS TWICE, and its confirmation names the consequence an owner cannot see
+ * from here: the email is released. That is the one part of removal that cannot be
+ * undone by restoring, because somebody else may take the address in between.
+ */
+function AccessSection({
+  employee,
+  onChanged,
+}: {
+  employee: Employee;
+  onChanged: () => void;
+}) {
+  const alert = useAlert();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
+  async function change(status: 'approved' | 'inactive' | 'deleted') {
+    setBusy(status);
+    try {
+      const result = await authedFetch<{ message: string }>(
+        `/owner/employees/${employee.id}/status`,
+        { method: 'PATCH', body: { status } },
+      );
+      setConfirmRemove(false);
+      // Reported, not silent. Each of these changes something an owner cannot verify by
+      // looking at the roster — whether sessions ended, whether the email came back —
+      // and the server writes the sentence that says which.
+      alert.show({ tone: 'success', title: 'Done', message: result.message });
+      onChanged();
+    } catch (err) {
+      alert.showError(err);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const removed = employee.status === 'deleted';
+  const inactive = employee.status === 'inactive';
+
+  return (
+    <section className="space-y-3 border-t border-line pt-5">
+      <h3 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
+        Access
+      </h3>
+
+      {removed ? (
+        <>
+          <p className="text-body text-ink2">
+            This person has been removed. Their attendance, payslips and history are all
+            still here — only their sign-in is gone, and{' '}
+            <span className="text-ink">{employee.email}</span> was released so it could
+            be used for a new account.
+          </p>
+          <Button
+            variant="secondary"
+            className="w-full"
+            disabled={busy !== null}
+            onClick={() => change('approved')}
+          >
+            {busy ? 'Restoring…' : 'Restore to the roster'}
+          </Button>
+          <p className="text-label text-ink3">
+            Restoring gives them their email back. If somebody else has signed up with it
+            since, that will fail and say so — they can be restored once it is free, or
+            sign up again with a different address.
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="text-body text-ink2">
+            {inactive
+              ? 'This account is deactivated. They cannot sign in or record attendance, and nothing of theirs has been lost.'
+              : 'This account is active. They can sign in and record attendance.'}
+          </p>
+
+          <div className="flex flex-col gap-2 sm:flex-row">
+            {/*
+              Amber, not the neutral pill. Deactivating stops somebody's access today
+              and one tap puts it back — a caution, which is neither the blue of an
+              ordinary commit nor the red of the irreversible button beside it. The
+              distinction only earns its keep because those two sit inches apart.
+
+              Activating wears the same colour, and that is right: it is the same
+              control, and a button that changed colour under the cursor as its label
+              flipped would read as two different buttons in one place.
+            */}
+            <Button
+              variant="warn"
+              className="flex-1"
+              disabled={busy !== null}
+              onClick={() => change(inactive ? 'approved' : 'inactive')}
+            >
+              {busy === 'inactive' || busy === 'approved'
+                ? 'Saving…'
+                : inactive
+                  ? 'Activate'
+                  : 'Deactivate'}
+            </Button>
+            {/*
+              `variant="leave"` — the design system's danger pill — rather than a ghost
+              with a red text class on it.
+
+              That was the previous shape and it rendered as a paragraph. `.btn-ghost`
+              carries its label in a clipped gradient (`background-clip: text` with
+              `color: transparent`), so a `text-leave` utility does not tint it, it
+              REPLACES the mechanism drawing it: flat red words, no fill, no rim, no
+              bloom. The one control on this panel that ends somebody's access was the
+              only one that did not look pressable.
+            */}
+            <Button
+              variant="leave"
+              className="flex-1"
+              disabled={busy !== null}
+              disabledReason="Finishing the last change."
+              onClick={() => setConfirmRemove(true)}
+            >
+              Remove from company
+            </Button>
+          </div>
+
+          <p className="text-label text-ink3">
+            <span className="text-ink">Deactivate</span> is the reversible one — use it
+            for somebody on leave, on notice, or between contracts. They stop being
+            counted in attendance and payroll from today, and one tap puts them back.{' '}
+            <span className="text-ink">Remove</span> is for somebody who has left for
+            good.
+          </p>
+        </>
+      )}
+
+      <ConfirmDialog
+        open={confirmRemove}
+        destructive
+        title={`Remove ${employee.name}?`}
+        /*
+         * Three facts, in the order an owner needs them: what is kept (so they are not
+         * afraid to do it), what is lost (so they are not surprised), and what cannot be
+         * taken back (so they think about it). The email release is last because it is
+         * the only one that a restore may not undo.
+         */
+        message={
+          `Their attendance, payslips and history are all kept, and they will show up ` +
+          `under "Show removed" on the roster.\n\n` +
+          `They will be signed out immediately and will not be able to sign in again.\n\n` +
+          `${employee.email} will be released, so that address can be used to create a ` +
+          `new account. If somebody takes it, restoring this record will not be able to ` +
+          `give it back.`
+        }
+        confirmLabel="Remove"
+        busy={busy === 'deleted'}
+        busyLabel="Removing…"
+        onConfirm={() => change('deleted')}
+        onCancel={() => setConfirmRemove(false)}
+      />
+    </section>
   );
 }
 

@@ -13,7 +13,10 @@ export function Footer() {
   const year = new Date().getFullYear();
 
   return (
-    <footer className="border-t border-line bg-raised">
+    // `on-black` is the background AND the ink: see globals.css for why a black footer
+    // cannot just swap `bg-raised` — every token inside it is solved against a pale card
+    // on the light theme and would be unreadable here.
+    <footer className="on-black border-t border-line">
       <div className="mx-auto grid max-w-6xl gap-10 px-6 py-12 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <h2 className="flex items-center gap-2 text-body font-semibold uppercase tracking-wide text-brand-ink">

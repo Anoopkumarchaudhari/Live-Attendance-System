@@ -8,6 +8,8 @@ import {
   PeriodFilter,
   monthPeriod,
   type Period,
+  periodQuery,
+  isQueryablePeriod,
 } from '../../../components/console/PeriodFilter';
 import {
   SalaryMonthCard,
@@ -74,9 +76,16 @@ export default function OwnerSalaryPage() {
   /** The whole roster's document, mounted only while it is being printed. */
   const [payroll, setPayroll] = useState<PayrollExport | null>(null);
   const [preparing, setPreparing] = useState(false);
-  const query = period ? `?from=${period.from}&to=${period.to}` : '';
+  /*
+   * `null` while the range reads backwards, which stops a half-typed date being sent to
+   * a server that can only refuse it. See periodQuery — the screen holds what it has
+   * until the date is finished.
+   */
+  const query = periodQuery(period);
 
-  const { data, error, loading } = useApi<Roster>(`/owner/salary${query}`);
+  const { data, error, loading } = useApi<Roster>(
+    query === null ? null : `/owner/salary${query}`,
+  );
   const alert = useOptionalAlert();
 
   useEffect(() => {
@@ -91,7 +100,13 @@ export default function OwnerSalaryPage() {
    * allowed: "nobody was on the roster in March" is a legitimate thing to file.
    */
   const downloadPayroll = useCallback(async () => {
-    if (!period) return;
+    /*
+     * `isQueryablePeriod`, not just `period` — a range that reads backwards is one the
+     * server can only refuse, and the table above is already holding the previous span
+     * rather than showing it. Exporting it anyway would raise a dialog about a date the
+     * person is halfway through typing.
+     */
+    if (!isQueryablePeriod(period) || !period) return;
     setPreparing(true);
     try {
       setPayroll(

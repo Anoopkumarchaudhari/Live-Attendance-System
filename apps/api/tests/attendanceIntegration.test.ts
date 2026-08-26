@@ -362,6 +362,175 @@ describe('§6.5 markAbsent', () => {
     );
     expect(rows[0].n).toBe(0);
   });
+
+  /**
+   * THE BUG THIS EXISTS FOR: attendance that stops several days ago.
+   *
+   * The job used to mark exactly one day — the one it woke on — so a day's absences
+   * depended on the server being alive at 00:15. A deploy, a restart, a crash or a host
+   * that was off over a weekend all land on that, and the loss is silent and permanent:
+   * nothing retries, the days simply have no rows, and every screen reads that as days
+   * on which nobody was expected. An owner opening the attendance table sees it stop on
+   * the 21st with no explanation anywhere.
+   */
+  describe('catching up after the server was not running', () => {
+    let sleeper = '';
+
+    beforeAll(async () => {
+      const { rows } = await h.superuser.query(
+        `INSERT INTO users (company_id, role, status, name, email, password_hash,
+                            employee_code, joining_date)
+         VALUES ($1, 'employee', 'approved', 'Gap Sleeper', 'gap@alpha6.test', 'x',
+                 'EMPGAP', '2026-01-01') RETURNING id`,
+        [alpha.companyId],
+      );
+      sleeper = rows[0].id;
+
+      // The last day anything was recorded — a Monday. Everything after it is the gap.
+      await h.superuser.query(
+        `INSERT INTO attendance (company_id, user_id, work_date, day_status, rules_snapshot)
+         VALUES ($1, $2, '2026-09-07', 'present', '{}'::jsonb)`,
+        [alpha.companyId, sleeper],
+      );
+      await h.superuser.query(
+        `DELETE FROM attendance WHERE company_id = $1 AND work_date > '2026-09-07'`,
+        [alpha.companyId],
+      );
+    });
+
+    it('fills every working day it missed, not just today', async () => {
+      /*
+       * 18:00Z is 23:30 IST — still the 11th, which is the hour this job actually runs
+       * near. The company's local date is what the whole job is keyed on, so getting
+       * this wrong in a test is the same mistake the job exists to avoid.
+       */
+      const results = await runMarkAbsent(
+        h.pool,
+        new Date('2026-09-11T18:00:00Z'),
+        async (client, companyId) =>
+          loadRules(client, createRulesCache(), companyId, 'Asia/Kolkata'),
+      );
+
+      const alphaResult = results.find((r) => r.companyId === alpha.companyId);
+      expect(alphaResult?.workDate, 'the run is still dated today').toBe('2026-09-11');
+      // The 8th through the 11th — Tuesday to Friday, every one a working day.
+      expect(alphaResult?.caughtUp).toBe(4);
+
+      const { rows } = await h.superuser.query(
+        `SELECT work_date::text AS d FROM attendance
+          WHERE user_id = $1 AND work_date > '2026-09-07' ORDER BY work_date`,
+        [sleeper],
+      );
+      expect(rows.map((r: { d: string }) => r.d)).toEqual([
+        '2026-09-08',
+        '2026-09-09',
+        '2026-09-10',
+        '2026-09-11',
+      ]);
+    });
+
+    /**
+     * The catch-up must be as safe to re-run as the single-day job always was — it runs
+     * at every boot now, so "twice in a minute" is an ordinary deploy rather than an
+     * unusual event.
+     */
+    it('is a no-op the second time', async () => {
+      const before = await h.superuser.query(
+        `SELECT count(*)::int AS n FROM attendance WHERE company_id = $1`,
+        [alpha.companyId],
+      );
+
+      const results = await runMarkAbsent(
+        h.pool,
+        new Date('2026-09-11T18:00:00Z'),
+        async (client, companyId) =>
+          loadRules(client, createRulesCache(), companyId, 'Asia/Kolkata'),
+      );
+      expect(results.find((r) => r.companyId === alpha.companyId)?.inserted).toBe(0);
+
+      const after = await h.superuser.query(
+        `SELECT count(*)::int AS n FROM attendance WHERE company_id = $1`,
+        [alpha.companyId],
+      );
+      expect(after.rows[0].n).toBe(before.rows[0].n);
+    });
+
+    /**
+     * THE MORNING AFTER AN OUTAGE, WITH ONE EARLY PUNCH.
+     *
+     * `max(work_date)` says which day was last TOUCHED, not which day was finished, and
+     * one person punching is enough to touch today. Resuming from "the day after the
+     * maximum" would then skip today altogether — recording that one person and leaving
+     * every colleague with no row, on exactly the day the repair exists to cover.
+     */
+    it('still marks today when one person has already punched into it', async () => {
+      const { rows: mate } = await h.superuser.query(
+        `INSERT INTO users (company_id, role, status, name, email, password_hash,
+                            employee_code, joining_date)
+         VALUES ($1, 'employee', 'approved', 'Early Bird', 'early@alpha6.test', 'x',
+                 'EMPEARLY', '2026-01-01') RETURNING id`,
+        [alpha.companyId],
+      );
+
+      // Their colleague is already recorded for today; nobody else is.
+      await h.superuser.query(
+        `INSERT INTO attendance (company_id, user_id, work_date, day_status, rules_snapshot)
+         VALUES ($1, $2, '2026-09-14', 'present', '{}'::jsonb)`,
+        [alpha.companyId, mate[0].id],
+      );
+
+      await runMarkAbsent(
+        h.pool,
+        new Date('2026-09-14T18:00:00Z'),
+        async (client, companyId) =>
+          loadRules(client, createRulesCache(), companyId, 'Asia/Kolkata'),
+      );
+
+      const { rows } = await h.superuser.query(
+        `SELECT day_status FROM attendance WHERE user_id = $1 AND work_date = '2026-09-14'`,
+        [sleeper],
+      );
+      expect(rows[0]?.day_status, 'the colleague who did not punch must be absent').toBe(
+        'absent',
+      );
+
+      // And the one who did punch is untouched.
+      const { rows: kept } = await h.superuser.query(
+        `SELECT day_status FROM attendance WHERE user_id = $1 AND work_date = '2026-09-14'`,
+        [mate[0].id],
+      );
+      expect(kept[0].day_status).toBe('present');
+    });
+
+    /**
+     * A REAL PUNCH IN THE MIDDLE OF THE GAP SURVIVES.
+     *
+     * The catch-up walks days the server did not see, and somebody working offline is
+     * exactly the person whose punches sync late — so a day inside the gap can already
+     * carry a real record by the time this runs. Overwriting one with 'absent' would be
+     * the job destroying attendance rather than recording its absence.
+     */
+    it('never overwrites a day that already has a record', async () => {
+      await h.superuser.query(
+        `UPDATE attendance SET day_status = 'half_day'
+          WHERE user_id = $1 AND work_date = '2026-09-09'`,
+        [sleeper],
+      );
+
+      await runMarkAbsent(
+        h.pool,
+        new Date('2026-09-11T18:00:00Z'),
+        async (client, companyId) =>
+          loadRules(client, createRulesCache(), companyId, 'Asia/Kolkata'),
+      );
+
+      const { rows } = await h.superuser.query(
+        `SELECT day_status FROM attendance WHERE user_id = $1 AND work_date = '2026-09-09'`,
+        [sleeper],
+      );
+      expect(rows[0].day_status).toBe('half_day');
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
