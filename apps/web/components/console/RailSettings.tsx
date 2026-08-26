@@ -87,6 +87,7 @@ export function RailSettings({
         aria-haspopup="dialog"
         aria-expanded={open}
         title={collapsed ? label : undefined}
+        aria-label={collapsed ? label : undefined}
         onClick={() => setOpen(true)}
         className={
           collapsed
@@ -122,9 +123,21 @@ export function RailSettings({
           )}
         </span>
 
-        {collapsed ? (
-          <span className="sr-only">{label}</span>
-        ) : (
+        {/*
+          NO TEXT NODE AT ALL WHEN COLLAPSED, and that is the fix rather than a tidy-up.
+          
+          The name used to live in an `sr-only` span inside the button. On the 68px rail
+          that button is `.btn-ghost.btn-on-fill`, which carries its label in a gradient
+          CLIPPED TO THE GLYPHS — `background-clip: text` with a transparent colour. A
+          visually-hidden span is still a glyph as far as that clip is concerned, so the
+          word was painted in gold-and-orange at the foot of the rail, beside an icon that
+          is supposed to be the only thing there.
+          
+          `aria-label` on the button carries the same name to a screen reader and leaves
+          nothing for the clip to find. An icon-only control is where that attribute
+          belongs anyway; the hidden span was the older habit.
+        */}
+        {!collapsed && (
           <>
             <span className="truncate">{label}</span>
             {/* An ellipsis, not a chevron: a chevron promises the thing below it is
@@ -135,18 +148,23 @@ export function RailSettings({
             </span>
           </>
         )}
-
-        {/*
-         * Announced whichever way the row is drawn, and live: a backlog appearing while
-         * the panel is shut is exactly the case the dot exists for, and a dot alone says
-         * nothing to a screen reader.
-         */}
-        {badge && (
-          <span role="status" className="sr-only">
-            {badge.label}
-          </span>
-        )}
       </button>
+
+      {/*
+       * Announced whichever way the row is drawn, and live: a backlog appearing while the
+       * panel is shut is exactly the case the dot exists for, and a dot alone says nothing
+       * to a screen reader.
+       *
+       * OUTSIDE the button now, for the reason above — a hidden span inside a
+       * text-clipped ghost gets painted. A live region does not need to be within the
+       * control it describes, and this one reads better outside it: the button announces
+       * its own name, and this announces a change to it.
+       */}
+      {badge && (
+        <span role="status" className="sr-only">
+          {badge.label}
+        </span>
+      )}
 
       {/*
        * THE SHEET. Everything the rail used to unfold, on a surface with room for it.

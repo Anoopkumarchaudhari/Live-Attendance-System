@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useEffect, useState } from "react";
 import {
   useApi,
@@ -7,10 +8,37 @@ import {
   formatMoney,
   formatTime,
 } from "../../../lib/useApi";
-import {
-  AttendanceMixChart,
-  PayrollCompositionChart,
-} from "../../../components/console/Charts";
+/*
+ * THE CHARTS ARE LOADED ON DEMAND, and Recharts is the reason.
+ *
+ * Imported statically it put 116 kB into this route's first load — 251 kB against
+ * 103–153 kB for every other page in the console, on the screen an owner opens most
+ * mornings. Nothing above these two cards needs it: the KPI tiles, the notice banner and
+ * the period filter are all rendered from the same one response, and they are what the
+ * page is actually for.
+ *
+ * `ssr: false` because Recharts measures its container to lay out. Rendering it on the
+ * server produces markup for a zero-width box that is immediately thrown away and
+ * redrawn, which costs the render twice and flashes once.
+ *
+ * The skeleton is the same height as the chart it replaces. Without a fixed height the
+ * card collapses to nothing and the page below it jumps up, then back down when the
+ * chunk lands — which is a worse experience than the 116 kB was.
+ */
+const ChartFallback = () => (
+  <div className="skeleton h-[220px] w-full bg-line/25" aria-hidden="true" />
+);
+
+const AttendanceMixChart = dynamic(
+  () => import("../../../components/console/Charts").then((m) => m.AttendanceMixChart),
+  { ssr: false, loading: ChartFallback },
+);
+
+const PayrollCompositionChart = dynamic(
+  () =>
+    import("../../../components/console/Charts").then((m) => m.PayrollCompositionChart),
+  { ssr: false, loading: ChartFallback },
+);
 import { MonthCalendar } from "../../../components/console/MonthCalendar";
 import { formatDate, weekdayName } from "../../../lib/dates";
 import {

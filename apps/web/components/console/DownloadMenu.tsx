@@ -100,11 +100,25 @@ export function DownloadMenu({
           role="menu"
           aria-label="Download format"
           /*
-           * `right-0` so it opens INWARD from the button. This control sits at the end
-           * of a filter row that reaches the right edge of the console, and a
-           * left-anchored panel would hang off the page on a narrow window.
+           * LEFT-ANCHORED ON A PHONE, RIGHT-ANCHORED FROM `sm` UP, and it has to be both.
+           *
+           * `right-0` alone was correct for the desktop console, where this sits at the
+           * end of a filter row against the right edge. On a phone the row stacks and the
+           * button moves to the LEFT edge — and because the wrapper is shrink-to-fit, its
+           * right edge is wherever the label happens to end. A 240px panel hung off that
+           * point then starts left of the screen: "Download 5 records" is narrower than
+           * "Download 91 records", so the shorter label pushed the panel further off, and
+           * the first thing a person saw was a menu with its own words cut in half.
+           *
+           * Anchoring left on a phone opens it into the page instead, from a button that
+           * begins at the container's own padding.
+           *
+           * The width is clamped as well. `w-60` is a fixed 240px, which fits every phone
+           * in use — until the browser is zoomed or the text scaled, which is exactly the
+           * case somebody who needs a bigger tap target is in. `100vw - 2rem` keeps it on
+           * screen at any width; the `min()` means nothing changes above that.
            */
-          className="absolute right-0 z-50 mt-1 w-60 overflow-hidden rounded-card border border-line bg-surface shadow-lift"
+          className="absolute left-0 z-50 mt-1 w-[min(15rem,calc(100vw-2rem))] overflow-hidden rounded-card border border-line bg-surface shadow-lift sm:left-auto sm:right-0"
         >
           {options.map((option, index) => (
             <button

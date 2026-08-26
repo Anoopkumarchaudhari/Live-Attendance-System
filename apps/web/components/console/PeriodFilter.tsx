@@ -232,8 +232,20 @@ export function PeriodFilter({
       )}
 
       {period.mode === "custom" && (
-        <>
-          <label className="min-w-[9rem]">
+        /*
+         * THE TWO ENDS ARE ONE CONTROL, and on a phone they have to look like it.
+         *
+         * `min-w-[9rem]` on each is enough for a date, and in a wrapping row that meant
+         * two full-width lines stacked on top of each other — From above To, reading as
+         * two unrelated fields rather than as a range with two ends. Half and half puts
+         * them side by side at any phone width, which is both the shape of the thing and
+         * one line of vertical space back on a screen that had none to spare.
+         *
+         * `basis-full` on the pair keeps them together: without it the wrap could break
+         * BETWEEN them and put To on the next line beside something else entirely.
+         */
+        <div className="flex basis-full items-end gap-3 sm:basis-auto">
+          <label className="min-w-0 flex-1 sm:min-w-[9rem] sm:flex-none">
             <span className={labelText}>From</span>
             <input
               type="date"
@@ -247,7 +259,7 @@ export function PeriodFilter({
               className={field}
             />
           </label>
-          <label className="min-w-[9rem]">
+          <label className="min-w-0 flex-1 sm:min-w-[9rem] sm:flex-none">
             <span className={labelText}>To</span>
             <input
               type="date"
@@ -261,7 +273,7 @@ export function PeriodFilter({
               className={field}
             />
           </label>
-        </>
+        </div>
       )}
 
       {actions}

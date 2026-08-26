@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { HolidayType } from '@liveattendance/shared';
 import { Drawer } from '../../../components/ui/Drawer';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { Button } from '../../../components/ui/primitives';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, useApi } from '../../../lib/useApi';
@@ -284,8 +285,19 @@ function HolidayDrawer({
     [date, name, holidayType, isPaid, alert, onSaved],
   );
 
+  /**
+   * Deleting a holiday asks first, because of what it does to days that already exist.
+   *
+   * It is not a row disappearing from a list. Every attendance day derived against that
+   * holiday goes back to being a working day — an absence where there was none, on a date
+   * in the past, for everybody at once. One mis-tap on a small row in a list is the whole
+   * distance between "a company holiday" and "a company-wide absence".
+   */
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
   const remove = useCallback(async () => {
     if (!date) return;
+    setConfirmRemove(false);
     setSaving(true);
     await alert.run(async () => {
       await authedFetch(`/owner/holidays/${date}`, { method: 'DELETE' });
@@ -305,9 +317,10 @@ function HolidayDrawer({
         <div className="flex gap-2">
           {existing && (
             <Button
-              variant="secondary"
-              onClick={() => void remove()}
+              variant="leave"
+              onClick={() => setConfirmRemove(true)}
               disabled={saving}
+              disabledReason="Saving."
             >
               Remove
             </Button>
@@ -396,6 +409,23 @@ function HolidayDrawer({
           )}
         </form>
       )}
+
+      <ConfirmDialog
+        open={confirmRemove}
+        destructive
+        title={`Remove ${name || 'this holiday'}?`}
+        message={
+          `${date ? formatDate(date) : 'That day'} becomes an ordinary working day again.\n\n` +
+          `Anyone with no attendance recorded on it will read as absent rather than on ` +
+          `holiday, including on days that have already passed and on payslips already ` +
+          `worked out from them.`
+        }
+        confirmLabel="Remove"
+        busy={saving}
+        busyLabel="Removing…"
+        onConfirm={() => void remove()}
+        onCancel={() => setConfirmRemove(false)}
+      />
     </Drawer>
   );
 }

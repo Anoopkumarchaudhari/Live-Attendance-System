@@ -18,6 +18,7 @@ import { createMailer, type Mailer } from './services/mail.service.js';
 import { createPush } from './services/push.service.js';
 import { createRulesCache } from './services/rules.service.js';
 import { createRedisBus, localBus } from './services/cacheBus.js';
+import { createWebhookAlerter, silentAlerter } from './services/alert.service.js';
 import { createStorage, type Storage } from './services/storage.service.js';
 import { startScheduler } from './jobs/scheduler.js';
 import { authRoutes } from './routes/auth.routes.js';
@@ -102,7 +103,16 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
     app.log.warn({ err }, 'idle console database client errored; pool will replace it'),
   );
 
-  await app.register(errorHandlerPlugin);
+  /*
+   * The alert sink, before anything that can throw is registered. Unset webhook means
+   * `silentAlerter`, which is a real implementation rather than a null check — see
+   * alert.service.ts, and the same argument `localBus` makes for Redis.
+   */
+  const alerter = env.ALERT_WEBHOOK_URL
+    ? createWebhookAlerter(env.ALERT_WEBHOOK_URL, env.NODE_ENV, app.log)
+    : silentAlerter;
+
+  await app.register(errorHandlerPlugin, { alerter });
   await app.register(helmet, { contentSecurityPolicy: env.NODE_ENV === 'production' });
   await app.register(cors, {
     origin: env.WEB_ORIGIN,

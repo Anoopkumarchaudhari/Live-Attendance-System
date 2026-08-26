@@ -168,7 +168,7 @@ export function ConfirmDialog({
         aria-labelledby="confirm-title"
         aria-describedby="confirm-message"
         tabIndex={-1}
-        className="relative w-full max-w-md overflow-hidden rounded-t-card border border-line bg-surface shadow-lift outline-none animate-[enter-card_200ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none sm:rounded-card"
+        className="relative w-full max-w-md overflow-hidden rounded-t-card border border-line bg-surface shadow-lift outline-none flip-in sm:rounded-card"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
         {/* A colour bar AND a glyph AND a word — colour is never the only channel. */}

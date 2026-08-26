@@ -129,6 +129,28 @@ const EnvSchema = z.object({
    * to say so. Stating the number lets the boot check refuse that combination outright
    * instead of leaving it to be discovered from a security incident.
    */
+  /**
+   * Where to shout when the server throws.
+   *
+   * BLANK MEANS OFF, and blank is the default — the same shape `VAPID_SUBJECT` uses
+   * below, and for the same reason: a key that is present and empty in a .env is how
+   * "not configured" is actually written, so the schema has to accept it rather than
+   * refuse to boot over a variable nobody is using. Checked in one place (the alerter's
+   * construction in server.ts) rather than at every call site.
+   *
+   * A malformed value is still refused at boot, named: a webhook that silently never
+   * fires is indistinguishable from a server that never breaks.
+   *
+   * See alert.service.ts for what deliberately does NOT cross it.
+   */
+  ALERT_WEBHOOK_URL: z
+    .string()
+    .refine(
+      (value) => value === '' || /^https?:\/\//.test(value),
+      'Expected an http(s) webhook URL, or blank to turn alerting off',
+    )
+    .default(''),
+
   API_INSTANCES: z.coerce.number().int().min(1).max(32).default(1),
 
   // Length floors are the whole point of validating these. A 12-character

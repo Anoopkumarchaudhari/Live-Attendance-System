@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AnnouncementAudience } from '@liveattendance/shared';
 import { Drawer } from '../../../components/ui/Drawer';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { Button } from '../../../components/ui/primitives';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, useApi } from '../../../lib/useApi';
@@ -269,6 +270,7 @@ function ReadersDrawer({
           </ul>
         </>
       )}
+
     </Drawer>
   );
 }
@@ -378,8 +380,16 @@ function NoticeDrawer({
     [alert, audience, body, chosen, endsOn, existing, onSaved, startsOn, title, urgent],
   );
 
+  /**
+   * Asks first. A notice is the company's word to everybody at once, and deleting one
+   * takes it back from people who may have acted on it — the read receipts on it go with
+   * it, so afterwards there is no record that it was ever posted or seen.
+   */
+  const [confirmRemove, setConfirmRemove] = useState(false);
+
   const remove = useCallback(async () => {
     if (!existing) return;
+    setConfirmRemove(false);
     setSaving(true);
     await alert.run(async () => {
       await authedFetch(`/owner/announcements/${existing.id}`, { method: 'DELETE' });
@@ -398,7 +408,12 @@ function NoticeDrawer({
       footer={
         <div className="flex gap-2">
           {existing ? (
-            <Button variant="secondary" onClick={() => void remove()} disabled={saving}>
+            <Button
+              variant="leave"
+              onClick={() => setConfirmRemove(true)}
+              disabled={saving}
+              disabledReason="Saving."
+            >
               Remove
             </Button>
           ) : (
@@ -568,6 +583,21 @@ function NoticeDrawer({
           </span>
         </form>
       )}
+      <ConfirmDialog
+        open={confirmRemove}
+        destructive
+        title="Delete this notice?"
+        message={
+          "It disappears from every employee's Notices page, including for anyone who " +
+          'has already read it.\n\nThe record of who read it goes with it, so there ' +
+          'will be nothing afterwards to show it was posted.'
+        }
+        confirmLabel="Delete"
+        busy={saving}
+        busyLabel="Deleting…"
+        onConfirm={() => void remove()}
+        onCancel={() => setConfirmRemove(false)}
+      />
     </Drawer>
   );
 }

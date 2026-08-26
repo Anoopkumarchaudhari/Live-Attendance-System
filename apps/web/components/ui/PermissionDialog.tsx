@@ -405,7 +405,7 @@ function PermissionSheet({
         tabIndex={-1}
         // max-h + scroll: four steps and an explanation is not a short panel on a 5-inch
         // screen, and the buttons at the bottom of it must stay reachable.
-        className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-card border border-line bg-surface shadow-lift outline-none animate-[enter-card_200ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none sm:rounded-card"
+        className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-card border border-line bg-surface shadow-lift outline-none flip-in sm:rounded-card"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
         {/* A colour bar AND a glyph AND words — colour is never the only channel. Warn

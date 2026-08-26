@@ -546,7 +546,10 @@
     /* Variant inputs. --btn and --btn-ring take CHANNELS (they go through rgb() with
        an alpha); --btn-top/--btn-bottom take finished colours. */
     --btn: var(--brand);
-    --btn-ring: var(--brand-sub);
+    /* The primary's rim, so a bare `class="btn"` is not a slightly different button. */
+    --btn-ring: 117 153 191;
+    /* And its hover panel, for the same reason. Ghost and back override it below. */
+    --btn-rise: 48 86 128;
     --btn-label: 255 255 255;
     --btn-top: rgb(0 0 0 / 0.3);
     --btn-bottom: rgb(255 255 255 / 0.14);
@@ -616,18 +619,199 @@
    * BELOW the label — the one ordering that lets a single element carry both a
    * gradient body and a glow without a wrapper div at every call site.
    */
+  /*
+   * ── THE WAVE ── a ripple out of the button on release.
+   *
+   * ITS COLOUR IS THE BUTTON'S OWN RIM, `--btn-ring`, which is what makes this one rule
+   * serve nine variants and both themes without a single override. Blue commits ripple
+   * blue, red destroys ripple red, amber warns ripple amber; the neutral pill ripples in
+   * `--line`, which inverts with the surface it sits on. A fixed white wave would have
+   * been invisible on the pale secondary and wrong on the amber, and a fixed colour would
+   * have been the one part of the button that ignored its meaning.
+   *
+   * HOW IT RUNS WITHOUT JAVASCRIPT. The trick is which state carries the transition.
+   * `:active` sets the small, opaque start and turns transitions OFF, so pressing snaps
+   * the wave to its origin instantly. Releasing drops `:active`, and the resting rule —
+   * which DOES carry a transition — animates it out to twice the button and to nothing.
+   * The wave is therefore the release, not the press, which is also when a person is
+   * looking for confirmation that the tap registered.
+   *
+   * `z-index: -1` under `isolation: isolate`, exactly like the bloom below it: above the
+   * button's own background layers, below the label. `pointer-events: none` so the
+   * expanding circle can never intercept the click that spawned it.
+   *
+   * Nothing here can trigger layout — transform and opacity only, per §5.
+   */
+  .btn::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: radial-gradient(
+      circle at center,
+      rgb(var(--btn-ring) / 0.95) 0%,
+      rgb(var(--btn-ring) / 0.5) 45%,
+      transparent 70%
+    );
+    opacity: 0;
+    transform: scale(0.16);
+    pointer-events: none;
+  }
+
+  /* The resting rule owns the animation: this is what a RELEASE runs. */
+  .btn:not(:active)::before {
+    transition:
+      transform 520ms cubic-bezier(0.16, 1, 0.3, 1),
+      opacity 520ms ease-out;
+    transform: scale(2.2);
+    opacity: 0;
+  }
+
+  .btn:active:not(:disabled)::before {
+    transition: none;
+    transform: scale(0.16);
+    opacity: 0.9;
+  }
+
+  /* A wave out of a control that refused the press would be a lie about what happened. */
+  .btn:disabled::before {
+    display: none;
+  }
+
+  /*
+   * ── THE RISE ── a panel of the hover colour that climbs the button.
+   *
+   * `transform: scaleY(0)` FROM THE BOTTOM EDGE, not `top: 100%` as the reference does.
+   * Both look identical — a coloured face growing upward — but the reference's version
+   * sits a full button-height BELOW the button while at rest, which is only invisible
+   * because its container clips. Ours cannot clip: buttons here carry badge dots pinned
+   * outside their own box, and `overflow: hidden` would shear them off. A scale never
+   * leaves the box, so nothing has to be clipped and nothing gets cut.
+   *
+   * IT IS ALSO WHAT MAKES THE HOVER COLOUR FADE. The fill is a gradient LAYER and
+   * gradients are not animatable, so setting a different `--btn` on hover snapped — the
+   * limitation flagged when those colours went in. A transform is animatable and
+   * composited, so the same colour now arrives as a wipe instead of a jump, and the
+   * refactor that would have been needed to do it with `background-color` is not.
+   *
+   * `z-index: -1` under `isolation: isolate`: above the button's own background layers,
+   * below its label. The label therefore stays put and stays legible while the colour
+   * passes behind it — the contrast figures on each variant are solved against exactly
+   * this colour for that reason.
+   *
+   * This replaces the bloom that used to live here. `--btn-bloom` is still declared by
+   * the variants and is now unread; it is left in place because the pale pill's dark-mode
+   * pass sets it, and a token that is set but unused costs nothing next to a rule that
+   * has to be found and edited in five places to remove it.
+   */
   .btn::after {
     content: '';
     position: absolute;
     inset: 0;
     z-index: -1;
     border-radius: inherit;
-    background: radial-gradient(62% 120% at 50% 116%, var(--btn-bloom), transparent 70%);
+    background: rgb(var(--btn-rise));
+    transform: scaleY(0);
+    transform-origin: bottom;
+    transition: transform 460ms cubic-bezier(0.23, 1, 0.32, 1);
     pointer-events: none;
   }
 
-  .btn:hover:not(:disabled) {
-    filter: brightness(1.12);
+  .btn:hover:not(:disabled)::after {
+    transform: scaleY(1);
+  }
+
+  /* Nothing rises out of a control that will not accept the click. */
+  .btn:disabled::after {
+    display: none;
+  }
+
+  /*
+   * THE GLYPH TURNS AS THE COLOUR ARRIVES — the second half of the reference, and the
+   * part that makes the button feel like it answered rather than just changed shade.
+   *
+   * `rotateY`, so it turns about its own vertical axis and is briefly edge-on. On a
+   * symmetrical mark that reads as a flip; on an asymmetric one it reads as the icon
+   * turning to face you. Either is right.
+   *
+   * Scoped to `.btn svg` and no further. The rail's nav icons are inside links, not
+   * buttons, and they already have the fill effect of their own — two animations on one
+   * glyph is a fidget, not a response.
+   */
+  .btn svg {
+    transition: transform 460ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+
+  .btn:hover:not(:disabled) svg {
+    transform: rotateY(360deg);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    /*
+     * The colour still arrives — it is the hover state, not decoration. It stops
+     * travelling, and the glyph stops turning entirely: a spin carries no information
+     * that the colour behind it has not already given.
+     */
+    .btn::after {
+      transition: opacity 100ms ease-out;
+      transform: scaleY(1);
+      opacity: 0;
+    }
+
+    .btn:hover:not(:disabled)::after {
+      opacity: 1;
+    }
+
+    .btn svg,
+    .btn:hover:not(:disabled) svg {
+      transition: none;
+      transform: none;
+    }
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    filter: none;
+  }
+
+  .btn-accent:hover:not(:disabled) {
+    filter: none;
+  }
+
+  .btn-checkin:hover:not(:disabled) {
+    filter: none;
+  }
+
+  .btn-checkout:hover:not(:disabled) {
+    filter: none;
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    filter: none;
+  }
+
+  .btn-success:hover:not(:disabled) {
+    filter: none;
+  }
+
+  .btn-warn:hover:not(:disabled) {
+    filter: none;
+  }
+
+  /*
+   * The pale pill moves to the surface BENEATH it — `--raised` is the lightest thing on
+   * the page and `--surface` is the card under it, so this is the one hover in the set
+   * that needs no literal: both tokens invert together, and the step is downward on
+   * either theme, which is the direction every variant above runs.
+   */
+  .btn-secondary:hover:not(:disabled) {
+    filter: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .btn::after {
+      transition: opacity 100ms ease-out;
+    }
   }
 
   /* Pressed: the pill sinks INTO the rim — outer glow out, inner shadow in. */
@@ -654,6 +838,32 @@
     opacity: 0;
   }
 
+  /* ── The rim. ──
+   *
+   * EVERY BUTTON IS OUTLINED IN ITS OWN COLOUR, one step lighter than its fill.
+   *
+   * `.btn` paints the ring as its own background layer, so each variant only has to name
+   * a colour. What it names now is a tint of that variant's own fill rather than a token
+   * borrowed from somewhere else — a navy button was ringed in the brand's blue-grey,
+   * which is a different hue family and read as a mismatched edge rather than a lit one.
+   *
+   * LIGHTER, ALWAYS, because the rim is meant to catch light from above. Three of these
+   * used to point at the unsuffixed half of a §1.2 pair — `--leave`, `--present`,
+   * `--warn` — and those invert by design so red and green TEXT stays legible on a dark
+   * canvas. With the fills now pinned, that left the rim DARKER than its fill on the
+   * light theme and lighter on the dark one: the same button lit from above or from
+   * below depending on a system setting.
+   *
+   * SOLVED, NOT PICKED. Each is its fill mixed with white until the rim sits at 1.75:1
+   * against it — the same perceived lift on all seven. A flat percentage would not do
+   * that: 30% white on the navy is a strong edge and on the amber is almost nothing,
+   * because a pale colour has less room above it. The mix that reaches 1.75 ranges from
+   * 19% to 57% for exactly that reason.
+   *
+   * Pinned across both themes, like the fills they belong to. A rim that moved while its
+   * fill did not would be the one part of the button that changed with the setting.
+   */
+
   /* ── Variants. ──
    *
    * THESE TWO TOKENS NO LONGER DECIDE THE FILL, and the declarations are kept anyway.
@@ -667,8 +877,9 @@
    * red right once already.
    */
   .btn-primary {
+    --btn-rise: 48 86 128; /* #305680  white 7.59:1 — the hover panel */
     --btn: var(--brand);
-    --btn-ring: var(--brand-sub);
+    --btn-ring: 117 153 191; /* #7599BF — its own fill, +1.75:1 */
   }
 
   /**
@@ -684,18 +895,21 @@
    * this block runs — the rim catches light from above.
    */
   .btn-accent {
+    --btn-rise: 71 102 132; /* #476684  white 6.00:1 — the hover panel */
     --btn: var(--accent);
-    --btn-ring: var(--brand-sub);
+    --btn-ring: 146 171 196; /* #92ABC4 — its own fill, +1.75:1 */
   }
 
   .btn-checkin {
+    --btn-rise: 22 38 66; /* #162642  white 15.1:1 — the hover panel */
     --btn: var(--checkin);
-    --btn-ring: var(--brand-sub);
+    --btn-ring: 79 101 138; /* #4F658A — its own fill, +1.75:1 */
   }
 
   .btn-checkout {
+    --btn-rise: 69 29 28; /* #451D1C  white 14.5:1 — the hover panel */
     --btn: var(--checkout);
-    --btn-ring: var(--leave-soft);
+    --btn-ring: 140 89 87; /* #8C5957 — its own fill, +1.75:1 */
   }
 
   /**
@@ -709,8 +923,9 @@
    * 4.91:1, so one value is correct on either canvas and there is nothing to override.
    */
   .btn-danger {
+    --btn-rise: 139 66 62; /* #8B423E  white 7.13:1 — the hover panel */
     --btn: var(--leave-soft);
-    --btn-ring: var(--leave);
+    --btn-ring: 202 138 134; /* #CA8A86 — its own fill, +1.75:1 */
   }
 
   /**
@@ -722,8 +937,9 @@
    * white at 4.61:1, pinned on both themes for the reason above.
    */
   .btn-success {
+    --btn-rise: 46 103 79; /* #2E674F  white 6.63:1 — the hover panel */
     --btn: 58 130 100; /* #3A8264  white 4.61:1 */
-    --btn-ring: var(--present);
+    --btn-ring: 120 170 149; /* #78AA95 — its own fill, +1.75:1 */
   }
 
   /**
@@ -745,8 +961,9 @@
    * dark-topped gradient on a light fill reads as a smudge rather than a curve.
    */
   .btn-warn {
+    --btn-rise: 158 132 66; /* #9E8442  ink 4.90:1 — the hover panel */
     --btn: var(--warn-soft);
-    --btn-ring: var(--warn);
+    --btn-ring: 228 215 180; /* #E4D7B4 — its own fill, +1.75:1 */
     --btn-label: 22 25 28; /* #16191C on #C0A050 — 7.05:1, both themes */
     --btn-top: rgb(255 255 255 / 0.45);
     --btn-bottom: rgb(0 0 0 / 0.1);
@@ -854,6 +1071,7 @@
    * dark-topped gradient on this fill reads as a smudge rather than a curve.
    */
   .btn-secondary {
+    --btn-rise: var(--surface); /* the card beneath it — inverts with the theme */
     --btn: var(--raised);
     --btn-ring: var(--line);
     --btn-label: var(--ink);
@@ -951,6 +1169,125 @@
     outline: 2px solid rgb(var(--brand-sub));
     outline-offset: 3px;
     border-radius: 2px;
+  }
+
+  /*
+   * ── THE FLIP ── the entrance a dialog makes, with the pause that makes it read.
+   *
+   * `enter-card` at 200ms was too quick to see. A 14° turn takes about a fifth of a
+   * second to travel, and at 200ms the whole thing is over before the eye has found the
+   * panel — so what arrived read as an appearance rather than as a card turning over,
+   * which is the point of the animation.
+   *
+   * THE DELAY IS CHOREOGRAPHY, NOT PADDING. The scrim lands first and the panel turns in
+   * behind it, which is the order the two things actually happen in: the page dims, then
+   * something is put in front of it. Ninety milliseconds is under the threshold where a
+   * control feels unresponsive to a tap, and it is what stops the dialog and its own
+   * backdrop arriving in the same frame as one indistinct block.
+   *
+   * `backwards` IS LOAD-BEARING and is the whole reason a delay is safe here. Without a
+   * fill mode the element holds its FINAL state during the delay — fully opaque, facing
+   * front — and then snaps back to the start when the animation begins. The dialog would
+   * flash on, vanish, and flip in. `backwards` applies the `from` keyframe through the
+   * delay instead, so it stays invisible until its turn.
+   *
+   * The easing is the reference's own — a long, decelerating settle rather than this
+   * file's usual snap, because it is the curve that makes a turn look like weight.
+   *
+   * NOT ON THE TOAST, which shares the same keyframes. A toast is a notification, not a
+   * decision: one that waits 90ms and then takes 420 to arrive is a slower toast, and
+   * there is nothing behind it for the delay to be choreographed against.
+   */
+  .flip-in {
+    animation: enter-card 420ms cubic-bezier(0.23, 1, 0.32, 1) 90ms backwards;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    /*
+     * The keyframes are already redefined to a plain fade further down, so what is left
+     * to remove here is the WAIT. Somebody who asked for less motion is not asking to be
+     * kept waiting for it.
+     */
+    .flip-in {
+      animation: enter-card 120ms ease-out backwards;
+    }
+  }
+
+  /* -------------------------------------------------------------------------
+   * ── THE RAIL ICONS ── a hairline that fills on hover.
+   *
+   * The `icon-fill` idea: a box shadow INSET at 1px reads as a ring, and the same shadow
+   * grown to the box's own size reads as a solid fill. One property animates between the
+   * two, so there is no second element and nothing to keep in sync — and because it is a
+   * shadow rather than a background, it sits under the glyph without a stacking context.
+   *
+   * A COLOUR PER ITEM, ASSIGNED BY POSITION. The rail was one flat `nav-idle` column, and
+   * twelve identical grey glyphs are a list you read rather than a set of places you
+   * recognise. Five hues cycling down the list give each row a constant identity — the
+   * fourth item is always the same colour — which is what makes a rail navigable by shape
+   * and colour instead of by reading every label.
+   *
+   * `nth-child` and not a prop: the palette then belongs to the rail rather than to
+   * twelve call sites, and a screen added next month is coloured without being told.
+   *
+   * THE FIVE ARE THE PRODUCT'S OWN, not the reference's. Its teal, crimson and lime are
+   * pleasant and mean nothing here; these are the -soft halves of §1.2 pairs, which are
+   * pinned across themes and already carry every other coloured thing in the console. A
+   * rail that used colours found nowhere else would be the one surface off the palette.
+   *
+   * The glyph goes white as the fill lands, and it is `position: relative` in the markup
+   * so it paints above the shadow rather than under it.
+   * ---------------------------------------------------------------------- */
+  .rail-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    /* -3px keeps the 20px glyph on the same centre line the flat rail put it on, so
+       adding this box moved nothing in the row beside it. */
+    margin: -7px;
+    border-radius: 10px;
+    /* The ring at rest. `inset 0 0 0 1px` is a hairline; the hover grows the same
+       shadow to 17px — half the box — which is the point at which it is solid. */
+    box-shadow: inset 0 0 0 1px rgb(var(--rail-fx) / 0.55);
+    transition:
+      box-shadow 280ms cubic-bezier(0.16, 1, 0.3, 1),
+      color 200ms ease-out;
+  }
+
+  a:hover > .rail-icon,
+  a[aria-current='page'] > .rail-icon {
+    box-shadow: inset 0 0 0 17px rgb(var(--rail-fx));
+  }
+
+  a:hover > .rail-icon > svg,
+  a[aria-current='page'] > .rail-icon > svg {
+    color: rgb(255 255 255);
+  }
+
+  /* The cycle. Five hues, repeating down however long the list is. */
+  .rail-icon {
+    --rail-fx: var(--brand-sub);
+  }
+  li:nth-child(5n + 2) .rail-icon {
+    --rail-fx: var(--present-soft);
+  }
+  li:nth-child(5n + 3) .rail-icon {
+    --rail-fx: var(--warn-soft);
+  }
+  li:nth-child(5n + 4) .rail-icon {
+    --rail-fx: var(--leave-soft);
+  }
+  li:nth-child(5n + 5) .rail-icon {
+    --rail-fx: var(--accent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    /* The fill still arrives — it is a state, not decoration. It just does not travel. */
+    .rail-icon {
+      transition: box-shadow 100ms ease-out;
+    }
   }
 
   /* -------------------------------------------------------------------------
@@ -1065,6 +1402,24 @@
     box-shadow: none;
     text-shadow: none;
     font-weight: 500;
+  }
+
+  /*
+   * NO PANEL ON THE GHOST. Its whole premise is an empty background — a colour climbing
+   * behind its lettering would make it a filled button on hover, which is the one thing
+   * the variant exists not to be. Its hover is the inset scrim further down.
+   */
+  .btn-ghost::after {
+    display: none;
+  }
+
+  /*
+   * The back control gets its own, a step up from its pinned dark body rather than the
+   * default blue. Same reasoning as the body itself: this button is dark on both themes,
+   * so anything it animates to has to be pinned too.
+   */
+  .btn-back {
+    --btn-rise: 34 43 54; /* #222B36 — white 12.9:1 */
   }
 
   @supports (background-clip: text) or (-webkit-background-clip: text) {
@@ -1237,6 +1592,23 @@
   @media (prefers-reduced-motion: reduce) {
     .btn:active:not(:disabled) {
       transform: none;
+    }
+
+    /*
+     * THE WAVE IS THE THING THIS SETTING IS ABOUT — a circle travelling across a control
+     * is exactly the motion somebody who set it asked not to see. It is not deleted, it
+     * is flattened: the press still lights the button in its own colour and still fades,
+     * so the press is still confirmed, and nothing moves to say so.
+     */
+    .btn::before,
+    .btn:not(:active)::before {
+      transform: none;
+      transition: opacity 100ms ease-out;
+    }
+
+    .btn:active:not(:disabled)::before {
+      transform: none;
+      opacity: 0.35;
     }
   }
 }
@@ -1582,14 +1954,31 @@
   }
 }
 
+/*
+ * THE PANEL ARRIVES BY FLIPPING, not by sliding up.
+ *
+ * The reference is a button that turns over in place to show a question on its back —
+ * a card with two faces. A dialog is the same object at a different scale: something
+ * that was not there turns towards you and stops facing front. The half-turn is what
+ * carries that; the rest is the same 200ms card entrance every panel already used.
+ *
+ * `rotateX(-14deg)` AND NOT A FULL 180. A dialog has no back face to hide — there is
+ * nothing behind it to read — so a full turn spends half its time showing the reverse of
+ * a surface that has none, and reads as a glitch rather than as a card. Fourteen degrees
+ * is enough for the top edge to lean away and catch the eye; the perspective on the
+ * scrim does the rest.
+ *
+ * The lift stays, at 8px rather than 12: the rotation already moves the top edge, so the
+ * old travel on top of it overshot and bounced.
+ */
 @keyframes enter-card {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: perspective(900px) rotateX(-14deg) translateY(8px);
   }
   to {
     opacity: 1;
-    transform: none;
+    transform: perspective(900px) rotateX(0) translateY(0);
   }
 }
 

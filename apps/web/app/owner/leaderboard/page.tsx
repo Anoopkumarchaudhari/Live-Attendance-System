@@ -5,6 +5,7 @@ import { Avatar } from '../../../components/console/Avatar';
 import { Drawer } from '../../../components/ui/Drawer';
 import { Button } from '../../../components/ui/primitives';
 import { useAlert } from '../../../components/ui/AlertDialog';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { authedFetch, useApi } from '../../../lib/useApi';
 import { formatDate, formatWorkedHours } from '../../../lib/dates';
 import {
@@ -1038,25 +1039,52 @@ function Stat({ label, value }: { label: string; value: string }) {
 
 function WithdrawButton({ id, onDone }: { id: string; onDone: () => void }) {
   const [busy, setBusy] = useState(false);
+  /**
+   * Withdrawing asks first, because it is seen by more people than the person doing it.
+   *
+   * An award is public inside the company — it is on the leaderboard and on the
+   * recipient's record — so taking one back is not an edit, it is a reversal somebody
+   * else already read. A single tap on a small ghost button is far too little friction
+   * between "well done" and "never mind".
+   */
+  const [confirming, setConfirming] = useState(false);
   const alert = useAlert();
 
+  const withdraw = async () => {
+    setConfirming(false);
+    setBusy(true);
+    await alert.run(async () => {
+      await authedFetch(`/owner/leaderboard/awards/${id}`, { method: 'DELETE' });
+      onDone();
+    });
+    setBusy(false);
+  };
+
   return (
-    <button
-      type="button"
-      className="btn btn-ghost btn-sm"
-      disabled={busy}
-      onClick={() => {
-        void (async () => {
-          setBusy(true);
-          await alert.run(async () => {
-            await authedFetch(`/owner/leaderboard/awards/${id}`, { method: 'DELETE' });
-            onDone();
-          });
-          setBusy(false);
-        })();
-      }}
-    >
-      {busy ? 'Removing…' : 'Withdraw'}
-    </button>
+    <>
+      <button
+        type="button"
+        className="btn btn-ghost btn-sm"
+        disabled={busy}
+        onClick={() => setConfirming(true)}
+      >
+        {busy ? 'Removing…' : 'Withdraw'}
+      </button>
+
+      <ConfirmDialog
+        open={confirming}
+        destructive
+        title="Withdraw this award?"
+        message={
+          'It comes off the leaderboard and off their record.\n\nAnyone who has already ' +
+          'seen it will simply find it gone, and nothing is left to say it was given.'
+        }
+        confirmLabel="Withdraw"
+        busy={busy}
+        busyLabel="Withdrawing…"
+        onConfirm={() => void withdraw()}
+        onCancel={() => setConfirming(false)}
+      />
+    </>
   );
 }

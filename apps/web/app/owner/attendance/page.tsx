@@ -146,6 +146,26 @@ export default function AttendancePage() {
     company: { name: string; companyCode: string; logoUrl: string | null };
   }>("/owner/profile", { silent: true });
 
+  /**
+   * Whether the folded filter panel is open. Phone only — `lg` ignores it entirely.
+   *
+   * Closed on arrival, deliberately. The period an owner wants on opening this screen is
+   * almost always the one the server already chose, and a panel that remembered being
+   * open would hand back the empty first screen this exists to fix.
+   */
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
+  /**
+   * How many filters are NARROWING the table right now — the number beside "Filters".
+   *
+   * It is what makes folding the panel honest. The header already prints the period in
+   * words, so the only thing hiding these controls could conceal is a filter quietly
+   * cutting rows out; this says how many, on the button that hides them. Group-by is not
+   * counted: it arranges rows, it does not remove any.
+   */
+  const activeFilters =
+    (employeeId === ALL_EMPLOYEES ? 0 : 1) + (statuses.size > 0 ? 1 : 0);
+
   const [editing, setEditing] = useState<AttendanceRow | null>(null);
   /** Which day's reason is being written. Separate from `editing` — see ReasonDrawer. */
   const [explaining, setExplaining] = useState<AttendanceRow | null>(null);
@@ -365,75 +385,126 @@ export default function AttendancePage() {
         </p>
       </header>
 
-      {/* No "jump to today" button beside this: the Today segment already IS that,
-          and two controls doing one thing is how they end up disagreeing. */}
-      <PeriodFilter
-        period={shown}
-        onChange={setPeriod}
-        today={data.today}
-        /*
-         * The employee dropdown rides in the period row's `actions` slot rather than
-         * beside it. Both are "which rows", both are one line tall, and two flex-wrap
-         * rows wrap independently — a sibling would drop to its own line the moment the
-         * console narrowed, while these stay in one row and wrap together.
-         */
-        actions={
-          <>
+      {/*
+        THE FILTERS FOLD AWAY ON A PHONE, and the measurement is the argument.
+        
+        Stacked, this screen put 650px of controls above the first attendance row — the
+        period segments, two date fields, an employee picker, a download button, seven day
+        chips over three lines and a group-by. On a 740px viewport that is every pixel of
+        the first screen and then some: an owner opening Attendance on their phone saw no
+        attendance. The table is the page; the controls are how you change it.
+        
+        HIDDEN, NOT REMOVED, and the difference is stated on the button. The header above
+        already prints the period in words, so the one thing folding away could conceal is
+        a narrowing filter — which is exactly what the count beside "Filters" reports. A
+        person who did not set one sees a plain button; a person who did cannot lose track
+        of it.
+        
+        `lg:hidden` and the panel's `lg:block`: the desktop console has the room and is
+        left exactly as it was, so this costs nothing at the width it was designed for.
+      */}
+      <button
+        type="button"
+        onClick={() => setFiltersOpen((was) => !was)}
+        aria-expanded={filtersOpen}
+        aria-controls="attendance-filters"
+        className="btn btn-secondary w-full justify-between lg:hidden"
+      >
+        <span>
+          Filters
+          {activeFilters > 0 && (
+            <span className="ml-2 rounded-pill bg-brand-wash px-2 py-0.5 text-label text-brand-ink">
+              {activeFilters}
+            </span>
+          )}
+        </span>
+        <span aria-hidden="true" className="text-[10px]">
+          {filtersOpen ? "▴" : "▾"}
+        </span>
+      </button>
+
+      {/*
+        One panel, one toggle. `hidden lg:block` rather than unmounting: the controls
+        inside hold no state of their own, but re-mounting a <select> and seven checkboxes
+        on every open is work a phone does not need to do, and it would move focus.
+      */}
+      <div
+        id="attendance-filters"
+        className={`${filtersOpen ? "space-y-4" : "hidden"} lg:block lg:space-y-4`}
+      >
+        {/* No "jump to today" button beside this: the Today segment already IS that,
+            and two controls doing one thing is how they end up disagreeing. */}
+        <PeriodFilter
+          period={shown}
+          onChange={setPeriod}
+          today={data.today}
+          /*
+           * The employee dropdown rides in the period row's `actions` slot rather than
+           * beside it. Both are "which rows", both are one line tall, and two flex-wrap
+           * rows wrap independently — a sibling would drop to its own line the moment the
+           * console narrowed, while these stay in one row and wrap together.
+           */
+          actions={
             <EmployeeFilter
               employees={roster.data?.employees ?? []}
               value={employeeId}
               onChange={setEmployeeId}
               loading={roster.loading && !roster.data}
             />
-            {/*
-              The button NAMES ITS COUNT, so what the file will contain is legible before
-              it lands rather than after — the same reason the payroll download names its
-              period. It is the only honest way to show that the chips above narrowed it.
+          }
+        />
 
-              Disabled at zero: an export of nothing is a file with a header row, which
-              looks like a broken download rather than an empty filter.
-            */}
-            <DownloadMenu
-              /*
-               * "RECORDS", NOT "DAYS", once more than one person is in the table.
-               *
-               * A row here is one PERSON'S day, so with five staff on a single date the
-               * count is five and the word was "days" — a button offering to download
-               * five days of a range one day wide. Over three weeks it read "71 days",
-               * which is not a number of days at all and does not correspond to
-               * anything an owner can see.
-               *
-               * Filtered to one person every row IS a day of theirs, and "days" is
-               * exactly right — which is why the word is derived from the data rather
-               * than picked once. The employee's own history says "days" for the same
-               * reason and needs no such test: every row there is theirs.
-               */
-              label={`Download ${rows.length} ${downloadUnit}`}
-              disabled={rows.length === 0}
-              options={[
-                {
-                  key: "excel",
-                  label: "Excel (CSV)",
-                  hint: "Opens in Excel or Sheets. Sort it, total it, paste it.",
-                  onSelect: downloadCsvFile,
-                },
-                {
-                  key: "pdf",
-                  label: "PDF",
-                  hint: "A sheet to file or hand over, with your letterhead.",
-                  onSelect: downloadPdf,
-                },
-              ]}
-            />
-          </>
-        }
-      />
+        {/* Two rows of controls, and the split is meaningful: the first says WHICH days,
+            the second says how to arrange them. */}
+        <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
+          <StatusFilter selected={statuses} onChange={setStatuses} counts={counts} />
+          <GroupByFilter value={groupBy} onChange={setGroupBy} />
+        </div>
+      </div>
 
-      {/* Two rows of controls, and the split is meaningful: the first says WHICH days,
-          the second says how to arrange them. */}
-      <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
-        <StatusFilter selected={statuses} onChange={setStatuses} counts={counts} />
-        <GroupByFilter value={groupBy} onChange={setGroupBy} />
+      {/*
+        THE DOWNLOAD LEFT THE FILTER ROW, at every width.
+        
+        It used to ride in the period row's `actions` slot beside the employee picker,
+        which put the one control that produces a FILE in the middle of the controls that
+        decide what goes in it — and on a phone that meant it sat between "To" and the day
+        chips, four scrolls from the table it exports. Here it is the last thing before
+        the rows, which is both where it belongs and where it survives the panel above
+        being collapsed.
+        
+        `ml-auto` from `lg` up keeps it against the right edge, where it was.
+      */}
+      <div className="flex lg:justify-end">
+        <DownloadMenu
+          /*
+           * "RECORDS", NOT "DAYS", once more than one person is in the table. A row here
+           * is one PERSON'S day, so five staff on a single date is five rows and the word
+           * was "days" — a button offering five days of a range one day wide. Filtered to
+           * one person every row IS a day of theirs, which is why the word is derived
+           * from the data rather than picked once.
+           *
+           * The button NAMES ITS COUNT, so what the file will contain is legible before
+           * it lands rather than after — and it is the only thing that shows the chips
+           * above narrowed it. Disabled at zero: an export of nothing is a file with a
+           * header row, which looks like a broken download rather than an empty filter.
+           */
+          label={`Download ${rows.length} ${downloadUnit}`}
+          disabled={rows.length === 0}
+          options={[
+            {
+              key: "excel",
+              label: "Excel (CSV)",
+              hint: "Opens in Excel or Sheets. Sort it, total it, paste it.",
+              onSelect: downloadCsvFile,
+            },
+            {
+              key: "pdf",
+              label: "PDF",
+              hint: "A sheet to file or hand over, with your letterhead.",
+              onSelect: downloadPdf,
+            },
+          ]}
+        />
       </div>
 
       <AttendanceTable

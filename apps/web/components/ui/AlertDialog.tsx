@@ -317,7 +317,7 @@ export function AlertProvider({ children }: { children: React.ReactNode }) {
             tabIndex={-1}
             // max-h + scroll: a VALIDATION_FAILED carries one line per bad field, so
             // this panel is not always short, and its buttons must stay reachable.
-            className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-card border border-line bg-surface shadow-lift outline-none animate-[enter-card_200ms_cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none sm:rounded-card"
+            className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-card border border-line bg-surface shadow-lift outline-none flip-in sm:rounded-card"
             style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
           >
             {/* A colour bar AND a glyph AND a word — colour is never the only channel. */}

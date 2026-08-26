@@ -549,7 +549,9 @@ export function AppShell({
             </Link>
           </div>
 
-          <div className="flex items-center gap-3">
+          {/* `min-w-0` here too: the cap has to be able to reach the child that truncates,
+              and a flex item that will not shrink stops it one level short. */}
+          <div className="flex min-w-0 items-center gap-3">
             {/* TENANT identity — the company's own logo, then its name and the person. */}
             {tenantLogoUrl && (
               <img
@@ -561,7 +563,23 @@ export function AppShell({
                 className="h-8 w-8 shrink-0 rounded-pill bg-white/10 object-contain"
               />
             )}
-            <div className="max-w-[45vw] text-right leading-tight sm:max-w-none">
+            {/*
+             * `min-w-0` IS THE FIX FOR THE PAGE'S HORIZONTAL SCROLLBAR.
+             *
+             * A flex item's `min-width` defaults to `auto`, which means "never smaller
+             * than my content" — so this block refused to shrink and pushed the header
+             * wider than the window. Every console page then had a horizontal scrollbar
+             * along the bottom, and the company name ran under the avatar and off the
+             * right edge, which is what it looked like from the outside.
+             *
+             * The `truncate` on both lines below could not help: an ellipsis needs a
+             * constrained width to be constrained TO, and until this the width was
+             * whatever the longest company name happened to be.
+             *
+             * `sm:max-w-none` is what exposed it. Below `sm` the 45vw cap was doing this
+             * job by accident, so the bug only ever showed on the desktop console.
+             */}
+            <div className="min-w-0 max-w-[45vw] text-right leading-tight sm:max-w-none">
               <span className="block truncate font-display text-body font-semibold uppercase tracking-wide text-white">
                 {tenantName}
               </span>
@@ -668,9 +686,17 @@ export function AppShell({
                         {(() => {
                           const Icon = NAV_ICONS[item.icon];
                           return (
-                            <span className="relative shrink-0">
+                            /*
+                             * `rail-icon` is what carries the hover fill — a rounded
+                             * square that grows from a hairline of this item's own colour
+                             * to a solid one, with the glyph turning white as it lands.
+                             * See globals.css; the colour is chosen there by position, so
+                             * a nav item added later is in the scheme without anybody
+                             * remembering to put it there.
+                             */
+                            <span className="rail-icon relative shrink-0">
                               <Icon
-                                className={`h-5 w-5 ${
+                                className={`relative h-5 w-5 ${
                                   active ? "text-white" : "text-nav-idle"
                                 }`}
                               />

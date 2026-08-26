@@ -1,4 +1,5 @@
 import fp from 'fastify-plugin';
+import { silentAlerter, type Alerter } from '../services/alert.service.js';
 import { ZodError } from 'zod';
 import type { FastifyInstance } from 'fastify';
 
@@ -48,7 +49,11 @@ const PG_CODES: Record<string, { status: number; code: string; message: string }
   },
 };
 
-async function plugin(fastify: FastifyInstance): Promise<void> {
+async function plugin(
+  fastify: FastifyInstance,
+  opts: { alerter?: Alerter } = {},
+): Promise<void> {
+  const alerter = opts.alerter ?? silentAlerter;
   fastify.setErrorHandler((error, request, reply) => {
     if (error instanceof ZodError) {
       return reply.status(400).send({
@@ -93,7 +98,25 @@ async function plugin(fastify: FastifyInstance): Promise<void> {
     // Log the real error; return nothing about it. Stack traces and driver messages
     // leak schema details, and secrets are never logged in full anywhere.
     request.log.error({ err: error }, 'unhandled error');
-    return reply.status(err.statusCode && err.statusCode < 500 ? err.statusCode : 500).send({
+
+    /*
+     * A 5xx IS THE ONLY THING WORTH WAKING SOMEBODY FOR. A 4xx is the client being told
+     * no, which is the API working; alerting on those would bury the one that means the
+     * server is broken.
+     *
+     * The method and route are enough to find it in the log — the route PATTERN, not the
+     * URL, so an id never crosses to a third party and one broken endpoint groups into
+     * one alert rather than one per record.
+     */
+    const status = err.statusCode && err.statusCode < 500 ? err.statusCode : 500;
+    if (status >= 500) {
+      alerter.fire({
+        title: `${request.method} ${request.routeOptions?.url ?? request.url} failed`,
+        detail: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+
+    return reply.status(status).send({
       error: {
         code: 'INTERNAL_ERROR',
         message: 'Something went wrong on our side. Try again in a moment.',

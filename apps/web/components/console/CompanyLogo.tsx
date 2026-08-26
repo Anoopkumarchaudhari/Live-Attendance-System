@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { authedFetch } from '../../lib/useApi';
 import { useAlert } from '../ui/AlertDialog';
+import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { env } from '../../lib/env';
 
 /**
@@ -90,6 +91,12 @@ export function CompanyLogo({
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
+  /**
+   * Removing the logo asks first. It is one tap on a small button, and what it changes
+   * is every payslip and every printed attendance sheet from that moment on — documents
+   * that leave the building with the company's mark on them, or now without it.
+   */
+  const [confirming, setConfirming] = useState(false);
   const alert = useAlert();
 
   async function upload(file: File) {
@@ -147,6 +154,7 @@ export function CompanyLogo({
   }
 
   async function remove() {
+    setConfirming(false);
     setBusy(true);
     await alert.run(async () => {
       await authedFetch('/owner/company/logo', { method: 'DELETE' });
@@ -242,7 +250,7 @@ export function CompanyLogo({
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void remove()}
+                onClick={() => setConfirming(true)}
                 className="btn btn-secondary btn-sm"
               >
                 Remove
@@ -251,6 +259,20 @@ export function CompanyLogo({
           </div>
         </div>
       </div>
+      <ConfirmDialog
+        open={confirming}
+        destructive
+        title="Remove the company logo?"
+        message={
+          'The console header and every payslip and attendance sheet go back to the app mark.' +
+          '\n\nThe file is deleted, so putting it back means uploading it again.'
+        }
+        confirmLabel="Remove"
+        busy={busy}
+        busyLabel="Removing…"
+        onConfirm={() => void remove()}
+        onCancel={() => setConfirming(false)}
+      />
     </div>
   );
 }

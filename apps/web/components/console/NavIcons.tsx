@@ -199,13 +199,28 @@ function LeaderboardIcon({ className }: { className?: string }) {
 }
 
 /**
- * Settings — two tracks with a knob on each.
+ * Settings — an eight-tooth gear.
  *
- * NOT A GEAR, which is the other obvious choice. At 20px with a 1.6 stroke a cog's teeth
- * collapse into a fuzzy ring, and the two shapes that survive that — a plain circle and a
- * ring — are what the sync dot and the profile avatar already are, three rows apart.
- * Sliders stay legible at this size and say "controls" rather than "machinery", which is
- * what is actually behind this one: your password, your session, your sync state.
+ * THIS FILE USED TO ARGUE AGAINST ONE, and the argument was half right. It said a cog's
+ * teeth collapse into a fuzzy ring at 20px with a 1.6 stroke, which is true of the cog
+ * everybody reaches for: twelve or more fine teeth, drawn large and scaled down. At this
+ * size the gaps between them fall below a pixel and the whole rim greys out.
+ *
+ * IT IS A FUNCTION OF TOOTH COUNT, NOT OF GEARS. Eight broad teeth with gaps wider than
+ * the stroke stay separate all the way down — rendered at 20px this reads as a gear, not
+ * as a ring, which is the thing the old note was protecting against.
+ *
+ * The other half of that argument was that a ring would collide with the sync dot and
+ * the profile avatar three rows apart. Still true, and still avoided: what survives here
+ * is a toothed silhouette, which is not a shape anything else in the rail has.
+ *
+ * WHY CHANGE AT ALL. The sliders were legible and said "controls", but a gear is what
+ * people look for. Nobody scans a sidebar for two tracks with knobs on them.
+ *
+ * GEOMETRY, so the next person does not have to re-derive it. Centre 10,10; tips at
+ * r=8.5, roots at r=6.3, hole at r=2.9. Eight 45° periods, each a 19° tooth top, a 6.5°
+ * shoulder, a valley and a shoulder back. The tips land 0.7px inside the box once the
+ * 1.6 stroke is accounted for, so nothing clips.
  *
  * Exported separately rather than added to NAV_ICONS below: that map is keyed by
  * destination, and this opens a panel in place.
@@ -213,10 +228,10 @@ function LeaderboardIcon({ className }: { className?: string }) {
 export function SettingsIcon({ className }: { className?: string }) {
   return (
     <svg {...SHARED} className={className}>
-      <path d="M3 6.5h8M15.5 6.5h1.5" />
-      <circle cx="13" cy="6.5" r="2.2" />
-      <path d="M3 13.5h1.5M9 13.5h8" />
-      <circle cx="6.7" cy="13.5" r="2.2" />
+      <path
+        d="M8.6 1.62L11.4 1.62L11.74 3.94L13.05 4.49L14.94 3.08L16.92 5.06L15.51 6.95L16.06 8.26L18.38 8.6L18.38 11.4L16.06 11.74L15.51 13.05L16.92 14.94L14.94 16.92L13.05 15.51L11.74 16.06L11.4 18.38L8.6 18.38L8.26 16.06L6.95 15.51L5.06 16.92L3.08 14.94L4.49 13.05L3.94 11.74L1.62 11.4L1.62 8.6L3.94 8.26L4.49 6.95L3.08 5.06L5.06 3.08L6.95 4.49L8.26 3.94Z"
+      />
+      <circle cx="10" cy="10" r="2.9" />
     </svg>
   );
 }

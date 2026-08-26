@@ -1,0 +1,111 @@
+# Continuous integration.
+#
+# WHY THIS EXISTS. There are 549 tests in this repository and, until this file, nothing
+# ran them unless somebody remembered to. Tests that run when you remember are a ritual,
+# not a safety net — and the ones here are worth more than most, because the correctness
+# of this product lives in PostgreSQL rather than in TypeScript: RLS policies, triggers,
+# check constraints, the append-only compensation rule. `tsc` cannot see any of it.
+#
+# A migration that quietly breaks tenant isolation passes every local check and fails in
+# production, one company reading another's payroll. `tests/isolation.test.ts` is the only
+# thing that catches it, and it needs a real database to do so.
+#
+# WHAT RUNS WHERE. Two jobs, deliberately:
+#
+#   checks  lint, typecheck, the timezone guard and both builds. Fast, no Docker, and it
+#           is what fails on the ordinary mistake — so it should not queue behind the
+#           slow job to say so.
+#   tests   the full suite. The API half boots a real postgres:16 per test file through
+#           Testcontainers, which is why this takes minutes and why it is on its own.
+#
+# They run in parallel; a red X on either blocks the merge.
+
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  # So a red main can be re-checked after a fix without pushing an empty commit.
+  workflow_dispatch:
+
+# A second push to the same branch makes the first run's answer worthless. Cancel it
+# rather than paying for both — except on master, where every commit's result is a
+# record worth keeping.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+env:
+  # Matches `engines.node` in the root package.json. Pinned to a major rather than
+  # `latest`: a Node release should be a decision, not something that arrives on a
+  # Tuesday and turns the build red.
+  NODE_VERSION: '22'
+
+jobs:
+  checks:
+    name: Lint, types and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # `packageManager` in package.json pins the version; this action reads it, so the
+      # CI and the laptop cannot drift.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # THE BUILD VALIDATES ENV AT BUILD TIME — next.config.ts imports lib/env, which
+      # runs the Zod schema — so `next build` fails without a .env. The generator writes
+      # a throwaway one with real random secrets; nothing here ever connects anywhere.
+      - name: Generate a throwaway .env
+        run: node scripts/make-dev-env.mjs
+
+      - run: pnpm lint
+
+      - run: pnpm typecheck
+
+      # No hardcoded timezone literal may reach the codebase: every local-date derivation
+      # has to read companies.timezone, and a hardcoded 'Asia/Kolkata' is a silent wrong
+      # answer for any company outside it.
+      - name: Timezone guard
+        run: pnpm guard:timezone
+
+      - run: pnpm build
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    # The API suite boots a postgres container per test FILE — 22 of them. It runs in
+    # about three minutes locally; this is generous enough to absorb a slow runner
+    # without being so generous that a genuine hang burns half an hour.
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Generate a throwaway .env
+        run: node scripts/make-dev-env.mjs
+
+      # Pulled explicitly rather than left to the first test file. Testcontainers' wait
+      # strategy starts its clock when the container starts, and a cold pull inside that
+      # window reads as a database that never became ready — a timeout that looks like a
+      # flaky test and is actually a slow network.
+      - name: Pre-pull the database image
+        run: docker pull postgres:16
+
+      - run: pnpm test
