@@ -2,12 +2,15 @@ import cron, { type ScheduledTask } from 'node-cron';
 import type { Pool } from 'pg';
 
 import { runActivityRollup } from './activityRollup.job.js';
+import { runCloseOpenShifts } from './closeOpenShifts.job.js';
 import { runMarkAbsent } from './markAbsent.job.js';
 import { runPurgePhotos } from './purgePhotos.job.js';
 import { previousPeriod, runPayrollSnapshot } from './payrollSnapshot.job.js';
 import { purgeOtpChallenges } from '../services/otp.service.js';
 import { loadRules, type RulesCache } from '../services/rules.service.js';
+import type { JobRuns } from '../services/jobRuns.service.js';
 import type { Storage } from '../services/storage.service.js';
+import type { Push } from '../services/push.service.js';
 
 /**
  * The cron registry.
@@ -36,6 +39,19 @@ export interface SchedulerDeps {
   storage: Storage;
   /** The company's own local dates are derived inside each job. */
   now?: () => Date;
+  /**
+   * Optional, and closeOpenShifts is the only job that wants one: it is the only one
+   * that has something to TELL somebody. Left out — as the tests leave it out — the
+   * sweep still runs and still closes days; only the nudge and the owner's heads-up go
+   * quiet, which is the right way round for a courtesy.
+   */
+  push?: Push;
+  /**
+   * Where each run is written down, so a job that has been failing for a week is visible
+   * somewhere other than the journal. Optional: the tests drive the jobs directly and have
+   * no use for the bookkeeping, and a deployment without it still runs everything.
+   */
+  jobRuns?: JobRuns;
   log: (message: string, meta?: Record<string, unknown>) => void;
 }
 
@@ -43,7 +59,13 @@ export interface Scheduler {
   stop(): void;
   /** Exposed so tests and an operator can run a job on demand. */
   runNow(
-    job: 'markAbsent' | 'purgePhotos' | 'payrollSnapshot' | 'cleanOtp' | 'activityRollup',
+    job:
+      | 'markAbsent'
+      | 'closeOpenShifts'
+      | 'purgePhotos'
+      | 'payrollSnapshot'
+      | 'cleanOtp'
+      | 'activityRollup',
   ): Promise<unknown>;
 }
 
@@ -71,10 +93,24 @@ const SCHEDULES = {
    * top of the hour, where everything else on a host tends to be scheduled.
    */
   activityRollup: '7 * * * *',
+  /**
+   * EVERY QUARTER HOUR, and the frequency is the feature.
+   *
+   * Both halves of this job are time-of-day rules in each company's OWN zone — "nudge
+   * anybody still checked in", "close anything left open past the cut-off" — and there is
+   * no single UTC moment that is 04:00 everywhere. Running often and checking each
+   * company's local clock is how markAbsent handles the same problem, and the quarter
+   * hour is what lets a reminder land near the minute it was asked for instead of within
+   * an hour of it.
+   *
+   * Cheap by construction: both queries are backed by the partial indexes in 0025 and
+   * match nothing at all for most of the day.
+   */
+  closeOpenShifts: '*/15 * * * *',
 } as const;
 
 export function startScheduler(deps: SchedulerDeps): Scheduler {
-  const { pool, rulesCache, storage, log } = deps;
+  const { pool, rulesCache, storage, push, jobRuns, log } = deps;
   const now = deps.now ?? (() => new Date());
 
   const jobs = {
@@ -87,6 +123,27 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
       );
       const inserted = results.reduce((sum, r) => sum + r.inserted, 0);
       log('markAbsent complete', { companies: results.length, inserted });
+      return results;
+    },
+
+    async closeOpenShifts() {
+      const results = await runCloseOpenShifts(
+        pool,
+        now(),
+        (client, companyId, timezone) => loadRules(client, rulesCache, companyId, timezone),
+        log,
+        push,
+      );
+      const closed = results.reduce((sum, r) => sum + r.closed, 0);
+      const reminded = results.reduce((sum, r) => sum + r.reminded, 0);
+      /*
+       * Logged only when it did something. This runs 96 times a day and is silent on
+       * almost all of them; a line every quarter hour saying "closed 0" is how the one
+       * that says "closed 40" stops being noticed.
+       */
+      if (closed > 0 || reminded > 0) {
+        log('closeOpenShifts complete', { companies: results.length, closed, reminded });
+      }
       return results;
     },
 
@@ -135,15 +192,62 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
     },
   } as const;
 
+  /**
+   * WHAT EACH JOB REPORTS ABOUT ITSELF, and it is counts only — see the note on
+   * `job_runs.detail` in 0026 about why nothing identifying may be written there.
+   *
+   * A map rather than a `detail` argument threaded through every call: the jobs above
+   * already return their results, and this turns each result into the two or three numbers
+   * worth keeping without any of them having to know that a console exists.
+   */
+  const DETAIL: Partial<Record<keyof typeof jobs, (result: never) => unknown>> = {
+    markAbsent: (r: { inserted: number }[]) => ({
+      companies: r.length,
+      inserted: r.reduce((sum, x) => sum + x.inserted, 0),
+    }),
+    closeOpenShifts: (r: { closed: number; reminded: number }[]) => ({
+      companies: r.length,
+      closed: r.reduce((sum, x) => sum + x.closed, 0),
+      reminded: r.reduce((sum, x) => sum + x.reminded, 0),
+    }),
+    purgePhotos: (r: { deleted: number; failed: number }[]) => ({
+      deleted: r.reduce((sum, x) => sum + x.deleted, 0),
+      failed: r.reduce((sum, x) => sum + x.failed, 0),
+    }),
+    payrollSnapshot: (r: { period: string; written: number; skipped: number }) => ({
+      period: r.period,
+      written: r.written,
+      skipped: r.skipped,
+    }),
+    cleanOtp: (deleted: number) => ({ deleted }),
+    activityRollup: (r: { days: number }[]) => ({
+      companies: r.length,
+      days: r.reduce((sum, x) => sum + x.days, 0),
+    }),
+  } as Partial<Record<keyof typeof jobs, (result: never) => unknown>>;
+
+  /**
+   * Every job, wrapped so its outcome is written down.
+   *
+   * AROUND the job rather than inside each one: a job that had to remember to report
+   * itself is a job that will be added one day without doing so, and the one nobody
+   * wrapped is exactly the one whose silence matters.
+   */
+  const runJob = (name: keyof typeof jobs): Promise<unknown> => {
+    const work = jobs[name] as () => Promise<unknown>;
+    if (!jobRuns) return work();
+    const detail = DETAIL[name] as ((result: unknown) => unknown) | undefined;
+    return jobRuns.record(name, work, detail);
+  };
+
   const tasks: ScheduledTask[] = [];
 
   for (const [name, expression] of Object.entries(SCHEDULES)) {
-    const run = jobs[name as keyof typeof jobs];
     tasks.push(
       cron.schedule(expression, () => {
         // Each job owns its own failure. One throwing must not stop the others, and
         // an unhandled rejection inside a cron tick would take the process down.
-        void run().catch((err: unknown) =>
+        void runJob(name as keyof typeof jobs).catch((err: unknown) =>
           log(`ALERT: scheduled job failed`, {
             job: name,
             error: String((err as Error).message),
@@ -173,7 +277,7 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
    * one did: an API that refuses to start because it could not mark yesterday's
    * absences has turned a reporting gap into an outage.
    */
-  void jobs.markAbsent().catch((err: unknown) =>
+  void runJob('markAbsent').catch((err: unknown) =>
     log('ALERT: startup catch-up failed', {
       job: 'markAbsent',
       error: String((err as Error).message),
@@ -185,7 +289,9 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
       for (const task of tasks) task.stop();
     },
     runNow(job) {
-      return jobs[job]();
+      // Recorded like a scheduled run: a job an operator kicked off by hand is exactly the
+      // one somebody wants to see the outcome of afterwards.
+      return runJob(job);
     },
   };
 }

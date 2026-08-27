@@ -1,5 +1,5 @@
 import { formatInTimeZone } from 'date-fns-tz';
-import type { DayStatus, LiveStatus } from '@liveattendance/shared';
+import type { DayStatus, LiveStatus, ReviewReason } from '@liveattendance/shared';
 
 /**
  * Day-status derivation (§6.1) and the live-status machine (§6.2).
@@ -19,12 +19,45 @@ export interface DerivationRules {
   minHalfDayMinutes: number;
   /** IANA zone from companies.timezone. Never a literal anywhere else. */
   timezone: string;
+  /**
+   * HOW LATE A SHIFT MAY RUN BEFORE A NEW DAY BEGINS — 'HH:MM' local, '04:00' by default.
+   *
+   * Nothing in THIS file reads it; the attachment decision it drives needs to know
+   * whether a shift is open, which is a database question and lives in the drain
+   * (offline/intents.ts). It is carried here because it is frozen into the same
+   * rules_snapshot as everything else, and a rule that travels with the day is a rule
+   * that cannot be changed out from under it.
+   */
+  nightCutoff?: string;
+  /** Minutes past which a day is overtime. Defaults to a full day. */
+  overtimeAfterMinutes?: number;
+  /** The daily ceiling on overtime — the guard against a forgotten punch. */
+  overtimeCapMinutes?: number;
+  /** On: overtime waits for the owner. Off: the minutes stand on their own. */
+  overtimeNeedsApproval?: boolean;
 }
 
 export interface PunchLike {
   punchType: 'in' | 'out';
   /** An instant. Stored as timestamptz; compared in the company's zone. */
   punchedAt: Date | string;
+  /**
+   * WAS THIS PUNCH MADE AT THE WORKPLACE? `punches.flagged` — true when it landed
+   * outside the geofence.
+   *
+   * It is here for exactly one purpose, and it is the answer to the hardest case in the
+   * whole feature: somebody who left at 21:00, remembered at 02:00, and pressed CHECK
+   * OUT from bed. That punch is real, it is honest, and it is not five hours of work —
+   * so a check-out made away from the workplace closes the day and earns no overtime.
+   *
+   * To fake overtime you would then have to be standing at the office at 02:00, which
+   * is not faking overtime.
+   *
+   * Optional because a synthesised punch has no geofence reading: an owner's correction
+   * builds punch-shaped input out of two timestamps, and a time the owner typed is
+   * trusted by construction rather than by where a phone was.
+   */
+  flagged?: boolean;
 }
 
 export interface LeaveLike {
@@ -49,6 +82,15 @@ export interface Derived {
   workedMinutes: number;
   isLate: boolean;
   lateByMinutes: number;
+  /** Minutes worked beyond `overtimeAfterMinutes`, capped. Zero unless earned on site. */
+  overtimeMinutes: number;
+  /**
+   * Why this day is waiting on a person, or null when it is not. Derivation can only
+   * ever produce the two REASONS IT CAN SEE — an overtime day to approve, and a
+   * check-out made away from the workplace. 'no_checkout' comes from the night job,
+   * because a day still running at four in the afternoon is not a problem yet.
+   */
+  reviewReason: ReviewReason | null;
 }
 
 /**
@@ -163,6 +205,112 @@ export function totalWorkedMinutes(punches: PunchLike[]): number {
 }
 
 /**
+ * Defaults for the overtime rules, for a snapshot written before 0025 existed.
+ *
+ * These MIRROR THE COLUMN DEFAULTS in that migration and must stay in step with them —
+ * the two are read on different paths (a live rules row, and a row's frozen snapshot),
+ * and a day derived from each should not be able to disagree with itself.
+ */
+export const OVERTIME_DEFAULTS = {
+  nightCutoff: '04:00',
+  /** A full day plus half an hour. See the migration for why the grace is not zero. */
+  overtimeAfterMinutes: 510,
+  overtimeCapMinutes: 240,
+  overtimeNeedsApproval: true,
+} as const;
+
+/**
+ * Is this instant inside the window in which a shift may still belong to YESTERDAY?
+ *
+ * Pure, and separated out so the one comparison that decides which day a 01:00 punch
+ * lands on can be read and tested on its own — the drain applies it, the night job
+ * applies it, and the two must never disagree about where the boundary is.
+ */
+export function isBeforeNightCutoff(
+  instant: Date | string,
+  timezone: string,
+  nightCutoff: string = OVERTIME_DEFAULTS.nightCutoff,
+): boolean {
+  return localMinutes(instant, timezone) < parseHhMm(nightCutoff);
+}
+
+/**
+ * A calendar date shifted by whole days.
+ *
+ * UTC arithmetic, exactly as `localDayOfWeek` and `endOfMonth` above: these are calendar
+ * facts, not instants, and the host's own zone must not be able to shift one.
+ */
+export function shiftIsoDate(date: string, days: number): string {
+  const at = new Date(`${date}T00:00:00Z`);
+  at.setUTCDate(at.getUTCDate() + days);
+  return at.toISOString().slice(0, 10);
+}
+
+/** The calendar day before this one. */
+export function previousDate(workDate: string): string {
+  return shiftIsoDate(workDate, -1);
+}
+
+/**
+ * §6.8 — overtime, and the two ways a day can end up needing a person.
+ *
+ * THE RULE IN ONE LINE: minutes beyond a full day, capped, and only from a check-out
+ * made at the workplace.
+ *
+ * Every clause below exists because of a specific way the naive version is wrong:
+ *
+ *   - `checked_out` only. A day still running has no end time, so any figure derived
+ *     from it is a figure that will change. Somebody at their desk at 17:59 is not
+ *     accruing overtime that vanishes when they leave at 18:00.
+ *   - Present and half days only. A weekend, a holiday, an absence and an approved leave
+ *     are not days whose length means anything (§5.5) — they enter no payroll count, so
+ *     minutes recorded against them would be minutes with nowhere to go. A HALF DAY does
+ *     count: somebody who arrived at 11:00 and left at 01:00 worked fourteen hours, and
+ *     being late is already paid for by the half-day deduction.
+ *   - The cap. This is the one clause that is about a BUG rather than a policy: a
+ *     forgotten check-out that somehow reaches here with a real fourteen-hour span must
+ *     not be able to produce a fourteen-hour bill.
+ *   - The geofence. See PunchLike.flagged — this is the answer to the 02:00 tap from bed,
+ *     and it is what makes a check-out evidence rather than merely a record.
+ */
+function deriveOvertime(input: {
+  dayStatus: DayStatus;
+  liveStatus: LiveStatus;
+  workedMinutes: number;
+  lastOutPunch: PunchLike | undefined;
+  rules: DerivationRules;
+}): { overtimeMinutes: number; reviewReason: ReviewReason | null } {
+  const { dayStatus, liveStatus, workedMinutes, lastOutPunch, rules } = input;
+  const none = { overtimeMinutes: 0, reviewReason: null };
+
+  if (liveStatus !== 'checked_out') return none;
+  if (dayStatus !== 'present' && dayStatus !== 'half_day') return none;
+
+  const after = rules.overtimeAfterMinutes ?? OVERTIME_DEFAULTS.overtimeAfterMinutes;
+  const cap = rules.overtimeCapMinutes ?? OVERTIME_DEFAULTS.overtimeCapMinutes;
+
+  const beyond = workedMinutes - after;
+  if (beyond <= 0) return none;
+
+  /*
+   * A CHECK-OUT MADE AWAY FROM THE WORKPLACE EARNS NOTHING — and note where this test
+   * sits. It is BELOW the `beyond <= 0` line on purpose: an ordinary day where somebody
+   * tapped out from the car park is nobody's problem and must not fill the owner's queue.
+   * Only a day that is both long enough to be worth money AND ended somewhere other than
+   * work is a question, and it is precisely the shape of "I forgot, and remembered at two
+   * in the morning".
+   */
+  if (lastOutPunch?.flagged) {
+    return { overtimeMinutes: 0, reviewReason: 'off_site_checkout' };
+  }
+
+  const overtimeMinutes = Math.min(beyond, cap);
+  const needsApproval = rules.overtimeNeedsApproval ?? OVERTIME_DEFAULTS.overtimeNeedsApproval;
+
+  return { overtimeMinutes, reviewReason: needsApproval ? 'overtime' : null };
+}
+
+/**
  * §6.2 — the live-status machine.
  *
  *   not_started ──check-in──▶ live ──check-out──▶ checked_out ──re-check-in──▶ live
@@ -206,52 +354,77 @@ export function deriveDayStatus(input: DerivationInput): Derived {
   const workedMinutes = totalWorkedMinutes(ordered);
   const liveStatus = deriveLiveStatus(ordered, leave);
 
-  const base = { firstIn, lastOut, workedMinutes, liveStatus };
+  /**
+   * THE STATUS CHAIN IS UNCHANGED, and it is worth saying why it is now a nested
+   * function rather than a run of early returns.
+   *
+   * Overtime is decided FROM the status — it applies to a present or half day and to
+   * nothing else — so it cannot be computed until the chain has finished. Left as
+   * early returns, every one of the eight exits below would have had to remember to
+   * call deriveOvertime, and the one that forgot would silently pay nobody. The
+   * precedence and the guards inside are exactly as they were.
+   */
+  const classify = (): { dayStatus: DayStatus; isLate: boolean; lateByMinutes: number } => {
+    if (holiday) return { dayStatus: 'holiday', isLate: false, lateByMinutes: 0 };
 
-  if (holiday) {
-    return { ...base, dayStatus: 'holiday', isLate: false, lateByMinutes: 0 };
-  }
+    if (rules.weekOffDays.includes(localDayOfWeek(workDate))) {
+      // The enum value is 'weekend'; the design token is named 'weekoff'. Both names
+      // are in the spec — see DAY_STATUS_TOKEN in the tailwind preset.
+      return { dayStatus: 'weekend', isLate: false, lateByMinutes: 0 };
+    }
 
-  if (rules.weekOffDays.includes(localDayOfWeek(workDate))) {
-    // The enum value is 'weekend'; the design token is named 'weekoff'. Both names
-    // are in the spec — see DAY_STATUS_TOKEN in the tailwind preset.
-    return { ...base, dayStatus: 'weekend', isLate: false, lateByMinutes: 0 };
-  }
+    if (leave?.status === 'approved') {
+      return { dayStatus: 'leave', isLate: false, lateByMinutes: 0 };
+    }
 
-  if (leave?.status === 'approved') {
-    return { ...base, dayStatus: 'leave', isLate: false, lateByMinutes: 0 };
-  }
+    // No punches at all on a working day. Absence is otherwise an absence of data,
+    // which cannot be counted, charted or paid against — hence markAbsent.
+    if (!firstInPunch) {
+      return { dayStatus: 'absent', isLate: false, lateByMinutes: 0 };
+    }
 
-  // No punches at all on a working day. Absence is otherwise an absence of data,
-  // which cannot be counted, charted or paid against — hence markAbsent.
-  if (!firstInPunch) {
-    return { ...base, dayStatus: 'absent', isLate: false, lateByMinutes: 0 };
-  }
+    const arrivalMinutes = localMinutes(firstInPunch.punchedAt, rules.timezone);
+    const halfDayAfter = parseHhMm(rules.halfDayAfter);
+    const absentAfter = parseHhMm(rules.absentAfter);
 
-  const arrivalMinutes = localMinutes(firstInPunch.punchedAt, rules.timezone);
-  const halfDayAfter = parseHhMm(rules.halfDayAfter);
-  const absentAfter = parseHhMm(rules.absentAfter);
+    const isLate = arrivalMinutes > halfDayAfter;
+    const lateByMinutes = isLate ? arrivalMinutes - halfDayAfter : 0;
 
-  const isLate = arrivalMinutes > halfDayAfter;
-  const lateByMinutes = isLate ? arrivalMinutes - halfDayAfter : 0;
+    // Arrived so late the day does not count at all, even though they did turn up.
+    if (arrivalMinutes > absentAfter) {
+      return { dayStatus: 'absent', isLate, lateByMinutes };
+    }
 
-  // Arrived so late the day does not count at all, even though they did turn up.
-  if (arrivalMinutes > absentAfter) {
-    return { ...base, dayStatus: 'absent', isLate, lateByMinutes };
-  }
+    if (arrivalMinutes > halfDayAfter) {
+      return { dayStatus: 'half_day', isLate, lateByMinutes };
+    }
 
-  if (arrivalMinutes > halfDayAfter) {
-    return { ...base, dayStatus: 'half_day', isLate, lateByMinutes };
-  }
+    // On time, but did not stay long enough for a full day. Checked after the arrival
+    // cutoffs so that someone who arrived punctually and is still working is not
+    // marked down mid-morning — worked minutes only settle once they check out.
+    if (liveStatus === 'checked_out' && workedMinutes < rules.minFullDayMinutes) {
+      return { dayStatus: 'half_day', isLate, lateByMinutes };
+    }
 
-  // On time, but did not stay long enough for a full day. Checked after the arrival
-  // cutoffs so that someone who arrived punctually and is still working is not
-  // marked down mid-morning — worked minutes only settle once they check out.
-  if (liveStatus === 'checked_out' && workedMinutes < rules.minFullDayMinutes) {
-    return { ...base, dayStatus: 'half_day', isLate, lateByMinutes };
-  }
+    return { dayStatus: 'present', isLate, lateByMinutes };
+  };
 
-  return { ...base, dayStatus: 'present', isLate, lateByMinutes };
+  const status = classify();
+
+  return {
+    firstIn,
+    lastOut,
+    workedMinutes,
+    liveStatus,
+    ...status,
+    ...deriveOvertime({
+      dayStatus: status.dayStatus,
+      liveStatus,
+      workedMinutes,
+      lastOutPunch,
+      rules,
+    }),
+  };
 }
 
 /**
@@ -270,5 +443,17 @@ export function toRulesSnapshot(rules: DerivationRules): Record<string, unknown>
     minFullDayMinutes: rules.minFullDayMinutes,
     minHalfDayMinutes: rules.minHalfDayMinutes,
     timezone: rules.timezone,
+    /*
+     * THE OVERTIME RULES TRAVEL WITH THE DAY TOO, for exactly the reason the cutoffs
+     * do: raising the daily cap in December must not silently rewrite how much overtime
+     * July recorded. `nightCutoff` is snapshotted even though nothing in this file
+     * reads it — a punch queued offline on Tuesday drains on Thursday and has to be
+     * filed against Tuesday's boundary, not the one the owner has since moved.
+     */
+    nightCutoff: rules.nightCutoff ?? OVERTIME_DEFAULTS.nightCutoff,
+    overtimeAfterMinutes: rules.overtimeAfterMinutes ?? OVERTIME_DEFAULTS.overtimeAfterMinutes,
+    overtimeCapMinutes: rules.overtimeCapMinutes ?? OVERTIME_DEFAULTS.overtimeCapMinutes,
+    overtimeNeedsApproval:
+      rules.overtimeNeedsApproval ?? OVERTIME_DEFAULTS.overtimeNeedsApproval,
   };
 }

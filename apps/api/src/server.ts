@@ -16,6 +16,8 @@ import { rateLimitPlugin } from './plugins/rateLimit.plugin.js';
 import { createCompanyCache } from './services/company.service.js';
 import { createMailer, type Mailer } from './services/mail.service.js';
 import { createPush } from './services/push.service.js';
+import { createMetrics } from './services/metrics.service.js';
+import { createJobRuns } from './services/jobRuns.service.js';
 import { createRulesCache } from './services/rules.service.js';
 import { createRedisBus, localBus } from './services/cacheBus.js';
 import { createWebhookAlerter, silentAlerter } from './services/alert.service.js';
@@ -108,11 +110,21 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
    * `silentAlerter`, which is a real implementation rather than a null check — see
    * alert.service.ts, and the same argument `localBus` makes for Redis.
    */
+  /**
+   * 5xx counts since boot, for the console's monitoring panel.
+   *
+   * Created here and handed to the two places that need it — the error handler that
+   * increments it and the console route that reads it — rather than reached through a
+   * module singleton, for the reason §6.7 gives about the rules cache: shared mutable
+   * state nobody passes is state nobody can see the lifetime of.
+   */
+  const metrics = createMetrics();
+
   const alerter = env.ALERT_WEBHOOK_URL
     ? createWebhookAlerter(env.ALERT_WEBHOOK_URL, env.NODE_ENV, app.log)
     : silentAlerter;
 
-  await app.register(errorHandlerPlugin, { alerter });
+  await app.register(errorHandlerPlugin, { alerter, metrics });
   await app.register(helmet, { contentSecurityPolicy: env.NODE_ENV === 'production' });
   await app.register(cors, {
     origin: env.WEB_ORIGIN,
@@ -208,7 +220,18 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
       await ownerRoutes(instance, { rulesCache, companyCache, storage, push, env, cacheBus });
       await employeeRoutes(instance, { rulesCache, storage, push, env });
       await pushRoutes(instance, { push });
-      await devConsoleRoutes(instance, { consolePool, companyCache, env, cacheBus });
+      await devConsoleRoutes(instance, {
+        consolePool,
+        // The monitoring panel's liveness ping, outbox depth and Redis state — see the
+        // note on `pool` in that file for why the read-only role cannot answer these.
+        pool,
+        outbox,
+        redis: redis?.client,
+        metrics,
+        companyCache,
+        env,
+        cacheBus,
+      });
     },
     { prefix: '/api' },
   );
@@ -226,6 +249,12 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
           pool,
           rulesCache,
           storage,
+          // Every run written down, so a job that has been failing for a week is visible
+          // on the console's monitoring panel rather than only in the journal.
+          jobRuns: createJobRuns(pool, (message, meta) => app.log.warn(meta ?? {}, message)),
+          // The nightly sweep is the one job that talks to people — "still at work?" to
+          // an employee, and the count of unfinished days to the owner.
+          push,
           log: (message, meta) => app.log.info(meta ?? {}, message),
         });
 

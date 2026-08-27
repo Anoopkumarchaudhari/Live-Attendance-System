@@ -1,6 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { Pool } from 'pg';
+import type { Database as Db } from 'better-sqlite3';
+import type Redis from 'ioredis';
 
 import { AppError } from '../plugins/errorHandler.plugin.js';
 import type { Env } from '../env.js';
@@ -16,6 +18,8 @@ import {
 import { invalidateCompany, type CompanyCache } from '../services/company.service.js';
 import { writeAudit } from '../services/audit.service.js';
 import type { CacheBus } from '../services/cacheBus.js';
+import type { Metrics } from '../services/metrics.service.js';
+import { failedCount, pendingCount, readSyncState } from '../offline/sqlite.js';
 
 /**
  * The developer console API — CLAUDE.md Phase 10.
@@ -56,8 +60,29 @@ interface Options {
    */
   cacheBus: CacheBus;
 
-  /** Connected as `liveattendance_ro`. Every read below uses this and only this. */
+  /**
+   * Connected as `liveattendance_ro`. Every read below uses this and only this — with one
+   * named exception, `pool` beneath it.
+   */
   consolePool: Pool;
+  /**
+   * THE APP'S OWN POOL, for the monitoring panel's liveness ping and for nothing else.
+   *
+   * It is worth being explicit about why this does not weaken the guarantee at the top of
+   * this file. That guarantee is that a handler here CANNOT read attendance, punches or
+   * pay, and it is enforced by the read-only role rather than by the handlers. This
+   * connection is not bounded that way — so the one query issued through it is
+   * `SELECT 1`, and the reason it has to be this pool is that the question is literally
+   * "can the API reach its database". Asked through the console's role it would answer for
+   * a connection the product does not use.
+   */
+  pool: Pool;
+  /** The SQLite outbox, read for depth and last-sync — the same numbers /health reports. */
+  outbox: Db;
+  /** Present only on a multi-instance deployment; reported so a dead one is visible. */
+  redis?: Redis | undefined;
+  /** 5xx counts since boot. Absent in tests, and the panel says so rather than showing 0. */
+  metrics?: Metrics | undefined;
   companyCache: CompanyCache;
   env: Env;
 }
@@ -95,7 +120,7 @@ const DEFAULT_ACTIVITY_DAYS = 30;
 const MAX_ACTIVITY_DAYS = 180;
 
 export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { consolePool, companyCache, env, cacheBus } = opts;
+  const { consolePool, pool, outbox, redis, metrics, companyCache, env, cacheBus } = opts;
 
   const sessions = createConsoleSessions();
   const isAllowedIp = parseAllowlist(env.DEV_CONSOLE_IP_ALLOWLIST);
@@ -240,6 +265,190 @@ export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options):
     return { ok: true };
   });
 
+
+  /**
+   * EVERYTHING THAT SAYS WHETHER THIS DEPLOYMENT IS HEALTHY, in one request.
+   *
+   * WHY IT IS HERE AND NOT AT /api/health. That endpoint is unauthenticated by design —
+   * it is what an uptime pinger calls every five minutes — so it can only ever carry
+   * what is safe to publish: is the database up, how deep is the outbox. Everything an
+   * operator actually wants next is the kind of thing a public endpoint must not say:
+   * which optional services are configured, how many companies exist, what the process
+   * has been failing at, how big the database has grown. Behind the console's four gates
+   * those are exactly the right things to show.
+   *
+   * FIVE THINGS, and each one is a question somebody arrives with:
+   *
+   *   service   Is it up, and is anything backing up?          (the /health answers)
+   *   process   How long has it been up, on what, how heavy?
+   *   database  How big is it getting, how busy is it?
+   *   jobs      Are the six nightly jobs still running?         (0026)
+   *   errors    What has been failing, and how often?           (metrics.service)
+   *
+   * WHAT IT DELIBERATELY DOES NOT CARRY. No tenant is named anywhere in it. The job rows
+   * hold counts, the error counter holds route PATTERNS, and the database section holds
+   * sizes — so this route stays inside the same promise the rest of the console makes,
+   * which is that it can see the shape of the deployment and nothing about a person.
+   */
+  fastify.get(`${base}/monitoring`, guarded, async () => {
+    /*
+     * The app pool, not the console's read-only one, and only for the liveness ping. The
+     * question here is literally "can the API reach its database" — asking it through a
+     * different role and a different pool would answer for a connection the product does
+     * not use.
+     */
+    let database = false;
+    try {
+      await pool.query('SELECT 1');
+      database = true;
+    } catch {
+      database = false;
+    }
+
+    let redisState: 'unused' | 'up' | 'down' = 'unused';
+    if (redis) {
+      try {
+        await redis.ping();
+        redisState = 'up';
+      } catch {
+        redisState = 'down';
+      }
+    }
+
+    const sync = readSyncState(outbox);
+
+    /*
+     * SIZE AND ACTIVITY, both read through the console's role and both allowed to fail.
+     *
+     * `pg_database_size` needs only CONNECT, and `pg_stat_activity` returns every backend
+     * to any role — with other sessions' query TEXT hidden unless the caller is
+     * pg_monitor, which is precisely the split wanted here: a count of connections is an
+     * operational fact, the statements they are running are other tenants' business.
+     *
+     * Wrapped because a future hardening of that role should degrade this panel rather
+     * than break the page it is on.
+     */
+    let dbSizeBytes: number | null = null;
+    let connections: number | null = null;
+    try {
+      const { rows } = await consolePool.query<{ size: string; conns: string }>(
+        `SELECT pg_database_size(current_database())::text AS size,
+                (SELECT count(*) FROM pg_stat_activity
+                  WHERE datname = current_database())::text AS conns`,
+      );
+      dbSizeBytes = Number(rows[0]?.size ?? 0);
+      connections = Number(rows[0]?.conns ?? 0);
+    } catch {
+      /* Left null; the panel says "unavailable" rather than showing a zero. */
+    }
+
+    /*
+     * THE LAST RUN OF EACH JOB, plus its last FAILURE, which are rarely the same row and
+     * both matter. "markAbsent succeeded twenty minutes ago" is reassuring right up until
+     * you learn it failed every night for the previous week — a green light with no memory
+     * is how an intermittent fault stays invisible.
+     *
+     * DISTINCT ON is the cheap way to say "the newest row per job" against the
+     * (job, started_at DESC) index from 0026.
+     */
+    let jobs: unknown[] = [];
+    try {
+      const { rows } = await consolePool.query(
+        `WITH latest AS (
+           SELECT DISTINCT ON (job) job, started_at, finished_at, ok, duration_ms, detail, error
+             FROM job_runs
+            ORDER BY job, started_at DESC
+         ),
+         failures AS (
+           SELECT DISTINCT ON (job) job, started_at AS failed_at, error AS failed_error
+             FROM job_runs
+            WHERE ok IS FALSE
+            ORDER BY job, started_at DESC
+         ),
+         counts AS (
+           SELECT job,
+                  count(*) FILTER (WHERE ok IS TRUE)  AS ok_runs,
+                  count(*) FILTER (WHERE ok IS FALSE) AS failed_runs
+             FROM job_runs
+            WHERE started_at > now() - interval '7 days'
+            GROUP BY job
+         )
+         SELECT l.*, f.failed_at, f.failed_error,
+                COALESCE(c.ok_runs, 0) AS ok_runs, COALESCE(c.failed_runs, 0) AS failed_runs
+           FROM latest l
+           LEFT JOIN failures f ON f.job = l.job
+           LEFT JOIN counts   c ON c.job = l.job
+          ORDER BY l.job`,
+      );
+      jobs = rows.map((row) => ({
+        job: row.job as string,
+        startedAt: new Date(row.started_at).toISOString(),
+        finishedAt: row.finished_at ? new Date(row.finished_at).toISOString() : null,
+        /** null while a run is in flight — and for one that started and never returned. */
+        ok: row.ok as boolean | null,
+        durationMs: row.duration_ms as number | null,
+        detail: row.detail as unknown,
+        error: row.error as string | null,
+        lastFailureAt: row.failed_at ? new Date(row.failed_at).toISOString() : null,
+        lastFailureError: row.failed_error as string | null,
+        okRuns7d: Number(row.ok_runs),
+        failedRuns7d: Number(row.failed_runs),
+      }));
+    } catch {
+      /* The table arrives with 0026; an un-migrated deployment shows an empty list. */
+    }
+
+    /*
+     * WHICH OPTIONAL PARTS ARE SWITCHED ON — booleans only, never the values.
+     *
+     * Every one of these is a thing that is silently absent rather than broken when it is
+     * not configured, which is the worst kind of missing: alerting that goes nowhere,
+     * push that never sends, a storage bucket that swallows every selfie. There is no way
+     * to notice any of them from the outside, and this is the one screen where somebody
+     * would think to look.
+     *
+     * A webhook URL is a credential. What crosses here is whether one is set.
+     *
+     * ONLY THE GENUINELY OPTIONAL ONES. Storage and SMTP are `required()` in env.ts, so a
+     * deployment without them does not boot — a row that is always green reports nothing
+     * and teaches somebody to skim the ones that matter.
+     */
+    const configured = {
+      alerts: env.ALERT_WEBHOOK_URL !== '',
+      push: env.VAPID_PUBLIC_KEY !== '' && env.VAPID_PRIVATE_KEY !== '',
+      redis: Boolean(env.REDIS_URL),
+    };
+
+    const memory = process.memoryUsage();
+
+    return {
+      /** Stamped so a panel left open overnight cannot be read as current. */
+      readAt: new Date().toISOString(),
+      service: {
+        database,
+        redis: redisState,
+        instances: env.API_INSTANCES,
+        outboxDepth: pendingCount(outbox),
+        failed: failedCount(outbox),
+        lastSyncAt: sync.last_success_at ? new Date(sync.last_success_at).toISOString() : null,
+        consecutiveFailures: sync.consecutive_failures,
+        lastError: sync.last_error,
+      },
+      process: {
+        uptimeSeconds: Math.floor(process.uptime()),
+        startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
+        nodeVersion: process.version,
+        environment: env.NODE_ENV,
+        rssBytes: memory.rss,
+        heapUsedBytes: memory.heapUsed,
+        heapTotalBytes: memory.heapTotal,
+      },
+      database: { sizeBytes: dbSizeBytes, connections },
+      jobs,
+      errors: metrics ? metrics.serverErrors() : null,
+      configured,
+    };
+  });
   /** "Is this browser still signed in?" — what the console page asks on load. */
   fastify.get(`${base}/session`, guarded, async () => ({
     ok: true,
@@ -303,6 +512,152 @@ export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options):
     };
   });
 
+
+  /**
+   * ONE COMPANY, in the three parts a support question actually arrives in.
+   *
+   *   information  Who they are, when they registered, how many people, what state.
+   *   rules        Why their attendance behaves the way it does. Almost every "why is it
+   *                doing that" resolves to a cutoff, a working-hours setting or the fence.
+   *   employees    The roster: who is on it, in what role, in what state.
+   *
+   * SCOPED BY THE HANDLER, NOT BY RLS, and that is worth being blunt about. Every other
+   * authenticated route in this product is bounded by a policy that cannot be argued with;
+   * this console's role sees every tenant by design (0022), so `WHERE company_id = $1` is
+   * the whole of the scoping here. The protection that has not moved is WHICH COLUMNS
+   * exist to be read at all — a careless join in this handler still cannot reach
+   * attendance, punches or pay, because the grant does not exist (0002, 0027).
+   *
+   * THREE QUERIES RATHER THAN ONE JOIN. A company with no rules row and a company with no
+   * staff are both real states — the first is a provisioning failure worth seeing — and a
+   * join would render them as the same empty result.
+   */
+  fastify.get(`${base}/companies/:id`, guarded, async (req) => {
+    const { id } = req.params as { id: string };
+    /*
+     * Checked as a uuid before it reaches a query. Not defence against injection — these
+     * are parameterised — but against a malformed segment arriving as a 22P02 from the
+     * driver, which the error handler can only render as a 500. A wrong id is a 404.
+     */
+    if (!z.string().uuid().safeParse(id).success) {
+      throw new AppError(404, 'NOT_FOUND', 'No such company.');
+    }
+
+    const { rows: found } = await consolePool.query(
+      `SELECT c.id, c.name, c.company_code, c.status, c.timezone, c.created_at, c.logo_key,
+              o.id AS owner_id, o.name AS owner_name, o.email AS owner_email,
+              count(u.id) FILTER (WHERE u.status = 'approved' AND u.role = 'employee')
+                AS employee_count,
+              count(u.id) FILTER (WHERE u.status = 'pending')  AS pending_count,
+              count(u.id) FILTER (WHERE u.status = 'inactive') AS inactive_count,
+              count(u.id) FILTER (WHERE u.status = 'deleted')  AS removed_count
+         FROM companies c
+         LEFT JOIN users o ON o.company_id = c.id AND o.role = 'owner'
+         LEFT JOIN users u ON u.company_id = c.id
+        WHERE c.id = $1
+        GROUP BY c.id, o.id, o.name, o.email`,
+      [id],
+    );
+    const row = found[0];
+    if (!row) throw new AppError(404, 'NOT_FOUND', 'No such company.');
+
+    /*
+     * A COMPANY WITH NO RULES ROW IS A REAL AND BROKEN STATE. Provisioning writes one at
+     * signup, so its absence means the signup half-completed — and every screen in that
+     * company's console is throwing RULES_MISSING. Returning null rather than defaults is
+     * what lets the panel say so instead of showing somebody a plausible 09:00.
+     */
+    const { rows: rulesRows } = await consolePool.query(
+      `SELECT week_off_days, workday_start::text, half_day_after::text, absent_after::text,
+              min_full_day_minutes, min_half_day_minutes,
+              geofence_label, geofence_lat, geofence_lng, geofence_radius_m, geofence_strict,
+              require_face_punch, emp_id_prefix, emp_id_start, emp_id_next,
+              default_pf_percent, default_allowance, paid_leave_per_month, auto_absent_hour,
+              night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,
+              overtime_needs_approval, checkout_reminder_minutes, updated_at
+         FROM attendance_rules WHERE company_id = $1`,
+      [id],
+    );
+    const rules = rulesRows[0];
+
+    /*
+     * THE ROSTER, AND ONLY WHAT THE GRANT ALLOWS. Seven columns from 0002 plus the
+     * employee code from 0027 — no joining date, no department, no phone number, and
+     * nothing about what anybody worked or was paid. Naming them rather than `SELECT *`
+     * is not style: `SELECT *` on this table FAILS for this role, which is the design.
+     */
+    const { rows: staff } = await consolePool.query(
+      `SELECT id, name, email, employee_code, role, status, created_at
+         FROM users
+        WHERE company_id = $1
+        ORDER BY role DESC, employee_code NULLS LAST, name`,
+      [id],
+    );
+
+    return {
+      company: {
+        id: row.id,
+        name: row.name,
+        companyCode: row.company_code,
+        status: row.status,
+        timezone: row.timezone,
+        createdAt: new Date(row.created_at).toISOString(),
+        hasLogo: row.logo_key !== null,
+        ownerName: row.owner_name,
+        ownerEmail: row.owner_email,
+        employeeCount: Number(row.employee_count),
+        pendingCount: Number(row.pending_count),
+        inactiveCount: Number(row.inactive_count),
+        removedCount: Number(row.removed_count),
+      },
+      rules: rules
+        ? {
+            weekOffDays: rules.week_off_days as number[],
+            workdayStart: (rules.workday_start as string).slice(0, 5),
+            halfDayAfter: (rules.half_day_after as string).slice(0, 5),
+            absentAfter: (rules.absent_after as string).slice(0, 5),
+            minFullDayMinutes: rules.min_full_day_minutes as number,
+            minHalfDayMinutes: rules.min_half_day_minutes as number,
+            geofence: {
+              label: rules.geofence_label as string | null,
+              /*
+               * The office location, as the company set it. It is theirs rather than
+               * anybody's — a fence is a place of work, and it is the answer to "our staff
+               * cannot check in", which is the second most common thing this console is
+               * opened for.
+               */
+              lat: rules.geofence_lat === null ? null : Number(rules.geofence_lat),
+              lng: rules.geofence_lng === null ? null : Number(rules.geofence_lng),
+              radiusM: rules.geofence_radius_m as number,
+              strict: rules.geofence_strict as boolean,
+            },
+            requireFacePunch: rules.require_face_punch as boolean,
+            empIdPrefix: rules.emp_id_prefix as string,
+            empIdStart: rules.emp_id_start as number,
+            empIdNext: rules.emp_id_next as number,
+            defaultPfPercent: rules.default_pf_percent as string,
+            defaultAllowance: rules.default_allowance as string,
+            paidLeavePerMonth: Number(rules.paid_leave_per_month),
+            autoAbsentHour: rules.auto_absent_hour as number,
+            nightCutoff: (rules.night_cutoff as string).slice(0, 5),
+            overtimeAfterMinutes: rules.overtime_after_minutes as number,
+            overtimeCapMinutes: rules.overtime_cap_minutes as number,
+            overtimeNeedsApproval: rules.overtime_needs_approval as boolean,
+            checkoutReminderMinutes: rules.checkout_reminder_minutes as number,
+            updatedAt: new Date(rules.updated_at).toISOString(),
+          }
+        : null,
+      employees: staff.map((person) => ({
+        id: person.id,
+        name: person.name,
+        email: person.email,
+        employeeCode: person.employee_code,
+        role: person.role,
+        status: person.status,
+        createdAt: new Date(person.created_at).toISOString(),
+      })),
+    };
+  });
   /**
    * The activity graph — check-ins and check-outs per day, across every tenant.
    *

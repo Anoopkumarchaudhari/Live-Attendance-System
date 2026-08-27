@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ClientEventId, Coordinates, IsoDate, Uuid } from './common.js';
-import { DayStatus, LiveStatus, PunchType } from '../enums.js';
+import { CheckoutClaimStatus, DayStatus, LiveStatus, PunchType, ReviewReason } from '../enums.js';
 import { FaceCheck } from './employee.js';
 
 /**
@@ -150,6 +150,29 @@ export const AttendanceRow = z.object({
   liveStatus: LiveStatus,
   isLate: z.boolean(),
   lateByMinutes: z.number().int().nonnegative(),
+  /**
+   * WORKED BEYOND A DAY. Beside the status rather than inside it: payroll counts DAYS,
+   * and a sixth day_status meaning "present, but more so" would have to be threaded
+   * through every count, chart and payslip in the product.
+   *
+   * Zero on any day nobody ended themselves. A shift the night job had to close earns
+   * no overtime however long it looks, because its end time was invented rather than
+   * recorded — see review_reason in 0025.
+   */
+  overtimeMinutes: z.number().int().nonnegative(),
+  /**
+   * Whether a person has agreed to those minutes. Separate from the number because the
+   * number is DERIVED — re-deriving the day reproduces it — and this is a DECISION, which
+   * a re-derivation must never silently grant or revoke.
+   */
+  overtimeApproved: z.boolean(),
+  /** Why this day is waiting on somebody. Null once answered, and null when it never was. */
+  reviewReason: ReviewReason.nullable(),
+  /** Set when the night job ended a day nobody ended themselves. */
+  autoClosed: z.boolean(),
+  resolved: z
+    .object({ by: z.string(), at: z.string() })
+    .nullable(),
   edited: z
     .object({
       by: z.string(),
@@ -210,6 +233,72 @@ export const AttendanceReasonRequest = z.object({
  */
 export const LateReasonRequest = z.object({ reason: LateReasonText });
 
+/**
+ * The owner answering "did they work late, or forget?" — the whole feature's one
+ * decision, in three shapes.
+ *
+ *   normal        They left at the usual time. Whatever the night job invented, or a
+ *                 check-out tapped from home at 02:00, is replaced by a normal day's
+ *                 length and the day earns nothing.
+ *   worked_until  They worked on, and the owner knows until when. The time is applied as
+ *                 an ordinary correction — audited, attributed, reversible — and the
+ *                 overtime follows from it.
+ *   ask           The owner does not know. Almost always the honest answer: they were not
+ *                 there at 01:00 and the employee was. This opens a checkout_claim, and
+ *                 what comes back is the employee's own account for approval.
+ *
+ * A discriminated union rather than three optional fields, because "worked until" with no
+ * time and "normal" with a time are both nonsense that a flat object would accept.
+ */
+export const AttendanceResolveRequest = z.discriminatedUnion('decision', [
+  z.object({ decision: z.literal('normal') }),
+  z.object({
+    decision: z.literal('worked_until'),
+    /** An instant, not a wall-clock time: the day may have ended after midnight. */
+    lastOut: z.string().datetime(),
+  }),
+  z.object({ decision: z.literal('ask') }),
+  /** Straight approval of an overtime day that needs nothing corrected. */
+  z.object({ decision: z.literal('approve_overtime') }),
+  z.object({ decision: z.literal('reject_overtime') }),
+]);
+
+/** The employee's answer to "what time did you leave?" */
+export const CheckoutClaimAnswer = z.object({
+  lastOut: z.string().datetime(),
+  note: z
+    .string()
+    .trim()
+    .max(300)
+    .optional(),
+});
+
+/** The owner's verdict on a claimed leaving time. */
+export const CheckoutClaimDecision = z.object({
+  decision: z.enum(['approve', 'reject']),
+  /**
+   * Why, when the answer is no. Optional, and deliberately not required: the day stays
+   * in the queue after a rejection, so the owner is about to state what the day IS —
+   * which is a better explanation than a sentence about what it is not.
+   */
+  note: z.string().trim().max(300).optional(),
+});
+
+export const CheckoutClaimRow = z.object({
+  id: Uuid,
+  attendanceId: Uuid,
+  userId: Uuid,
+  name: z.string(),
+  employeeCode: z.string().nullable(),
+  workDate: IsoDate,
+  firstIn: z.string().nullable(),
+  claimedOut: z.string().nullable(),
+  note: z.string().nullable(),
+  status: CheckoutClaimStatus,
+  askedAt: z.string(),
+  answeredAt: z.string().nullable(),
+});
+
 export const AttendanceHistoryQuery = z.object({
   from: IsoDate,
   to: IsoDate,
@@ -228,5 +317,9 @@ export const SyncStatusResponse = z.object({
 export type PunchRequest = z.infer<typeof PunchRequest>;
 export type PunchResponse = z.infer<typeof PunchResponse>;
 export type AttendanceRow = z.infer<typeof AttendanceRow>;
+export type AttendanceResolveRequest = z.infer<typeof AttendanceResolveRequest>;
+export type CheckoutClaimAnswer = z.infer<typeof CheckoutClaimAnswer>;
+export type CheckoutClaimRow = z.infer<typeof CheckoutClaimRow>;
+export type CheckoutClaimDecision = z.infer<typeof CheckoutClaimDecision>;
 export type GeofenceResult = z.infer<typeof GeofenceResult>;
 export type SyncStatusResponse = z.infer<typeof SyncStatusResponse>;

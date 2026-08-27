@@ -45,6 +45,17 @@ interface Row extends AttendanceRow {
 interface Payload {
   today: string;
   timezone: string;
+  /**
+   * The OWNER'S OWN shift, when one is still running — they punch from this same card as
+   * everybody else, so they hit the overnight problem too. See the employee console's
+   * copy of this for what it fixes.
+   */
+  openShift: {
+    id: string;
+    workDate: string;
+    firstIn: string;
+    workedMinutes: number;
+  } | null;
   rows: Row[];
 }
 
@@ -214,6 +225,19 @@ export default function LivePage() {
     ? todayRows.find((row) => row.userId === me.data?.user.id)
     : undefined;
 
+  /** A shift of the owner's own that started before today — the night-shift case. */
+  const overnight =
+    data?.openShift && data.openShift.workDate !== data.today ? data.openShift : null;
+
+  const overnightLabel = (() => {
+    if (!overnight || !data) return null;
+    const started = new Date(`${overnight.workDate}T00:00:00Z`).getTime();
+    const now = new Date(`${data.today}T00:00:00Z`).getTime();
+    return Math.round((now - started) / 86_400_000) === 1
+      ? "yesterday,"
+      : `${overnight.workDate},`;
+  })();
+
   return (
     <div className="space-y-6">
       <div>
@@ -240,12 +264,20 @@ export default function LivePage() {
         </p>
       )}
 
+      {/* The open shift wins over today's row — see the employee console for why. */}
       <PunchCard
-        dayStatus={asDayStatus(mine?.dayStatus)}
-        liveStatus={asLiveStatus(mine?.liveStatus)}
-        firstIn={mine?.firstIn ? new Date(mine.firstIn) : null}
-        lastOut={mine?.lastOut ? new Date(mine.lastOut) : null}
-        workedMinutes={mine?.workedMinutes ?? 0}
+        dayStatus={overnight ? "present" : asDayStatus(mine?.dayStatus)}
+        liveStatus={overnight ? "live" : asLiveStatus(mine?.liveStatus)}
+        firstIn={
+          overnight
+            ? new Date(overnight.firstIn)
+            : mine?.firstIn
+              ? new Date(mine.firstIn)
+              : null
+        }
+        lastOut={overnight ? null : mine?.lastOut ? new Date(mine.lastOut) : null}
+        workedMinutes={overnight ? overnight.workedMinutes : (mine?.workedMinutes ?? 0)}
+        shiftStartedOn={overnightLabel}
         halfDayAfter={rules.data?.halfDayAfter ?? null}
         timezone={rules.data?.timezone ?? data?.timezone ?? null}
         lateReason={mine?.lateReason?.text ?? null}

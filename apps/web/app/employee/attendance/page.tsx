@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { formatTime, useApi } from '../../../lib/useApi';
+import { CheckoutClaimPrompt } from '../../../components/attendance/CheckoutClaimPrompt';
 import {
   formatDate,
   formatWorkedDuration,
@@ -60,6 +61,23 @@ interface Payload {
     lateByMinutes: number;
     /** What they themselves said about arriving late, on the day they said it. */
     lateReason: { text: string; at: string; editable: boolean } | null;
+    /** Their own overtime — see the note on the owner's copy of this row. */
+    overtimeMinutes: number;
+    overtimeApproved: boolean;
+    /** True when the night sweep ended a day nobody ended. */
+    autoClosed: boolean;
+    /**
+     * "What time did you leave?", where the employer has asked.
+     *
+     * `pending` with no `lastOut` is the question waiting for an answer, and the only
+     * state that puts a form on this screen.
+     */
+    checkoutClaim: {
+      id: string;
+      status: string;
+      lastOut: string | null;
+      note: string | null;
+    } | null;
     edited: {
       by: string | null;
       at: string;
@@ -185,11 +203,16 @@ export default function EmployeeAttendancePage() {
    * until the date is finished.
    */
   const query = periodQuery(period);
-  const { data, error, loading } = useApi<Payload>(
+  const { data, error, loading, reload } = useApi<Payload>(
     query === null ? null : `/me/attendance${query}`,
   );
 
   const counts = useMemo(() => tallyByStatus(data?.rows ?? []), [data]);
+  /** Whether this period contains any overtime at all — see the column below. */
+  const anyOvertime = useMemo(
+    () => (data?.rows ?? []).some((row) => (row.overtimeMinutes ?? 0) > 0),
+    [data],
+  );
   const rows = useMemo(
     () => (data?.rows ?? []).filter((row) => matchesStatus(statuses, row.dayStatus)),
     [data, statuses],
@@ -280,6 +303,27 @@ export default function EmployeeAttendancePage() {
      * document behind all of it — see PrintSheet.
      */
     <div className="space-y-4 print:hidden">
+      {/*
+        THE QUESTION, ABOVE THEIR OWN RECORD.
+
+        At the top rather than beside the day it is about, and that is the point: the row
+        for last Thursday is somewhere down a month-long list, and a prompt buried there
+        would be answered by nobody. This is the one thing on the screen somebody else is
+        waiting on.
+      */}
+      {(data.rows ?? [])
+        .filter((row) => row.checkoutClaim?.status === 'pending' && !row.checkoutClaim.lastOut)
+        .map((row) => (
+          <CheckoutClaimPrompt
+            key={row.id}
+            attendanceId={row.id}
+            workDate={row.workDate}
+            firstIn={row.firstIn}
+            timezone={data.timezone}
+            onSaved={reload}
+          />
+        ))}
+
       <header>
         <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">Attendance</h1>
         <p className="mt-1 text-body text-ink3">
@@ -344,6 +388,12 @@ export default function EmployeeAttendancePage() {
                 <th scope="col" className="px-4 py-2.5">Day</th>
                 {/* HH:MM in the heading, so 08:30 is not read as half past eight. */}
                 <th scope="col" className="px-4 py-2.5">Hrs (h:m)</th>
+                {/*
+                  ONLY WHEN THERE IS SOME. This is a person's own record, and a column of
+                  dashes down every month tells them nothing except that a feature exists.
+                  It appears on the months where it means something.
+                */}
+                {anyOvertime && <th scope="col" className="px-4 py-2.5">Overtime</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -391,6 +441,28 @@ export default function EmployeeAttendancePage() {
                   <td className="px-4 py-3 text-ink3">
                     {formatWorkedHours(row.workedMinutes)}
                   </td>
+                  {anyOvertime && (
+                    <td className="px-4 py-3 text-ink3">
+                      {row.overtimeMinutes ? (
+                        <>
+                          {formatWorkedHours(row.overtimeMinutes)}
+                          {/*
+                            SAID PLAINLY ON THEIR OWN RECORD. Extra hours that are recorded
+                            and extra hours that have been agreed to are different things,
+                            and the person who worked them is the one who most needs to
+                            know which of the two they are looking at.
+                          */}
+                          {!row.overtimeApproved && (
+                            <span className="block text-label text-warn">
+                              waiting for approval
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-ink3">—</span>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

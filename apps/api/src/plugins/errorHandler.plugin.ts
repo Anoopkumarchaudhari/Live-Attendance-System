@@ -1,5 +1,6 @@
 import fp from 'fastify-plugin';
 import { silentAlerter, type Alerter } from '../services/alert.service.js';
+import type { Metrics } from '../services/metrics.service.js';
 import { ZodError } from 'zod';
 import type { FastifyInstance } from 'fastify';
 
@@ -51,9 +52,10 @@ const PG_CODES: Record<string, { status: number; code: string; message: string }
 
 async function plugin(
   fastify: FastifyInstance,
-  opts: { alerter?: Alerter } = {},
+  opts: { alerter?: Alerter; metrics?: Metrics } = {},
 ): Promise<void> {
   const alerter = opts.alerter ?? silentAlerter;
+  const metrics = opts.metrics;
   fastify.setErrorHandler((error, request, reply) => {
     if (error instanceof ZodError) {
       return reply.status(400).send({
@@ -110,6 +112,14 @@ async function plugin(
      */
     const status = err.statusCode && err.statusCode < 500 ? err.statusCode : 500;
     if (status >= 500) {
+      /*
+       * COUNTED AS WELL AS ANNOUNCED, and the two answer different questions. The alert
+       * says "it is broken now" and is capped at twelve an hour so a dead database cannot
+       * flood the channel; the counter is uncapped and says how often and where, which is
+       * the question somebody has after the third alert rather than during the first.
+       */
+      metrics?.countServerError(request.routeOptions?.url ?? request.url);
+
       alerter.fire({
         title: `${request.method} ${request.routeOptions?.url ?? request.url} failed`,
         detail: error instanceof Error ? error.message : 'Unknown error',

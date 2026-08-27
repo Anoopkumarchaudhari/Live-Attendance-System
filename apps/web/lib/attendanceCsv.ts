@@ -30,6 +30,9 @@ export interface ExportableAttendanceRow {
   dayStatus: string;
   isLate?: boolean;
   lateByMinutes?: number;
+  /** Minutes past a full day, and whether anybody has agreed to them. */
+  overtimeMinutes?: number;
+  overtimeApproved?: boolean;
   edited?: {
     by: string | null;
     field?: string | null;
@@ -86,6 +89,16 @@ export function attendanceCsv(
     // 8.5 here, 08:30 there. A column headed "Hours" holding 8.5 beside a table
     // reading 08:30 is the kind of difference somebody finds while reconciling.
     'Hours (decimal)',
+    /*
+     * TWO COLUMNS, NOT ONE, and the split is the whole point of exporting overtime at
+     * all. "Overtime (decimal)" is what was WORKED past a full day; "Overtime approved"
+     * is whether anybody has agreed to it. A single column would force the file to pick
+     * one meaning, and either choice is wrong somewhere — a total that silently includes
+     * unapproved hours overstates the wage bill, and one that silently drops them hides
+     * work people actually did.
+     */
+    'Overtime (decimal)',
+    'Overtime approved',
     'Status',
     'Late by (min)',
     // The correction, spread across columns rather than packed into one sentence: an
@@ -120,6 +133,12 @@ export function attendanceCsv(
      * reading a table should not have to.
      */
     (row.workedMinutes / 60).toFixed(1),
+    // Decimal for the same reason the column above it is: this one exists to be summed.
+    ((row.overtimeMinutes ?? 0) / 60).toFixed(1),
+    // 'yes'/'no' rather than TRUE/FALSE: spreadsheets coerce the latter into booleans
+    // whose rendering depends on the machine's locale, and this column is read, not
+    // computed on.
+    row.overtimeMinutes ? (row.overtimeApproved ? 'yes' : 'no') : '',
     STATUS_WORD[row.dayStatus] ?? row.dayStatus,
     row.isLate ? (row.lateByMinutes ?? 0) : 0,
     row.edited?.by ?? '',

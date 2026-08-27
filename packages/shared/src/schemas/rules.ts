@@ -47,6 +47,40 @@ export function attendanceModeOf(requireFacePunch: boolean): AttendanceMode {
   return requireFacePunch ? 'face' : 'location';
 }
 
+/**
+ * The five settings that make a night shift and a forgotten check-out tellable apart.
+ *
+ * Declared once and spread into both the read shape and the update shape below, because
+ * a setting that exists in one and not the other is a control an owner can see and not
+ * change (or change and not see).
+ */
+export const OvernightRules = z.object({
+  /**
+   * HOW LATE A SHIFT MAY RUN BEFORE A NEW DAY BEGINS.
+   *
+   * A check-out earlier than this, from somebody whose shift is still open, belongs to
+   * YESTERDAY — which is what lets a person who worked until 01:00 simply press CHECK
+   * OUT and have the record come out right. Before this existed the app looked at the
+   * new calendar day, found no check-in, and offered CHECK IN instead.
+   */
+  nightCutoff: TimeOfDay,
+  /** Minutes past which a day is overtime. Defaults to a full day (480). */
+  overtimeAfterMinutes: z.number().int().min(0).max(1440),
+  /**
+   * The daily ceiling, and the main guard against a forgotten punch: a missed check-out
+   * must never be able to produce a fourteen-hour bill.
+   */
+  overtimeCapMinutes: z.number().int().min(0).max(1440),
+  /** On: overtime is a proposal the owner approves. Off: the minutes stand alone. */
+  overtimeNeedsApproval: z.boolean(),
+  /**
+   * Minutes after a full day at which "still at work?" is sent to anybody still checked
+   * in. The cheapest fix in the feature — most people who forget will check out the
+   * moment they are asked. 0 disables it.
+   */
+  checkoutReminderMinutes: z.number().int().min(0).max(720),
+});
+
 export const AttendanceRules = z.object({
   companyId: Uuid,
   weekOffDays: z.array(WeekDay).max(7),
@@ -55,6 +89,7 @@ export const AttendanceRules = z.object({
   absentAfter: TimeOfDay,
   minFullDayMinutes: z.number().int().min(0).max(1440),
   minHalfDayMinutes: z.number().int().min(0).max(1440),
+  ...OvernightRules.shape,
   geofence: GeofenceSchema,
   /** §6.3 — 'face' vs 'location', as the boolean the rules row has always held. */
   requireFacePunch: z.boolean(),
@@ -102,6 +137,7 @@ export const RulesUpdateRequest = z
     absentAfter: TimeOfDay,
     minFullDayMinutes: z.number().int().min(0).max(1440),
     minHalfDayMinutes: z.number().int().min(0).max(1440),
+    ...OvernightRules.shape,
     /**
      * `.partial()` on the outer object makes `geofence` optional, but its FIELDS stay
      * required — so sending `{ geofence: { radiusM: 120 } }` to change only the radius
@@ -153,6 +189,17 @@ export const RulesSnapshot = z.object({
   geofenceRadiusM: z.number().int(),
   geofenceStrict: z.boolean(),
   timezone: z.string(),
+  /**
+   * THE OVERTIME RULES ARE FROZEN TOO, and they have to be for the same reason the
+   * cutoffs are: raising the daily cap in December must not silently rewrite how much
+   * overtime July recorded. Every one of these is optional, because rows written before
+   * 0025 have a snapshot without them and still have to derive to something — see
+   * rulesFromSnapshot, which supplies the schema defaults rather than throwing on the
+   * durability path.
+   */
+  nightCutoff: TimeOfDay.optional(),
+  overtimeAfterMinutes: z.number().int().optional(),
+  overtimeCapMinutes: z.number().int().optional(),
 });
 
 /**
@@ -203,5 +250,6 @@ export type AttendanceRules = z.infer<typeof AttendanceRules>;
 export type CompanyAddressRequest = z.infer<typeof CompanyAddressRequest>;
 export type CompanyLogoRequest = z.infer<typeof CompanyLogoRequest>;
 export type RulesUpdateRequest = z.infer<typeof RulesUpdateRequest>;
+export type OvernightRules = z.infer<typeof OvernightRules>;
 export type RulesSnapshot = z.infer<typeof RulesSnapshot>;
 export type GeofenceSchema = z.infer<typeof GeofenceSchema>;

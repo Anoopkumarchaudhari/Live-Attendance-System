@@ -10,6 +10,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { CORRECTION_WINDOW_DAYS } from '@liveattendance/shared';
 import { latestOtpFor, startHarness, type Harness } from './helpers/harness.js';
 
 let h: Harness;
@@ -534,17 +535,27 @@ describe('§8.4 THE DoD: setting a salary inserts a row, and the old row survive
 
 // ---------------------------------------------------------------------------
 
-describe("§8.5 THE DoD: editing yesterday is rejected BY THE DATABASE", () => {
+describe('§8.5 THE DoD: a correction outside the window is rejected BY THE DATABASE', () => {
   let todayRow = '';
   let yesterdayRow = '';
+  let ancientRow = '';
   let today = '';
 
   beforeAll(async () => {
     const res = await h.inject({ method: 'GET', url: '/api/owner/dashboard', headers: auth() });
     today = res.json().today;
-    const yesterday = new Date(`${today}T00:00:00Z`);
-    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-    const yesterdayKey = yesterday.toISOString().slice(0, 10);
+    const shift = (days: number) => {
+      const at = new Date(`${today}T00:00:00Z`);
+      at.setUTCDate(at.getUTCDate() + days);
+      return at.toISOString().slice(0, 10);
+    };
+    const yesterdayKey = shift(-1);
+    /*
+     * Twice the window and then some. The Definition of Done is about a day the database
+     * REFUSES, and since 0025 widened the window from "today" to 45 days, yesterday is no
+     * longer one — so the assertion needs a day that genuinely cannot be reached.
+     */
+    const ancientKey = shift(-CORRECTION_WINDOW_DAYS * 2);
 
     const insert = async (date: string) => {
       const { rows } = await h.superuser.query(
@@ -559,6 +570,7 @@ describe("§8.5 THE DoD: editing yesterday is rejected BY THE DATABASE", () => {
 
     todayRow = await insert(today);
     yesterdayRow = await insert(yesterdayKey);
+    ancientRow = await insert(ancientKey);
   });
 
   it("lets the owner correct today's row, with a reason", async () => {
@@ -581,10 +593,32 @@ describe("§8.5 THE DoD: editing yesterday is rejected BY THE DATABASE", () => {
     expect(rows[0].edit_old_value).toBeTruthy();
   });
 
-  it("REFUSES yesterday's row", async () => {
+  /**
+   * YESTERDAY IS NOW ALLOWED, and it is the whole reason the window exists.
+   *
+   * This asserted 403 until 0025. The rule it protected — corrections are for today and
+   * nothing else — turned out to make the commonest repair in the product impossible:
+   * somebody forgets to press CHECK OUT on Thursday evening and it is noticed on FRIDAY
+   * MORNING, by which point the row was frozen at the database level.
+   *
+   * What the DoD was really protecting is that history cannot be quietly rewritten, and
+   * that is unchanged: the window ends, the database is what enforces it (below), and
+   * every correction inside it is signed with who, when, from, to and why.
+   */
+  it("lets the owner correct yesterday's row", async () => {
     const res = await h.inject({
       method: 'PATCH',
       url: `/api/owner/attendance/${yesterdayRow}`,
+      headers: auth(),
+      payload: { firstIn: `${today}T04:00:00Z`, reason: 'They forgot to check out' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  });
+
+  it('REFUSES a day older than the correction window', async () => {
+    const res = await h.inject({
+      method: 'PATCH',
+      url: `/api/owner/attendance/${ancientRow}`,
       headers: auth(),
       payload: { firstIn: `${today}T04:00:00Z`, reason: 'Trying to rewrite history' },
     });
@@ -595,7 +629,7 @@ describe("§8.5 THE DoD: editing yesterday is rejected BY THE DATABASE", () => {
   it('the refusal comes from the DATABASE, not the handler', async () => {
     // The route only reports what the database did. Proven by going around the route
     // entirely and issuing the UPDATE directly as the app role with a full owner
-    // context: edit_today_only still matches zero rows.
+    // context: edit_recent_only still matches zero rows.
     const client = await h.pool.connect();
     try {
       await client.query('BEGIN');
@@ -608,7 +642,7 @@ describe("§8.5 THE DoD: editing yesterday is rejected BY THE DATABASE", () => {
       );
       const { rowCount } = await client.query(
         `UPDATE attendance SET worked_minutes = 999 WHERE id = $1`,
-        [yesterdayRow],
+        [ancientRow],
       );
       expect(rowCount).toBe(0);
       await client.query('COMMIT');
@@ -618,7 +652,7 @@ describe("§8.5 THE DoD: editing yesterday is rejected BY THE DATABASE", () => {
 
     const { rows } = await h.superuser.query(
       `SELECT worked_minutes FROM attendance WHERE id = $1`,
-      [yesterdayRow],
+      [ancientRow],
     );
     expect(rows[0].worked_minutes).not.toBe(999);
   });
@@ -1276,15 +1310,32 @@ describe('salary export', () => {
  */
 describe('the reason on a day', () => {
   /** An OLD row — the whole point. Nothing here may be today's. */
+  /**
+   * A day the CORRECTION WINDOW CANNOT REACH.
+   *
+   * It used to be "the oldest row there is", which was a fine stand-in for "not today"
+   * while corrections were bound to today. Since 0025 that is no longer the same thing:
+   * the oldest fixture row is a few days back and therefore perfectly correctable, so the
+   * assertion below — that a NOTE does not make a day retimeable — would have been passing
+   * against a day that was retimeable anyway. It is written rather than found, for the
+   * same reason: a test whose subject depends on what else the suite happens to have
+   * inserted is a test that stops meaning what it says.
+   */
   async function anOldDay(): Promise<{ id: string; workDate: string }> {
-    const { rows } = await h.superuser.query(
-      `SELECT id, work_date::text AS work_date FROM attendance
-        WHERE company_id = $1 AND work_date < CURRENT_DATE
-        ORDER BY work_date LIMIT 1`,
-      [companyId],
+    const { rows: dates } = await h.superuser.query<{ work_date: string }>(
+      `SELECT (CURRENT_DATE - ($1::int * 2))::text AS work_date`,
+      [CORRECTION_WINDOW_DAYS],
     );
-    expect(rows.length, 'the fixture needs at least one historic attendance row').toBe(1);
-    return { id: rows[0].id as string, workDate: rows[0].work_date as string };
+    const workDate = dates[0]?.work_date;
+    if (!workDate) throw new Error('the database did not return a date');
+    const { rows } = await h.superuser.query(
+      `INSERT INTO attendance (company_id, user_id, work_date, day_status, rules_snapshot, first_in)
+       VALUES ($1, $2, $3, 'present', '{}'::jsonb, $3::date + interval '9 hours')
+       ON CONFLICT (company_id, user_id, work_date) DO UPDATE SET day_status = 'present'
+       RETURNING id`,
+      [companyId, ownerId, workDate],
+    );
+    return { id: rows[0].id as string, workDate };
   }
 
   it('records a reason against a day that is NOT today', async () => {
@@ -1313,9 +1364,9 @@ describe('the reason on a day', () => {
   });
 
   /**
-   * The other half of the guarantee. Being able to explain an old day must not have
-   * made it editable — the Phase 8 Definition of Done says the DATABASE refuses a
-   * correction to yesterday, and a notes feature is not a reason to soften it.
+   * The other half of the guarantee. Being able to explain an old day must not have made
+   * it editable — the Definition of Done says the DATABASE refuses a correction outside
+   * the window, and a notes feature is not a reason to soften it.
    */
   it('does not make that same old day correctable', async () => {
     const day = await anOldDay();

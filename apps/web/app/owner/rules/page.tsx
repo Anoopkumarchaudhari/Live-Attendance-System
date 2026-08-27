@@ -45,6 +45,17 @@ interface Rules {
   defaultPfPercent: string;
   defaultAllowance: string;
   paidLeavePerMonth: number;
+  /**
+   * NIGHT SHIFTS AND OVERTIME — the five settings that make a shift running past midnight
+   * and a forgotten check-out tellable apart. See 0025 for the reasoning behind each; the
+   * short version is that nothing here guesses which of the two happened, and these decide
+   * how the product behaves while it waits for a person to say.
+   */
+  nightCutoff: string;
+  overtimeAfterMinutes: number;
+  overtimeCapMinutes: number;
+  overtimeNeedsApproval: boolean;
+  checkoutReminderMinutes: number;
   employeeIdLocked: boolean;
 }
 
@@ -169,6 +180,11 @@ export default function RulesPage() {
           defaultPfPercent: decimalString(current.defaultPfPercent),
           defaultAllowance: decimalString(current.defaultAllowance),
           paidLeavePerMonth: current.paidLeavePerMonth,
+          nightCutoff: current.nightCutoff,
+          overtimeAfterMinutes: current.overtimeAfterMinutes,
+          overtimeCapMinutes: current.overtimeCapMinutes,
+          overtimeNeedsApproval: current.overtimeNeedsApproval,
+          checkoutReminderMinutes: current.checkoutReminderMinutes,
         },
       });
       setDraft(null);
@@ -199,7 +215,7 @@ export default function RulesPage() {
           server rejected — this form has a dozen of them. */}
 
       {/* ---- 1. working week ------------------------------------------- */}
-      <Card title="1. Working week" meta="Rule 01">
+      <Card title="1. Working week" meta="Rule 01" tone="brand">
         <Segmented
           label="Working week"
           options={WEEK_OPTIONS}
@@ -261,7 +277,7 @@ export default function RulesPage() {
       </Card>
 
       {/* ---- 2. day cutoffs ------------------------------------------- */}
-      <Card title="2. Day cutoffs" meta="Rule 02">
+      <Card title="2. Day cutoffs" meta="Rule 02" tone="accent">
         <div className="grid gap-4 sm:grid-cols-3">
           <Time
             label="Workday starts"
@@ -299,7 +315,7 @@ export default function RulesPage() {
         — but they are separate questions, and an owner looking for "working hours" needs
         to be able to find them under that name rather than inside a card about cutoffs.
       */}
-      <Card title="3. Working hours" meta="Rule 03">
+      <Card title="3. Working hours" meta="Rule 03" tone="present">
         <div className="grid gap-4 sm:grid-cols-2">
           <Duration
             label="Full day"
@@ -333,7 +349,7 @@ export default function RulesPage() {
       </Card>
 
       {/* ---- 4. how a punch is proved ---------------------------------- */}
-      <Card title="4. Attendance check" meta="Rule 04">
+      <Card title="4. Attendance check" meta="Rule 04" tone="checkin">
         <Segmented
           label="How attendance is recorded"
           options={MODE_OPTIONS}
@@ -388,7 +404,7 @@ export default function RulesPage() {
       </Card>
 
       {/* ---- 5. office area -------------------------------------------- */}
-      <Card title="5. Office area" meta="Rule 05">
+      <Card title="5. Office area" meta="Rule 05" tone="weekoff">
         <p className="text-body text-ink3">
           Checked on every punch, in both modes above.
         </p>
@@ -447,7 +463,7 @@ export default function RulesPage() {
       </Card>
 
       {/* ---- 6. employee IDs ------------------------------------------ */}
-      <Card title="6. Employee IDs" meta="Rule 06">
+      <Card title="6. Employee IDs" meta="Rule 06" tone="bronze">
         {data.employeeIdLocked ? (
           <>
             <p className="text-body text-ink2">
@@ -553,7 +569,7 @@ export default function RulesPage() {
       </Card>
 
       {/* ---- 7. pay defaults ------------------------------------------ */}
-      <Card title="7. Pay defaults" meta="Rule 07">
+      <Card title="7. Pay defaults" meta="Rule 07" tone="warn">
         <p className="text-body text-ink3">
           Applied to each employee&rsquo;s first compensation record when you approve
           them. Changing these does not touch anybody already on the roster.
@@ -589,7 +605,7 @@ export default function RulesPage() {
       </Card>
 
       {/* ---- 8. paid leave -------------------------------------------- */}
-      <Card title="8. Paid leave" meta="Rule 08">
+      <Card title="8. Paid leave" meta="Rule 08" tone="leave">
         <label className="block text-body">
           <span className={labelText}>Paid days per month</span>
           <input
@@ -607,6 +623,81 @@ export default function RulesPage() {
         </p>
       </Card>
 
+
+      {/* ---- 9. night shifts and overtime ------------------------------ */}
+      {/*
+        A CARD OF ITS OWN, and it answers a question none of the others do.
+
+        Rules 2 and 3 assume a day that starts and ends inside one date. This one is for
+        the day that does not — and for the thing that looks exactly like it and is not:
+        a person who left at six and forgot to press the button. Neither can be told from
+        the other in the data, so what these settings actually control is how much of the
+        guessing the product refuses to do.
+      */}
+      <Card title="9. Night shifts and overtime" meta="Rule 09" tone="holiday">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Time
+            label="A shift may run until"
+            value={current.nightCutoff}
+            onChange={(v) => set('nightCutoff', v)}
+            hint="Check out before this and it counts against the day the shift started."
+          />
+          <Duration
+            label="Remind after"
+            minutes={current.checkoutReminderMinutes}
+            onChange={(v) => set('checkoutReminderMinutes', v)}
+            hint='Time past a full day before "still at work?" is sent. 0:00 turns it off.'
+          />
+        </div>
+
+        <p className="mt-3 text-label text-ink3">
+          Somebody still checked in when this passes has their day closed at a full day
+          and earns no overtime, and you are asked whether they left at the usual time or
+          worked on. Nobody loses a day for forgetting the button.
+        </p>
+
+        <div className="mt-6 grid gap-4 sm:grid-cols-2">
+          <Duration
+            label="Overtime after"
+            minutes={current.overtimeAfterMinutes}
+            onChange={(v) => set('overtimeAfterMinutes', v)}
+            hint="Work longer than this and the extra is recorded as overtime."
+          />
+          <Duration
+            label="Most per day"
+            minutes={current.overtimeCapMinutes}
+            onChange={(v) => set('overtimeCapMinutes', v)}
+            hint="The ceiling. A forgotten check-out can never bill more than this."
+          />
+        </div>
+
+        <label className="mt-4 flex items-start gap-2 text-body">
+          <input
+            type="checkbox"
+            checked={current.overtimeNeedsApproval}
+            onChange={(event) => set('overtimeNeedsApproval', event.target.checked)}
+            className="mt-1"
+          />
+          <span>
+            Overtime waits for me to approve it
+            <span className="block text-label text-ink3">
+              Off, extra hours count as soon as they are worked. On, they sit on the
+              Attendance screen until you agree to them.
+            </span>
+          </span>
+        </label>
+
+        {current.overtimeAfterMinutes < current.minFullDayMinutes && (
+          <p role="status" className="mt-3 text-label text-warn">
+            Overtime starts before a full day ends, so a normal day will record overtime.
+          </p>
+        )}
+
+        <p className="mt-3 text-label text-ink3">
+          Overtime is counted and shown. It is not paid — nothing on a payslip reads these
+          hours yet.
+        </p>
+      </Card>
       <div className="flex gap-3">
         <button
           type="button"

@@ -253,6 +253,85 @@ export function createPush(env: Env, deps: Deps): Push {
 //   up on a desk, so a salary figure, an Aadhaar fragment or the text of a rejection
 //   reason must never appear. Names and dates are already on the roster everyone sees.
 
+/**
+ * STILL CHECKED IN, LONG AFTER A FULL DAY. To the employee.
+ *
+ * The cheapest part of the whole overtime feature and the most effective. A day with a
+ * check-in and no check-out is indistinguishable from a night shift, and no amount of
+ * cleverness downstream can separate them — but most people who forget will check out
+ * the moment they are asked, and a check-out at 18:30 is a day with no ambiguity left in
+ * it at all. Every one of these that lands is a question the owner never has to answer.
+ *
+ * DELIBERATELY NOT AN ACCUSATION. Somebody genuinely working late gets this too, and for
+ * them it is a courtesy rather than a correction, so the wording assumes nothing.
+ */
+export function stillCheckedInPush(hours: string): PushMessage {
+  return {
+    title: 'Still at work?',
+    body: `You have been checked in for ${hours}. If you have left, check out now so your day is recorded correctly.`,
+    url: '/employee/live',
+    tag: 'checkout-reminder',
+  };
+}
+
+/**
+ * THE MORNING AFTER. To the owner, once, with a count.
+ *
+ * A count rather than a list of names: this is the notification that gets somebody to
+ * open the screen, and the screen is where the names belong. Naming people on a lock
+ * screen also says "these three did something wrong", which is precisely the reading the
+ * whole design is trying to avoid — half of them worked late.
+ */
+export function daysNeedReviewPush(count: number): PushMessage {
+  return {
+    title: count === 1 ? '1 day had no check-out' : `${count} days had no check-out`,
+    body: 'Open Attendance to say whether they left at the usual time or worked on.',
+    url: '/owner/attendance',
+    tag: 'owner-attendance-review',
+  };
+}
+
+/**
+ * THE OWNER IS ASKING. To the employee whose day has no ending.
+ *
+ * This is the one that moves the question to the person who can answer it. The owner was
+ * not there at 01:00; the employee was.
+ */
+export function checkoutAskedPush(workDate: string): PushMessage {
+  return {
+    title: 'What time did you leave?',
+    body: `Your ${workDate} has no check-out. Open the app and say when you finished.`,
+    url: '/employee/attendance',
+    tag: 'my-checkout-claim',
+  };
+}
+
+/** The owner has decided on a claimed leaving time. To the employee who claimed it. */
+export function checkoutClaimDecidedPush(
+  status: 'approved' | 'rejected',
+  workDate: string,
+): PushMessage {
+  return {
+    title:
+      status === 'approved'
+        ? 'Your leaving time was accepted'
+        : 'Your leaving time was not accepted',
+    body: `${workDate}. Open the app to see the day as it now stands.`,
+    url: '/employee/attendance',
+    tag: 'my-checkout-claim',
+  };
+}
+
+/** An employee has answered "what time did you leave?". To the owner. */
+export function checkoutClaimAnsweredPush(employeeName: string, workDate: string): PushMessage {
+  return {
+    title: `${employeeName} said when they left`,
+    body: `${workDate}. Open Attendance to accept or reject it.`,
+    url: '/owner/attendance',
+    tag: 'owner-attendance-review',
+  };
+}
+
 /** An employee has filed leave. To the owner. */
 export function leaveRequestedPush(
   employeeName: string,

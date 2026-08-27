@@ -226,6 +226,29 @@
   --chart-salary: #3d6fa5; /* blue    */
   --chart-pf: #a63d7a; /* magenta */
   --chart-allowance: #7c6fa8; /* purple  */
+
+  /*
+   * THE CHART'S OWN CHROME, and it exists because the alternative was Recharts'
+   * defaults — a #ccc grid and #666 tick labels, neither of which knows this app has a
+   * dark mode. On a near-black card that grid draws as bright white dashes across the
+   * plot, louder than the data, and the labels sink toward the background. Both are
+   * tokens now, so they invert with everything else.
+   *
+   * The grid is deliberately near the card: a gridline is a guide, and anything you
+   * notice before the bars is drawn too strongly. The axis is the same value hints use.
+   */
+  --chart-grid: #cbd3da;
+  --chart-axis: #626b70;
+  /*
+   * The hairline drawn between stacked segments — the CARD colour, so it reads as the
+   * card showing through rather than as a fifth series.
+   *
+   * It is the structural half of telling four stacked series apart, and it does what no
+   * palette can: two segments that touch are separated by a visible seam whatever
+   * colours they happen to be, including for a reader who cannot tell the two reds apart
+   * at all. The measured lightness gaps below are the other half.
+   */
+  --chart-seam: #e8ebee;
 }
 
 /*
@@ -396,19 +419,68 @@
   --silver: 198 207 213; /* #C6CFD5  8.5:1 */
   --bronze: 218 171 133; /* #DAAB85  6.5:1 */
 
-  /* The chart series lighten too — the light-mode values are chosen against a white
-     card and go muddy on a dark one. Same hues, same order, same meanings. */
-  --chart-present: #85c9ac;
+  /*
+   * The chart series lift for the dark card — but only as far as they have to.
+   *
+   * THEY WERE PASTELS, AND THAT WAS THE BUG. Every one had been desaturated as well as
+   * lightened (present S38%->39% but L44%->65%, half day S59%->51%, absent S66%->54%),
+   * which turned a chart of four decisive colours into a chart of four washes. Side by
+   * side the two themes did not look like the same chart of the same data.
+   *
+   * Lightness is what a dark card actually demands; saturation is not. The light values
+   * for green and gold ALREADY clear 3:1 against this card — 4.71 and 7.22 — so they are
+   * kept almost exactly, lifted a step for comfort rather than rebuilt. Same hue, same
+   * saturation, same meaning.
+   */
+  --chart-present: #4dab86;
   /* The same two reds, both lifted to carry on a dark card. The gap is tighter here
      and it is a genuine squeeze: on a near-black card the deep red cannot be both far
      from the bright one and far from the background. Do not close it further. */
-  --chart-absent: #eabdb9;
-  --chart-leave: #ce9390;
-  --chart-halfday: #decc98;
+  /*
+   * FULLY SATURATED, at the same lightness the pastel had.
+   *
+   * This one cannot follow the light theme's #DB5B4D and the reason is arithmetic rather
+   * than taste. It has to stay 3:1 clear of `--chart-leave` below, which is itself pinned
+   * at the darkest red this card allows — and that puts a FLOOR of 0.54 relative
+   * luminance on this value. No saturated red reaches it: pure #FF0000 is 0.21. On a
+   * near-black card two reds cannot both be vivid AND three stops apart; one of them is
+   * going to be pale, and it should be the one carrying most of the ink.
+   *
+   * What was wrong was the SATURATION, not the lightness. #EABDB9 is S54% — a dusty
+   * grey-pink. #FFB1A8 is S100% at the same L83%, so it reads as a coral with red in it
+   * rather than as a wash, and it still measures 3.08:1 against Leave and 9.29:1 against
+   * the card.
+   */
+  --chart-absent: #ffb1a8;
+  /*
+   * #CE9390 UNTIL IT WAS MEASURED, AND IT WAS BROKEN.
+   *
+   * The light pair is 3.43:1 against each other, which is what clears 1.4.11's 3:1 for a
+   * graphical object; the comment above it says the dark pair is "a genuine squeeze" and
+   * warns against closing the gap further. The gap was already closed: #EABDB9 against
+   * #CE9390 is 1.52:1, less than half the requirement and well under the threshold at
+   * which two touching segments of one bar read as one segment. On the dashboard the two
+   * legend swatches were, to the eye, the same pink.
+   *
+   * #9C5852 restores it, and there is almost no slack in the number: 3.17:1 against the
+   * bright red and 3.02:1 against the card. Darker and it sinks into the card; lighter
+   * and it merges with its own pair again. This one really is the squeeze the note above
+   * describes — do not move it without measuring both directions.
+   */
+  --chart-leave: #9c5852;
+  /* The light theme's mustard, one step up. It clears the card at 8.04:1 and never
+     needed to become a cream. */
+  --chart-halfday: #d4b53d;
 
   --chart-salary: #98b7d9;
   --chart-pf: #d29eba;
   --chart-allowance: #b0a9cb;
+
+  /* Same three as the light theme, inverted. The grid sits 1.5:1 off the card — present
+     enough to read a value against, quiet enough to stay behind the bars. */
+  --chart-grid: #33414d;
+  --chart-axis: #b3bcc2;
+  --chart-seam: #19222a;
 }
 
 @layer base {
@@ -417,6 +489,25 @@
        block first paint for a product whose landing page is measured on it. */
     font-family: theme('fontFamily.sans');
     -webkit-font-smoothing: antialiased;
+
+    /**
+     * NO HORIZONTAL SCROLLBAR ALONG THE BOTTOM OF THE CONSOLE.
+     *
+     * Nothing in this app is meant to be read by scrolling sideways: the page column
+     * already shrinks to the window, and the one thing that is legitimately wide — an
+     * attendance or payroll table — scrolls inside its own card, so the document has no
+     * business having a scrollbar of its own. What put one there was always the same
+     * kind of accident: a flex child refusing to shrink, a pseudo-element hanging a few
+     * pixels past the right edge. The bar it produced was full-window and moved the
+     * whole console by those few pixels.
+     *
+     * `clip`, NOT `hidden`, and the difference is load-bearing. `overflow-x: hidden`
+     * forces the other axis to `auto`, which turns the root into a scroll container and
+     * takes the viewport away from every `position: sticky` in the shell — the desktop
+     * header, the rail, the drawer headers would all stop pinning. `clip` leaves
+     * `overflow-y: visible` alone, so the page still scrolls the way it did.
+     */
+    overflow-x: clip;
   }
 
   body {
@@ -554,6 +645,20 @@
     --btn-top: rgb(0 0 0 / 0.3);
     --btn-bottom: rgb(255 255 255 / 0.14);
     --btn-bloom: rgb(255 255 255 / 0.26);
+    /*
+     * THE RIM, as a layer this rule can swap.
+     *
+     * The button already draws its ring the way the cards do — a 2px transparent border
+     * with a background layer clipped to the border box — so giving it a travelling rim
+     * needs no new element and no change of size. Naming the layer is the whole trick:
+     * the hover rule below replaces this one variable and the four-layer stack underneath
+     * is untouched.
+     *
+     * IT HAD TO BE DONE THIS WAY. `.btn` has both pseudo-elements spoken for already —
+     * ::before is the release ripple, ::after the rising hover panel — so the masked-ring
+     * technique the cards use had nowhere to live here.
+     */
+    --btn-rim-layer: linear-gradient(rgb(var(--btn-ring)), rgb(var(--btn-ring)));
 
     position: relative;
     /* Contains the ::after bloom's negative z-index, so it cannot escape and paint
@@ -596,7 +701,7 @@
         rgb(0 0 0 / 0.2) 66%,
         rgb(255 255 255 / 0.45) 100%
       ),
-      linear-gradient(rgb(var(--btn-ring)), rgb(var(--btn-ring)));
+      var(--btn-rim-layer);
 
     box-shadow:
       /* the bright inner rim, just under the top of the ring */
@@ -767,6 +872,96 @@
     .btn:hover:not(:disabled) svg {
       transition: none;
       transform: none;
+    }
+  }
+
+  /**
+   * THE RIM RUNS THE BUTTON'S BORDER ON HOVER, in the same five colours the panels use.
+   *
+   * `:focus-visible` as well as `:hover`, for the reason the cards do it: a keyboard user
+   * gets the same "you are on this one" cue a pointer gets. Not bare `:focus` — every
+   * button clicked with a mouse would keep sweeping after the click.
+   */
+  .btn:hover:not(:disabled),
+  .btn:focus-visible:not(:disabled) {
+    /*
+     * The same five colours the panels run, so a button and the card holding it are
+     * plainly the same system.
+     *
+     * IT NO LONGER STARTS AND ENDS ON THE BUTTON'S OWN RING. That version kept a red
+     * destroy button ringing red while only a short segment carried colour — quieter, and
+     * quiet was the problem. The variant is still readable from its FILL, which is the
+     * part that never moves.
+     */
+    /*
+     * Inline for the reason spelled out on `.rim-run::after`: a gradient reading
+     * `--rim-angle` has to be declared on the element that animates it, and `--btn-rim-layer`
+     * IS declared here, on the button.
+     */
+    --btn-rim-layer: conic-gradient(
+      from var(--rim-angle),
+      rgb(var(--rim-red)) 0deg,
+      rgb(var(--rim-blue)) 72deg,
+      rgb(var(--rim-orange)) 144deg,
+      rgb(var(--rim-green)) 216deg,
+      rgb(var(--rim-pink)) 288deg,
+      rgb(var(--rim-red)) 360deg
+    );
+    /*
+     * THE RING'S GLOSS IS TURNED DOWN WHILE THE RIM RUNS, and this is the half of the fix
+     * that is not about colour.
+     *
+     * Layer three is a bevel painted OVER the ring — white at 0.7 along the top edge,
+     * white at 0.45 along the bottom. It is what gives the resting button its machined
+     * edge, and it also washes almost all the colour out of anything underneath: rendered
+     * side by side, the same conic gradient with and without it is the difference between
+     * a hint and a line. Softened to 0.16 the button keeps its shape and the rim becomes
+     * legible.
+     *
+     * The other three layers are repeated verbatim rather than left alone because
+     * `background-image` is a list: overriding it means restating all of it.
+     */
+    /*
+     * FIVE LAYERS NOW: the flare is added ABOVE the colour ring and below the ring's own
+     * gloss, so the bright line crosses the rim rather than sitting under it. The clip
+     * list gains a matching `border-box` — a background-clip list shorter than its
+     * background-image list repeats, and getting that wrong paints the ring across the
+     * label.
+     */
+    background-clip: padding-box, padding-box, border-box, border-box, border-box;
+    background-image:
+      linear-gradient(180deg, var(--btn-top) 0%, transparent 46%, var(--btn-bottom) 100%),
+      linear-gradient(rgb(var(--btn)), rgb(var(--btn))),
+      linear-gradient(
+        180deg,
+        rgb(255 255 255 / 0.16) 0%,
+        rgb(255 255 255 / 0.04) 40%,
+        rgb(0 0 0 / 0.1) 100%
+      ),
+      conic-gradient(
+        from var(--rim-angle),
+        rgb(255 255 255 / 0) 0deg,
+        rgb(255 255 255 / 0) 318deg,
+        rgb(255 255 255 / calc(0.55 * var(--rim-glow))) 340deg,
+        rgb(255 255 255 / calc(0.95 * var(--rim-glow))) 352deg,
+        rgb(255 255 255 / 0) 360deg
+      ),
+      var(--btn-rim-layer);
+    animation:
+      rim-run 1.6s linear infinite,
+      rim-blink 0.9s ease-in-out infinite;
+  }
+
+  /*
+   * The colour without the travel, for anybody who asked for less motion. The global
+   * reduced-motion block would otherwise clamp this to a single 100ms lap, which is the
+   * most distracting version of it available.
+   */
+  @media (prefers-reduced-motion: reduce) {
+    .btn:hover:not(:disabled),
+    .btn:focus-visible:not(:disabled) {
+      animation: none;
+      --btn-rim-layer: var(--rim-sweep-still);
     }
   }
 
@@ -1708,6 +1903,46 @@
   }
 }
 
+/**
+ * ONE SCROLLBAR IN THE WHOLE APP: the page's own, down the right-hand edge.
+ *
+ * Everything else that scrolls — the table cards, the nav rail's list, a drawer's body,
+ * a long textarea — scrolls WITHOUT drawing a bar. The console is a full-window layout,
+ * and a second bar inside it reads as a broken frame rather than as a control: the
+ * attendance card alone was drawing two, one along its bottom and one up its right side,
+ * a few pixels from the page's.
+ *
+ * IT REMOVES THE INDICATOR, NOT THE SCROLLING. `overflow` is untouched — wheel, trackpad,
+ * touch, keyboard, and dragging a selection past the edge all still work exactly as they
+ * did. This is the same trick `.no-scrollbar` has always done for the phone, applied to
+ * every scroll container instead of the ones somebody remembered to mark.
+ *
+ * A ZERO-WIDTH BAR ALSO TAKES NO LAYOUT, which fixes a second thing. A scrollbar drawn
+ * inside a box eats 15px of it, and in an auto-height card that is enough to overflow the
+ * other axis and summon the other bar — which eats 15px more and guarantees the first.
+ * The attendance table was in exactly that loop: neither bar was needed, and each was
+ * holding the other one open.
+ *
+ * `html`/`body` ARE EXCLUDED, which is the point — the document keeps its bar on a
+ * desktop, because a payroll table twelve screens long with no visible position is a
+ * worse tool. (Below lg it loses that too; see the phone rule above, where a native
+ * overlay indicator does the job instead.)
+ */
+*:not(html):not(body) {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* old Edge */
+}
+
+*:not(html):not(body)::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+
+/**
+ * Kept as an explicit marker even though the rule above now covers every element: it
+ * documents INTENT at the call sites that were deliberately made scrollable-but-bare,
+ * and it is what keeps working if the blanket rule above is ever narrowed.
+ */
 .no-scrollbar {
   scrollbar-width: none; /* Firefox */
   -ms-overflow-style: none; /* old Edge */
@@ -1839,6 +2074,12 @@
     margin: 0 !important;
     padding: 0 !important;
     background: #fff !important;
+    /*
+     * The clip above is a SCREEN decision. On paper there is no scrollbar to remove and
+     * no window to fit, and a wide register printed through it would simply lose its
+     * right-hand columns.
+     */
+    overflow-x: visible !important;
   }
 
   /*
@@ -1982,6 +2223,326 @@
   }
 }
 
+/* ---------------------------------------------------------------------------
+ * TONED CARDS — a colour per panel, and a line that runs the border on hover.
+ *
+ * WHAT THIS IS FOR. The Rules screen is nine panels of settings that all look alike,
+ * and an owner hunting for "where do I set the geofence" reads nine identical titles
+ * to find it. Giving each panel its own hue makes the page navigable by memory —
+ * "the green one" — which is a real navigational aid on a screen people return to
+ * rather than read once.
+ *
+ * ONE VARIABLE DRIVES ALL OF IT. `--rim` holds a token's RGB CHANNELS, so the tint,
+ * the border and the travelling line are the same colour by construction rather than
+ * by three call sites agreeing. It also means dark mode is free: the channels swap
+ * with the theme, so a tint that is 7% of a mid blue on white becomes 7% of a light
+ * blue on near-black without a single `dark:` variant.
+ *
+ * THE RIM IS ON EVERY CARD, IN BOTH CONSOLES. It began opt-in, on the reasoning that an
+ * effect everywhere stops meaning anything; the answer to that turned out to be VARIETY
+ * rather than scarcity — a card with no tone of its own derives one from its title, so a
+ * screen of panels is a screen of different lines rather than one blue one repeated.
+ *
+ * The QUIET half — the tinted heading band and the coloured hairline — stays opt-in, and
+ * that split is deliberate. Those two are a navigational aid for a screen of many similar
+ * panels found by memory, which is Rules; applied everywhere they would repaint every
+ * heading in the product to no purpose. See the `tone` prop.
+ * ------------------------------------------------------------------------ */
+
+/**
+ * The angle the conic gradient is drawn from, as a REGISTERED property.
+ *
+ * This is the whole trick, and it is why the line moves at all: a bare custom
+ * property is a string as far as the animation engine is concerned, so `--rim-angle:
+ * 0deg -> 360deg` would jump rather than sweep. Registering it with a `<angle>`
+ * syntax makes it a typed value the browser can interpolate.
+ *
+ * WHERE IT IS NOT SUPPORTED (Firefox before 128, Safari before 16.4) the declaration
+ * is dropped, the angle stays at its initial value, and the rim renders as a STATIC
+ * gradient edge on hover. That is a perfectly good hover state — the effect
+ * degrades to a quieter version of itself rather than to nothing or to a bug.
+ */
+@property --rim-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes rim-run {
+  to {
+    --rim-angle: 360deg;
+  }
+}
+
+/**
+ * How bright the travelling flare is, as a REGISTERED number so it can be animated.
+ *
+ * The blink lives here rather than on `opacity` because the flare is a BACKGROUND LAYER
+ * on the button — one of five — and CSS cannot animate the opacity of a single layer.
+ * Animating the alpha the layer is drawn with does the same job and works identically on
+ * the panels, so both wear one mechanism.
+ */
+@property --rim-glow {
+  syntax: '<number>';
+  initial-value: 1;
+  inherits: false;
+}
+
+@keyframes rim-blink {
+  0%,
+  100% {
+    --rim-glow: 1;
+  }
+  50% {
+    --rim-glow: 0.2;
+  }
+}
+
+/**
+ * THE DEFAULT PAIR, so anything can wear a rim without being told what colour to use.
+ *
+ * `--rim` is set per card and INHERITS, which is what lets a button inside a green panel
+ * sweep green without a single call site knowing about it. These two are the fallback
+ * for everything outside a toned card — the buttons on a login form, a dialog's actions.
+ *
+ * Channels, not finished colours, because every consumer needs an alpha of its own.
+ */
+:root {
+  /*
+   * THE FIVE COLOURS THE RIM RUNS THROUGH — red, blue, orange, green, pink, and back to
+   * red so the ring closes on itself with no seam.
+   *
+   * ONE SEQUENCE FOR EVERY PANEL AND EVERY BUTTON. It was a pair derived from whatever
+   * the card's own tone happened to be, which meant a blue panel's buttons swept blue on
+   * blue and the effect disappeared exactly where it was least wanted. A fixed sequence
+   * cannot collide with what it is drawn on, because it is never only one colour.
+   *
+   * DEEPENED FROM THE OBVIOUS VALUES, and that is the only liberty taken with the brief:
+   * these have to read on BOTH surfaces, a near-black card and a pale one, from a single
+   * set. A bright orange is 6:1 on the dark card and 2.2:1 on the light — it disappears
+   * on half the product. Every value here clears 3:1 on both (worst case: blue at 3.30 on
+   * dark, orange and green at 3.00 on light).
+   */
+  --rim-red: 217 58 63; /* #D93A3F */
+  --rim-blue: 47 107 224; /* #2F6BE0 */
+  --rim-orange: 206 108 13; /* #CE6C0D */
+  --rim-green: 37 153 106; /* #25996A */
+  --rim-pink: 206 69 144; /* #CE4590 */
+
+  /*
+   * THE GRADIENTS THEMSELVES ARE NOT DECLARED HERE, and that is a rule rather than a
+   * preference — see the note above `.rim-run::after`. A conic gradient that reads
+   * `var(--rim-angle)` has to be declared ON THE ELEMENT THAT ANIMATES IT. Written on
+   * `:root` it is substituted once, against the root's own angle, and every element
+   * inherits a gradient frozen at zero degrees: it renders perfectly and never moves.
+   *
+   * Only the five colours live up here. They depend on nothing.
+   */
+
+  /**
+   * THE FLARE — a short, bright line that runs ahead of the colours.
+   *
+   * Declared at the use sites for the same reason the sweep is; what follows is the
+   * reasoning behind it rather than the value.
+   *
+   * THE COLOUR RING ALONE READ AS STATIONARY, which is the whole reason this exists. Five
+   * colours evenly spaced around a border, all of much the same brightness, rotating
+   * smoothly: there is no feature in that for an eye to lock onto, so it animates
+   * perfectly and looks like it is standing still. Frames half a second apart proved the
+   * angle was moving while the effect still read as a static rainbow.
+   *
+   * A narrow white arc IS a feature. It has a leading edge, it crosses corners, and it
+   * passes — you can see where it is. `--rim-glow` fades it in and out on top of that, so
+   * it pulses as it travels rather than sliding round at one brightness.
+   *
+   * 42 degrees of 360 is deliberately short: a long flare is just a second colour band,
+   * and the point of this one is a LINE.
+   */
+  /* The still version, for anybody who asked for less motion. */
+  --rim-sweep-still: linear-gradient(
+    135deg,
+    rgb(var(--rim-red)),
+    rgb(var(--rim-blue)),
+    rgb(var(--rim-orange)),
+    rgb(var(--rim-green)),
+    rgb(var(--rim-pink))
+  );
+
+  /*
+   * STILL PER PANEL, and no longer part of the sweep. `--rim` is what tints a card's
+   * heading and colours its hairline on the Rules screen — the quiet, per-panel half of
+   * the system. The travelling line is the loud, shared half, and the two are independent
+   * now.
+   */
+  --rim: var(--gold);
+}
+
+/**
+ * The panel: a hairline in its own colour rather than the neutral `--line`.
+ *
+ * 55% ALPHA. It began at 30 on the reasoning that nine coloured outlines at full
+ * strength read as nine warnings — which is true of FULL strength and was over-applied:
+ * at 30 the colour was legible on a bright screen and gone on a dim one, so the thing it
+ * was there to do (say which panel this is, at a glance, from across the page) only
+ * worked in good light. Just over half is where it identifies without shouting.
+ */
+.tone-card {
+  border-color: rgb(var(--rim) / 0.55);
+}
+
+/**
+ * The heading band, full-bleed to the panel's edges and following its top corners.
+ *
+ * FULL-BLEED IS THE POINT. A tinted strip inset by the card's own padding leaves a
+ * five-pixel frame of white above it and reads as a mistake — as though a background
+ * had failed to load. Running it to the edge and rounding the top corners to match
+ * the card is what makes it read as part of the panel's construction.
+ *
+ * The radius is one pixel under the card's 14px: this sits INSIDE a 1px border, and
+ * two arcs of identical radius one pixel apart leave a hairline of white showing
+ * through at each corner.
+ */
+.tone-head {
+  /*
+   * 14%, up from 7. A wash this size is read as a FIELD rather than as text, so the
+   * usual contrast floor does not apply to it — what matters is that the heading above
+   * it stays legible, and `brand-ink` on a 14% tint of any token here clears AA
+   * comfortably on both themes. Below about 10% the band stopped being visible at all on
+   * a dimmed laptop screen, which is the condition most of this app is read in.
+   */
+  background: rgb(var(--rim) / 0.14);
+  border-bottom-color: rgb(var(--rim) / 0.4);
+  border-top-left-radius: 13px;
+  border-top-right-radius: 13px;
+}
+
+/**
+ * THE LINE THAT RUNS THE BORDER ON HOVER.
+ *
+ * A conic gradient — one bright arc in the panel's own colour, the rest transparent —
+ * spun by the registered angle above, and MASKED TO THE BORDER ITSELF so only that
+ * ring is ever painted. The mask is two copies of the same solid fill, one clipped to
+ * the content box and one to the border box, composited so they cancel everywhere
+ * except the 1.5px band between them. That band follows `border-radius` exactly,
+ * which is what a border-image or a rotated square behind the card cannot do.
+ *
+ * WHY NOT THE OBVIOUS WAY. The usual version of this effect is a big rotating square
+ * behind the card with `overflow: hidden` and an opaque inner panel covering the
+ * middle. It works, and it costs: the card can no longer overflow (dropdowns, the
+ * geofence map's controls, a focus ring) and its background has to be repainted by a
+ * pseudo-element, which means every child needs a stacking context. Masking paints
+ * only the ring and leaves the card's own box completely alone.
+ *
+ * `pointer-events: none` because this sits on top of the panel: without it the ring
+ * would eat clicks along every edge, including the first 1.5px of any field flush to
+ * the padding.
+ */
+.rim-run {
+  position: relative;
+}
+
+.rim-run::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  /*
+   * 2px, up from 1.5. The ring sits ON the card's own 1px border, so at 1.5 the line was
+   * half a pixel of colour either side of an existing hairline — visible on a retina
+   * display and invisible on the 1x screens most of this runs on.
+   */
+  padding: 2px;
+  /*
+   * THE FIVE COLOURS, all of them, all the way round.
+   *
+   * It used to be one colour fading in and out of transparency, which drew a comet rather
+   * than a border and left three quarters of the edge unpainted at any moment. A full
+   * ring reads as the panel being outlined; the rotation is what makes it travel.
+   */
+  /*
+   * DECLARED HERE, INLINE, AND IT CANNOT BE SHARED WITH THE BUTTON'S COPY.
+   *
+   * The obvious tidy-up is a `--rim-sweep` on `:root` that both read. It renders
+   * identically and it does not animate, which is a genuinely nasty way to be wrong: a
+   * custom property is SUBSTITUTED WHERE IT IS DECLARED, so `var(--rim-angle)` inside a
+   * gradient declared on `:root` resolves against the root's angle — 0deg, for ever —
+   * and every element inherits that finished string. The animation runs on the element
+   * and changes nothing anybody can see.
+   *
+   * That is not a theory. It was written that way, three frames across one lap came back
+   * byte-identical, and it is exactly the "gradient rim does not move" this was reported
+   * as. Two copies of six colour stops is the price of the thing working.
+   */
+  background:
+    conic-gradient(
+      from var(--rim-angle),
+      rgb(255 255 255 / 0) 0deg,
+      rgb(255 255 255 / 0) 318deg,
+      rgb(255 255 255 / calc(0.55 * var(--rim-glow))) 340deg,
+      rgb(255 255 255 / calc(0.95 * var(--rim-glow))) 352deg,
+      rgb(255 255 255 / 0) 360deg
+    ),
+    conic-gradient(
+      from var(--rim-angle),
+      rgb(var(--rim-red)) 0deg,
+      rgb(var(--rim-blue)) 72deg,
+      rgb(var(--rim-orange)) 144deg,
+      rgb(var(--rim-green)) 216deg,
+      rgb(var(--rim-pink)) 288deg,
+      rgb(var(--rim-red)) 360deg
+    );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 200ms ease-out;
+}
+
+/*
+ * ON HOVER AND ON FOCUS-WITHIN, and the second half is not decoration: these panels
+ * are full of inputs, and somebody tabbing through the form with a keyboard gets the
+ * same "you are in this one" cue a mouse gives. Without it the effect is invisible to
+ * anyone not using a pointer.
+ */
+.rim-run:hover::after,
+.rim-run:focus-within::after {
+  opacity: 1;
+  /*
+   * TWO ANIMATIONS, and they are deliberately out of step: the flare goes round every
+   * 1.6s and pulses every 0.9s, so it never blinks at the same point on the border twice
+   * running. In phase it would look like a light on a timer; out of phase it looks alive.
+   *
+   * 1.6s rather than the 2.6s this started at. Slower than that and a border long enough
+   * to be a card takes so long to cross that the flare reads as drifting rather than
+   * travelling.
+   */
+  animation:
+    rim-run 1.6s linear infinite,
+    rim-blink 0.9s ease-in-out infinite;
+}
+
+/**
+ * SOMEBODY WHO ASKED FOR LESS MOTION GETS THE COLOUR AND NOT THE MOVEMENT.
+ *
+ * The global reduced-motion block clamps every animation to one 100ms iteration,
+ * which for this one would be a single flick round the border — the most distracting
+ * possible version of it. So the sweep is removed and the rim simply lights up: the
+ * panel still answers "am I hovering this", which is the information the effect
+ * carries, without the part that was being objected to.
+ */
+@media (prefers-reduced-motion: reduce) {
+  .rim-run:hover::after,
+  .rim-run:focus-within::after {
+    animation: none;
+    background: var(--rim-sweep-still);
+  }
+}
 /* §4.7 — the sync-pending dot. One of only two elements permitted to loop. */
 @keyframes pulse-dot {
   0%,

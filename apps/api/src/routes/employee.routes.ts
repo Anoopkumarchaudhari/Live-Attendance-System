@@ -1,6 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { PoolClient } from 'pg';
 import Decimal from 'decimal.js';
 import {
+  CheckoutClaimAnswer,
   EmployeeSelfUpdateRequest,
   FaceEnrolRequest,
   IsoDate,
@@ -31,10 +33,52 @@ import {
 } from '../db/queries/photoRequest.queries.js';
 import { writeAudit } from '../services/audit.service.js';
 import {
+  checkoutClaimAnsweredPush,
   leaveRequestedPush,
   photoRequestedPush,
   type Push,
 } from '../services/push.service.js';
+
+/**
+ * THE SHIFT THAT IS STILL RUNNING, whatever day it started on.
+ *
+ * The punch card used to be driven by TODAY'S ROW, and that is exactly why somebody
+ * working until 01:00 could not end their day: at half past midnight the app looked at
+ * the new calendar date, found no check-in, and offered CHECK IN — so the only button
+ * available was the one that would break the record further.
+ *
+ * ONE ROW, ORDERED NEWEST FIRST, with no date predicate at all. It cannot drag in a
+ * forgotten shift from last week, because the night sweep closes every open shift once
+ * its cut-off has passed (jobs/closeOpenShifts) — so a `live` row is either today's or
+ * last night's, by construction.
+ */
+async function openShiftFor(
+  client: PoolClient,
+  userId: string,
+): Promise<{ id: string; workDate: string; firstIn: string; workedMinutes: number } | null> {
+  const { rows } = await client.query<{
+    id: string;
+    work_date: string;
+    first_in: string;
+    worked_minutes: number;
+  }>(
+    `SELECT id, work_date::text AS work_date, first_in, worked_minutes
+       FROM attendance
+      WHERE user_id = $1 AND live_status = 'live' AND first_in IS NOT NULL
+      ORDER BY work_date DESC
+      LIMIT 1`,
+    [userId],
+  );
+  const row = rows[0];
+  return row
+    ? {
+        id: row.id,
+        workDate: row.work_date,
+        firstIn: new Date(row.first_in).toISOString(),
+        workedMinutes: row.worked_minutes,
+      }
+    : null;
+}
 
 interface Options {
   rulesCache: RulesCache;
@@ -820,10 +864,14 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
                 -- history because a person is entitled to read the account of their day
                 -- that their employer is reading — and because on today's row it is the
                 -- thing the Live screen offers to correct.
-                lr.reason AS late_reason, lr.updated_at AS late_reason_at
+                lr.reason AS late_reason, lr.updated_at AS late_reason_at,
+                a.overtime_minutes, a.overtime_approved, a.auto_closed_at,
+                cc.id AS claim_id, cc.status AS claim_status, cc.claimed_out,
+                cc.note AS claim_note
            FROM attendance a
            LEFT JOIN users e ON e.id = a.edited_by
            LEFT JOIN late_reasons lr ON lr.attendance_id = a.id
+           LEFT JOIN checkout_claims cc ON cc.attendance_id = a.id
           WHERE a.user_id = $3 AND a.work_date BETWEEN $1 AND $2
           ORDER BY a.work_date DESC`,
         [from, to, tenant.userId],
@@ -833,6 +881,14 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         today,
         timezone: company.timezone,
         period: { from, to },
+        /*
+         * WHAT THE PUNCH CARD ACTUALLY NEEDS, and the reason it is here rather than
+         * inferred from `rows`. A shift that started last night is dated YESTERDAY, and
+         * at 00:30 on the first of a month yesterday is not in the period at all — so a
+         * client hunting for it in the list would find nothing on exactly the night it
+         * matters most. Null whenever nobody is checked in.
+         */
+        openShift: await openShiftFor(client, tenant.userId),
         rows: rows.map((row) => ({
           id: row.id,
           workDate: row.work_date,
@@ -844,6 +900,27 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           isLate: row.is_late,
           lateByMinutes: row.late_by_minutes,
           hasPhoto: row.has_photo as boolean,
+          /*
+           * Their own overtime, on their own history — the same argument as `edited`
+           * below. A person is entitled to read the account of their day that their
+           * employer is reading, and minutes that may become money are the last thing
+           * to keep on one side of that.
+           */
+          overtimeMinutes: row.overtime_minutes as number,
+          overtimeApproved: row.overtime_approved as boolean,
+          autoClosed: row.auto_closed_at !== null,
+          /*
+           * "What time did you leave?" — the question, and their answer to it.
+           * `pending` with no `lastOut` is the one the app turns into a prompt.
+           */
+          checkoutClaim: row.claim_id
+            ? {
+                id: row.claim_id as string,
+                status: row.claim_status as string,
+                lastOut: row.claimed_out ? new Date(row.claimed_out).toISOString() : null,
+                note: (row.claim_note as string | null) ?? null,
+              }
+            : null,
           /*
            * `editable` says whether the WORDING can still be changed, and it is the
            * same answer the self_edits policy gives: today, and nothing else. A UI
@@ -873,6 +950,122 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
     });
   });
 
+
+  /**
+   * "WHAT TIME DID YOU LEAVE?" — the employee answering.
+   *
+   * This is the route the whole design leans on. An owner looking at a day with no
+   * check-out genuinely does not know which of two opposite things happened: somebody
+   * worked until 01:00, or somebody left at 18:00 and forgot the button. Nothing in the
+   * data can tell them apart, and the person who CAN is not the one being asked to
+   * decide. So the question goes to them, and this is where the answer lands.
+   *
+   * ANSWERING IS NOT DECIDING. What arrives here is a CLAIM — it changes no hours, no
+   * status and nobody's pay until the owner accepts it (/owner/checkout-claims/:id/decide).
+   * That asymmetry is the whole reason this is a separate table and not a self-service
+   * correction: an employee who could write their own leaving time straight onto the
+   * record would be writing their own overtime.
+   *
+   * IT CAN ONLY BE ANSWERED WHEN IT WAS ASKED. There is no way to volunteer a leaving
+   * time for a day nobody queried — `WHERE status = 'pending'` on a row only an owner can
+   * create is what enforces that, and it is the reason `owner_asks` is an RLS policy
+   * rather than a check in a handler.
+   */
+  fastify.post('/me/attendance/:id/checkout-claim', approved, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = CheckoutClaimAnswer.parse(req.body);
+    const who = await actor(req);
+
+    const result = await fastify.withTenant(tenant, async (client) => {
+      /*
+       * Named user_id as well as leaning on RLS, for the reason given at the top of this
+       * file: `self_or_owner` stops narrowing for an owner, and an owner is an employee of
+       * their own company — so without this an owner could answer on somebody's behalf
+       * from their own session and then approve it.
+       */
+      const { rows: found } = await client.query<{
+        id: string;
+        work_date: string;
+        first_in: string | null;
+        status: string;
+      }>(
+        `SELECT c.id, c.work_date::text AS work_date, a.first_in, c.status
+           FROM checkout_claims c
+           JOIN attendance a ON a.id = c.attendance_id
+          WHERE c.attendance_id = $1 AND c.user_id = $2`,
+        [id, tenant.userId],
+      );
+      const claim = found[0];
+      if (!claim) return { code: 'NOT_ASKED' as const };
+      if (claim.status !== 'pending') return { code: 'ALREADY_DECIDED' as const };
+
+      if (claim.first_in && new Date(body.lastOut).getTime() <= new Date(claim.first_in).getTime()) {
+        return { code: 'BEFORE_CHECK_IN' as const };
+      }
+      /*
+       * A leaving time in the FUTURE is a typo — almost always a date picker left on
+       * today while the day being answered for is last Thursday. Caught here rather than
+       * accepted and argued about later, because the person can still fix it while they
+       * remember what they meant.
+       */
+      if (new Date(body.lastOut).getTime() > Date.now()) {
+        return { code: 'IN_THE_FUTURE' as const };
+      }
+
+      const { rows } = await client.query<{ id: string }>(
+        `UPDATE checkout_claims
+            SET claimed_out = $2::timestamptz, answered_at = now(), note = $3,
+                updated_at = now()
+          WHERE id = $1 AND status = 'pending'
+        RETURNING id`,
+        [claim.id, body.lastOut, body.note ?? null],
+      );
+      if (!rows[0]) return { code: 'ALREADY_DECIDED' as const };
+
+      return { code: 'OK' as const, workDate: claim.work_date };
+    });
+
+    /*
+     * Distinct sentences per refusal, for the reason the late-reason route gives above:
+     * an RLS rejection arrives as a bare 42501 that the error handler can only render as
+     * "You do not have permission to do that", which tells somebody nothing about which
+     * of four different things went wrong.
+     */
+    if (result.code === 'NOT_ASKED') {
+      throw new AppError(
+        404,
+        'NOT_ASKED',
+        'Nobody has asked about that day, so there is nothing to answer.',
+      );
+    }
+    if (result.code === 'ALREADY_DECIDED') {
+      throw new AppError(
+        409,
+        'ALREADY_DECIDED',
+        'That day has already been settled. Ask your employer if it still looks wrong.',
+      );
+    }
+    if (result.code === 'BEFORE_CHECK_IN') {
+      throw new AppError(
+        400,
+        'BEFORE_CHECK_IN',
+        'That is earlier than your check-in. Check the time and try again.',
+      );
+    }
+    if (result.code === 'IN_THE_FUTURE') {
+      throw new AppError(
+        400,
+        'IN_THE_FUTURE',
+        'That time has not happened yet. Check the date as well as the time.',
+      );
+    }
+
+    // The owner is waiting on this one — it is the answer to a question they asked.
+    await push.notifyOwner(tenant.companyId, checkoutClaimAnsweredPush(who.name, result.workDate));
+
+    return { ok: true };
+  });
   /**
    * Changing what you said about arriving late — TODAY ONLY.
    *

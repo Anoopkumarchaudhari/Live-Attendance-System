@@ -413,8 +413,12 @@ describe('§6.5 markAbsent', () => {
 
       const alphaResult = results.find((r) => r.companyId === alpha.companyId);
       expect(alphaResult?.workDate, 'the run is still dated today').toBe('2026-09-11');
-      // The 8th through the 11th — Tuesday to Friday, every one a working day.
-      expect(alphaResult?.caughtUp).toBe(4);
+      /*
+       * The whole window, not the size of the gap — the run sweeps every one of the last
+       * 31 days and lets `NOT EXISTS` decide which of them have anything to do. What was
+       * actually repaired is the date list asserted below; `inserted` is the count.
+       */
+      expect(alphaResult?.caughtUp).toBe(32);
 
       const { rows } = await h.superuser.query(
         `SELECT work_date::text AS d FROM attendance
@@ -453,6 +457,54 @@ describe('§6.5 markAbsent', () => {
         [alpha.companyId],
       );
       expect(after.rows[0].n).toBe(before.rows[0].n);
+    });
+
+    /**
+     * A HOLE IN THE MIDDLE OF THE MONTH, WHICH IS THE CASE THAT WAS SHIPPED BROKEN.
+     *
+     * The first version of this catch-up resumed from `max(work_date)`. On a live system
+     * that is almost always today — somebody punched an hour ago — so "resume from the
+     * day after the maximum" resolved to tomorrow, clamped back to today, and swept one
+     * day. Anything missing BEHIND the newest row stayed missing forever.
+     *
+     * Production had exactly this: a Saturday with no rows at all and a Wednesday with
+     * one row out of seven, both a fortnight old, both invisible to a job that believed
+     * it was caught up because the newest row was recent.
+     */
+    it('fills a gap BEHIND the most recent row, not just the trailing edge', async () => {
+      // A complete run of days, then holes punched in the middle of it, with today left
+      // intact — so `max(work_date)` still reports today and reports it truthfully.
+      await h.superuser.query(
+        `DELETE FROM attendance WHERE company_id = $1 AND work_date IN ('2026-09-16','2026-09-18')`,
+        [alpha.companyId],
+      );
+
+      const before = await h.superuser.query(
+        `SELECT count(*)::int AS n FROM attendance
+          WHERE company_id = $1 AND work_date IN ('2026-09-16','2026-09-18')`,
+        [alpha.companyId],
+      );
+      expect(before.rows[0].n, 'the holes are real before the run').toBe(0);
+
+      // 2026-09-21 is a Monday; the newest rows are recent, so the old resume logic
+      // would have swept that day alone and left both holes behind it.
+      await runMarkAbsent(
+        h.pool,
+        new Date('2026-09-21T18:00:00Z'),
+        async (client, companyId) =>
+          loadRules(client, createRulesCache(), companyId, 'Asia/Kolkata'),
+      );
+
+      const after = await h.superuser.query(
+        `SELECT work_date::text AS d, count(*)::int AS n FROM attendance
+          WHERE company_id = $1 AND work_date IN ('2026-09-16','2026-09-18')
+          GROUP BY work_date ORDER BY work_date`,
+        [alpha.companyId],
+      );
+      expect(
+        after.rows.map((r: { d: string }) => r.d),
+        'both interior holes are filled',
+      ).toEqual(['2026-09-16', '2026-09-18']);
     });
 
     /**

@@ -195,9 +195,20 @@ async function seed() {
   companyB.owner = await mkUser(companyB.id, 'owner@beta.test', 'owner');
   companyB.employee1 = await mkUser(companyB.id, 'e1@beta.test', 'employee');
 
-  // '2026-07-28' is yesterday relative to the '2026-07-29' used as app.today below.
+  /*
+   * THREE DATES, AND THE SPREAD IS THE POINT since 0025 widened the correction window.
+   *
+   *   2026-07-29  today, as app.today below says
+   *   2026-07-28  yesterday — INSIDE the window, and the day the whole overtime feature
+   *               turns on: a check-out forgotten on Tuesday evening is discovered on
+   *               Wednesday morning, and an owner who cannot touch it can fix nothing.
+   *   2026-05-01  eighty-nine days back, comfortably OUTSIDE it — the assertions that
+   *               the wall still exists need a day the window genuinely cannot reach,
+   *               and "yesterday" stopped being one.
+   */
   for (const u of [companyA.owner, companyA.employee1, companyA.employee2]) {
     await mkSalary(companyA.id, u);
+    await mkDay(companyA.id, u, '2026-05-01');
     await mkDay(companyA.id, u, '2026-07-28');
     await mkDay(companyA.id, u, '2026-07-29');
   }
@@ -265,7 +276,9 @@ describe('tenant isolation', () => {
       attendance: Number((await c.query('SELECT count(*) FROM attendance')).rows[0].count),
       punches: Number((await c.query('SELECT count(*) FROM punches')).rows[0].count),
     }));
-    expect(counts).toEqual({ users: 3, attendance: 6, punches: 6 });
+    // Nine: three people, three days each — see the note in seed() on why there are
+    // three dates rather than two.
+    expect(counts).toEqual({ users: 3, attendance: 9, punches: 9 });
   });
 
   it('rejects an INSERT carrying company B while scoped to company A', async () => {
@@ -320,7 +333,7 @@ describe('second layer — an employee sees only themselves', () => {
       asEmployeeA(),
       async (c) => (await c.query('SELECT user_id FROM attendance')).rows,
     );
-    expect(rows).toHaveLength(2); // their own two days, not the company's six
+    expect(rows).toHaveLength(3); // their own three days, not the company's nine
     expect(new Set(rows.map((r) => r.user_id))).toEqual(new Set([companyA.employee1]));
   });
 
@@ -354,11 +367,11 @@ describe('second layer — an employee sees only themselves', () => {
     const n = await withContext(asOwnerA(), async (c) =>
       Number((await c.query('SELECT count(*) AS count FROM attendance')).rows[0].count),
     );
-    expect(n).toBe(6);
+    expect(n).toBe(9);
   });
 });
 
-describe('attendance edits are owner-only and today-only', () => {
+describe('attendance edits are owner-only and inside the correction window', () => {
   it("lets the owner edit today's row", async () => {
     const n = await withContext(
       asOwnerA(),
@@ -369,28 +382,50 @@ describe('attendance edits are owner-only and today-only', () => {
     expect(n).toBe(3);
   });
 
-  it("refuses the owner yesterday's row — at the database, not the UI", async () => {
+  /**
+   * YESTERDAY IS NOW EDITABLE, AND THAT IS A DELIBERATE REVERSAL.
+   *
+   * This asserted zero until 0025, because edit_today_only meant exactly today. That rule
+   * turned out to be unworkable for the case it most needed to cover: somebody who forgets
+   * to press CHECK OUT on Tuesday evening is discovered on WEDNESDAY MORNING, at which
+   * point the row was frozen at the database level — the owner could see the broken day,
+   * know what it should say, and have no way at all to fix it.
+   *
+   * The window replaced the wall. What has NOT changed is that a correction is signed:
+   * every one still writes who, when, from, to and why.
+   */
+  it("lets the owner correct yesterday's row — the day the window exists for", async () => {
     const n = await withContext(
       asOwnerA(),
       async (c) =>
         (await c.query(`UPDATE attendance SET worked_minutes = 500 WHERE work_date = '2026-07-28'`))
           .rowCount,
     );
+    expect(n).toBe(3);
+  });
+
+  it('refuses a day older than the window — at the database, not the UI', async () => {
+    const n = await withContext(
+      asOwnerA(),
+      async (c) =>
+        (await c.query(`UPDATE attendance SET worked_minutes = 500 WHERE work_date = '2026-05-01'`))
+          .rowCount,
+    );
     expect(n).toBe(0);
   });
 
-  // The two halves of edit_today_only fail differently, and both matter.
+  // The two halves of edit_recent_only fail differently, and both matter.
   //
-  // USING filters which rows the UPDATE can even see, so a statement targeting
-  // history matches nothing and reports zero rows rather than raising. Silent, but
-  // the row is untouched — which is the property being asserted.
-  it('cannot move a historic row into today: USING matches nothing', async () => {
+  // USING filters which rows the UPDATE can even see, so a statement targeting a day
+  // outside the window matches nothing and reports zero rows rather than raising. Silent,
+  // but the row is untouched — which is the property being asserted.
+  it('cannot drag a row from outside the window into it: USING matches nothing', async () => {
     const n = await withContext(
       asOwnerA(),
       async (c) =>
         (
           await c.query(
-            `UPDATE attendance SET work_date = '2026-07-30' WHERE work_date = '2026-07-28'`,
+            `UPDATE attendance SET work_date = '2026-07-30' WHERE work_date = '2026-05-01'`,
           )
         ).rowCount,
     );
@@ -398,20 +433,20 @@ describe('attendance edits are owner-only and today-only', () => {
 
     const stillThere = await withContext(asOwnerA(), async (c) =>
       Number(
-        (await c.query(`SELECT count(*) AS count FROM attendance WHERE work_date = '2026-07-28'`))
+        (await c.query(`SELECT count(*) AS count FROM attendance WHERE work_date = '2026-05-01'`))
           .rows[0].count,
       ),
     );
     expect(stillThere).toBe(3);
   });
 
-  // WITH CHECK tests the row after the update, so pushing today's row into the past
-  // — the way an owner could otherwise park an edited row outside the editable
-  // window — is rejected outright.
-  it("cannot push today's row into the past: WITH CHECK rejects", async () => {
+  // WITH CHECK tests the row AFTER the update, so pushing today's row out of the window
+  // — the way an owner could otherwise park an edited row somewhere nothing can reach it
+  // again — is rejected outright.
+  it("cannot push today's row out of the window: WITH CHECK rejects", async () => {
     const code = await expectRejected(
       asOwnerA(),
-      `UPDATE attendance SET work_date = '2026-07-27' WHERE work_date = '2026-07-29'`,
+      `UPDATE attendance SET work_date = '2026-05-02' WHERE work_date = '2026-07-29'`,
     );
     expect(code).toBe('42501');
   });
@@ -535,14 +570,19 @@ describe('the reason on a day', () => {
   });
 
   /**
-   * THE POINT. Explaining yesterday is allowed; retiming it is still not. If this ever
-   * fails, the notes feature has quietly become a way around edit_today_only.
+   * THE POINT. A note can be written about ANY day, however old; retiming one is still
+   * bounded by the correction window. If this ever fails, the notes feature has quietly
+   * become a way around edit_recent_only.
+   *
+   * The date moved from yesterday to 2026-05-01 when 0025 widened that window — yesterday
+   * is now legitimately correctable, so it stopped being able to prove anything here. The
+   * guarantee is unchanged; only the day far enough back to demonstrate it has moved.
    */
-  it('has not made yesterday editable', async () => {
+  it('has not made an out-of-window day editable', async () => {
     const n = await withContext(
       asOwnerA(),
       async (c) =>
-        (await c.query(`UPDATE attendance SET worked_minutes = 123 WHERE work_date = '2026-07-28'`))
+        (await c.query(`UPDATE attendance SET worked_minutes = 123 WHERE work_date = '2026-05-01'`))
           .rowCount,
     );
     expect(n).toBe(0);

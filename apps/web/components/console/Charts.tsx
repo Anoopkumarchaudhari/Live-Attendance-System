@@ -1,5 +1,6 @@
 'use client';
 
+import { useCallback, useEffect, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -37,10 +38,80 @@ const PAYROLL_SERIES = [
   { key: 'allowance', label: 'Allowance', varName: '--chart-allowance' },
 ] as const;
 
-/** Reads a token at render time so the chart cannot drift from the design system. */
+/**
+ * Reads a token at render time so the chart cannot drift from the design system.
+ *
+ * `getComputedStyle` rather than a hard-coded map because Recharts takes `fill` as an
+ * SVG PRESENTATION ATTRIBUTE, and `var(--x)` does not resolve in one — the value has to
+ * be a literal colour by the time it reaches the element. That is also why the tokens
+ * these read are plain hexes rather than the channel triples the rest of the palette
+ * uses.
+ */
 function token(name: string): string {
   if (typeof window === 'undefined') return '#94A3B8';
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || '#94A3B8';
+}
+
+/** Everything either chart paints with, so one read serves a whole render. */
+const CHROME = ['--chart-grid', '--chart-axis', '--chart-seam'] as const;
+
+const MIX_TOKENS = [...MIX_SERIES.map((s) => s.varName), ...CHROME] as const;
+const PAYROLL_TOKENS = [...PAYROLL_SERIES.map((s) => s.varName), ...CHROME] as const;
+
+/**
+ * THE COLOURS, RE-READ WHEN THE THEME CHANGES.
+ *
+ * This is a bug fix rather than a refinement. `token()` runs during render, and the
+ * theme is switched by writing `data-theme` onto <html> — which React knows nothing
+ * about. So a chart mounted in light mode kept its light palette after somebody hit the
+ * theme toggle, and went on painting a near-white grid and mid-tone bars on a near-black
+ * card until something unrelated happened to re-render it. Navigating away and back
+ * fixed it, which is exactly the shape of bug nobody reports and everybody sees.
+ *
+ * A MutationObserver on that one attribute is the whole subscription. It covers the
+ * SYSTEM setting too: following the OS is implemented by the toggle re-applying the
+ * attribute when the media query changes, so there is nothing separate to listen to.
+ *
+ * The effect reads once on mount as well, because the first client render can happen
+ * before the pre-paint theme script's attribute is visible to it — the initial state
+ * would then be a light palette that no mutation ever arrives to correct.
+ */
+function useChartTokens(names: readonly string[]): Record<string, string> {
+  const read = useCallback(
+    () => Object.fromEntries(names.map((name) => [name, token(name)])),
+    [names],
+  );
+
+  const [tokens, setTokens] = useState<Record<string, string>>(read);
+
+  useEffect(() => {
+    const sync = () => setTokens(read());
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+    return () => observer.disconnect();
+  }, [read]);
+
+  return tokens;
+}
+
+/**
+ * The axis and grid styling both charts share.
+ *
+ * `SEAM` is the hairline drawn around every stacked segment in the card's own colour,
+ * and it is the structural half of telling four stacked series apart: two segments that
+ * touch are separated by a visible line whatever colours they happen to be. The palette's
+ * measured lightness gaps are the other half — this one keeps working for a reader who
+ * cannot separate the two reds at all, which no choice of two reds can.
+ */
+function axisProps(tokens: Record<string, string>) {
+  return {
+    tick: { fontSize: 11, fill: tokens['--chart-axis'] },
+    stroke: tokens['--chart-grid'],
+  } as const;
 }
 
 interface MixPoint {
@@ -54,6 +125,8 @@ interface MixPoint {
 }
 
 export function AttendanceMixChart({ data }: { data: MixPoint[] }) {
+  const tokens = useChartTokens(MIX_TOKENS);
+
   if (data.length === 0) {
     return <p className="mt-4 text-body text-ink3">No attendance recorded in this period.</p>;
   }
@@ -62,10 +135,19 @@ export function AttendanceMixChart({ data }: { data: MixPoint[] }) {
     <div className="mt-4 h-72">
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={data} margin={{ top: 8, right: 8, bottom: 8, left: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" vertical={false} />
-          <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-          <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-          <Tooltip content={<MixTooltip />} />
+          <CartesianGrid
+            strokeDasharray="3 3"
+            vertical={false}
+            stroke={tokens['--chart-grid']}
+          />
+          <XAxis dataKey="date" {...axisProps(tokens)} />
+          <YAxis allowDecimals={false} {...axisProps(tokens)} />
+          <Tooltip
+            content={<MixTooltip />}
+            // The hover band behind the tooltip. Recharts fills it near-black by
+            // default, which on a dark card is a hole punched through the chart.
+            cursor={{ fill: tokens['--chart-grid'], fillOpacity: 0.35 }}
+          />
           <Legend wrapperStyle={{ fontSize: 12 }} />
           {MIX_SERIES.map((series) => (
             <Bar
@@ -73,7 +155,9 @@ export function AttendanceMixChart({ data }: { data: MixPoint[] }) {
               dataKey={series.key}
               name={series.label}
               stackId="mix"
-              fill={token(series.varName)}
+              fill={tokens[series.varName]}
+              stroke={tokens['--chart-seam']}
+              strokeWidth={1}
             />
           ))}
         </BarChart>
@@ -151,6 +235,8 @@ interface PayrollPoint {
 }
 
 export function PayrollCompositionChart({ data }: { data: PayrollPoint[] }) {
+  const tokens = useChartTokens(PAYROLL_TOKENS);
+
   if (data.length === 0) {
     return (
       <p className="mt-4 text-body text-ink3">
@@ -170,10 +256,17 @@ export function PayrollCompositionChart({ data }: { data: PayrollPoint[] }) {
     <div className="mt-4 h-72">
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={numeric} margin={{ top: 8, right: 8, bottom: 8, left: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" vertical={false} />
-          <XAxis dataKey="period" tick={{ fontSize: 11 }} />
-          <YAxis tick={{ fontSize: 11 }} />
-          <Tooltip content={<PayrollTooltip />} />
+          <CartesianGrid
+            strokeDasharray="3 3"
+            vertical={false}
+            stroke={tokens['--chart-grid']}
+          />
+          <XAxis dataKey="period" {...axisProps(tokens)} />
+          <YAxis {...axisProps(tokens)} />
+          <Tooltip
+            content={<PayrollTooltip />}
+            cursor={{ fill: tokens['--chart-grid'], fillOpacity: 0.35 }}
+          />
           <Legend wrapperStyle={{ fontSize: 12 }} />
           {PAYROLL_SERIES.map((series) => (
             <Bar
@@ -181,7 +274,9 @@ export function PayrollCompositionChart({ data }: { data: PayrollPoint[] }) {
               dataKey={`${series.key}Value`}
               name={series.label}
               stackId="payroll"
-              fill={token(series.varName)}
+              fill={tokens[series.varName]}
+              stroke={tokens['--chart-seam']}
+              strokeWidth={1}
             />
           ))}
         </BarChart>

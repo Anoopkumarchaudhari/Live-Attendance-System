@@ -154,3 +154,22 @@ export const GPS_ACCURACY_TOLERANCE_M = 25;
 
 export const PRESIGNED_UPLOAD_TTL_SECONDS = 300;
 export const SIGNED_DOWNLOAD_TTL_SECONDS = 300;
+
+/**
+ * HOW LONG AN ATTENDANCE DAY STAYS CORRECTABLE.
+ *
+ * It was one day — today, and nothing else — enforced by the edit_today_only RLS policy.
+ * That is unworkable for the case it most needs to cover: somebody who forgets to check
+ * out on Thursday evening is discovered on FRIDAY MORNING, by which time the row was
+ * frozen at the database level and the owner could see the broken day, know what it
+ * should say, and have no way at all to fix it.
+ *
+ * 45 days covers "last month is being paid in the first half of this month" with room
+ * for a slow payroll, and stops well short of a year of rewritable history. Every
+ * correction still writes who changed it, when, from what, to what and why.
+ *
+ * MUST MATCH public.app_correction_window_days() in migration 0025, which is what
+ * actually enforces it — this constant only decides whether the console draws the
+ * button. The database is the control; the UI is the courtesy.
+ */
+export const CORRECTION_WINDOW_DAYS = 45;

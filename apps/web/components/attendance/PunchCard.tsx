@@ -93,6 +93,18 @@ export interface PunchCardProps {
   forcedState?: PunchState;
   /** Shown under the button when the device has queued punches it has not drained. */
   pendingCount?: number;
+  /**
+   * THE DAY THE OPEN SHIFT STARTED ON, when it is not today.
+   *
+   * Only ever set for a shift that ran past midnight, and its whole job is to answer the
+   * question somebody looking at this card at 00:40 would otherwise ask: "Working since
+   * 21:00" reads as tonight, and tonight has barely begun. With the day named it reads as
+   * what it is — a shift that started yesterday evening and has not been closed.
+   *
+   * The card does not decide this. The server says which shift is open (`openShift`), and
+   * whether that is today is a comparison the page has already made.
+   */
+  shiftStartedOn?: string | null;
 }
 
 export function PunchCard(props: PunchCardProps) {
@@ -371,7 +383,11 @@ function Header({
   state,
   now,
   holidayName,
-}: { state: PunchState; now: Date } & Pick<PunchCardProps, "holidayName">) {
+  shiftStartedOn,
+}: { state: PunchState; now: Date } & Pick<
+  PunchCardProps,
+  "holidayName" | "shiftStartedOn"
+>) {
   switch (state.kind) {
     case "not_started":
       return (
@@ -388,7 +404,12 @@ function Header({
       );
       return (
         <Block
-          eyebrow="Working since"
+          /*
+           * "Working since yesterday, 21:00" — the day is named only when it is not
+           * today, so an ordinary shift keeps the two words it has always had and the
+           * long one appears exactly when it is load-bearing.
+           */
+          eyebrow={shiftStartedOn ? `Working since ${shiftStartedOn}` : "Working since"}
           headline={hhmm(state.firstIn)}
           detail={
             <span className="inline-flex items-center gap-2">

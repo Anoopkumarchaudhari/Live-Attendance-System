@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { PoolClient } from 'pg';
 import Decimal from 'decimal.js';
 import {
   AnnouncementUpsertRequest,
@@ -9,6 +10,9 @@ import {
   DelegateUpdateRequest,
   AttendanceEditRequest,
   AttendanceReasonRequest,
+  AttendanceResolveRequest,
+  CheckoutClaimDecision,
+  CORRECTION_WINDOW_DAYS,
   CompanyAddressRequest,
   CompanyLogoRequest,
   CompensationCreateRequest,
@@ -75,6 +79,8 @@ import {
 import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
 import {
   announcementPush,
+  checkoutAskedPush,
+  checkoutClaimDecidedPush,
   joinDecidedPush,
   leaveDecidedPush,
   photoDecidedPush,
@@ -88,6 +94,7 @@ import { computeSalary, resolveSalaryRange } from '../services/salary.service.js
 // depending on whether a human touched the row.
 import {
   deriveDayStatus,
+  shiftIsoDate,
   toRulesSnapshot,
   type Derived,
   type DerivationRules,
@@ -162,6 +169,47 @@ function rederiveCorrectedDay(
     leave: null,
     holiday: null,
   });
+}
+
+/**
+ * THE SHIFT THAT IS STILL RUNNING, whatever day it started on.
+ *
+ * The punch card used to be driven by TODAY'S ROW, and that is exactly why somebody
+ * working until 01:00 could not end their day: at half past midnight the app looked at
+ * the new calendar date, found no check-in, and offered CHECK IN — so the only button
+ * available was the one that would break the record further.
+ *
+ * ONE ROW, ORDERED NEWEST FIRST, with no date predicate at all. It cannot drag in a
+ * forgotten shift from last week, because the night sweep closes every open shift once
+ * its cut-off has passed (jobs/closeOpenShifts) — so a `live` row is either today's or
+ * last night's, by construction.
+ */
+async function openShiftFor(
+  client: PoolClient,
+  userId: string,
+): Promise<{ id: string; workDate: string; firstIn: string; workedMinutes: number } | null> {
+  const { rows } = await client.query<{
+    id: string;
+    work_date: string;
+    first_in: string;
+    worked_minutes: number;
+  }>(
+    `SELECT id, work_date::text AS work_date, first_in, worked_minutes
+       FROM attendance
+      WHERE user_id = $1 AND live_status = 'live' AND first_in IS NOT NULL
+      ORDER BY work_date DESC
+      LIMIT 1`,
+    [userId],
+  );
+  const row = rows[0];
+  return row
+    ? {
+        id: row.id,
+        workDate: row.work_date,
+        firstIn: new Date(row.first_in).toISOString(),
+        workedMinutes: row.worked_minutes,
+      }
+    : null;
 }
 
 interface Options {
@@ -1115,6 +1163,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       throw new AppError(400, 'BAD_PERIOD', 'The start date must not be after the end date.');
     }
 
+    /*
+     * The oldest date still correctable, as an EXCLUSIVE bound — the same comparison
+     * app_correction_window_days() makes, written the same way round so the console and
+     * the database cannot disagree about the last correctable day.
+     */
+    const editableFrom = shiftIsoDate(today, -CORRECTION_WINDOW_DAYS);
+
     return fastify.withTenant(tenant, async (client) => {
       const { rows } = await client.query(
         `SELECT a.id, a.user_id, u.employee_code, u.name, u.department,
@@ -1122,6 +1177,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 a.day_status, a.live_status, a.is_late, a.late_by_minutes,
                 a.edited_at, a.edit_field, a.edit_old_value, a.edit_new_value,
                 a.edit_reason, e.name AS edited_by_name,
+                a.overtime_minutes, a.overtime_approved, a.review_reason,
+                a.auto_closed_at, a.resolved_at, r.name AS resolved_by_name,
+                -- The employee's answer to "what time did you leave?", where one has
+                -- been asked for. Joined rather than fetched per row for the same reason
+                -- the notes are: it is one row per day and the queue needs all of them.
+                cc.id AS claim_id, cc.status AS claim_status, cc.claimed_out,
+                cc.note AS claim_note,
                 -- What the eye will find, decided HERE rather than by opening every
                 -- row: a table of 200 days must not sign 400 photo URLs to draw an
                 -- icon. The evidence endpoint does the signing, for one row at a time.
@@ -1151,6 +1213,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
            LEFT JOIN attendance_notes n ON n.attendance_id = a.id
            LEFT JOIN users w ON w.id = n.written_by
            LEFT JOIN late_reasons lr ON lr.attendance_id = a.id
+           LEFT JOIN users r ON r.id = a.resolved_by
+           LEFT JOIN checkout_claims cc ON cc.attendance_id = a.id
           WHERE a.work_date BETWEEN $1 AND $2
           ORDER BY a.work_date DESC, u.employee_code NULLS LAST, u.name`,
         [from, to],
@@ -1161,6 +1225,12 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         // Times are rendered in the company's zone, never the browser's.
         timezone: company.timezone,
         period: { from, to },
+        /*
+         * THE REQUESTER'S OWN open shift — the owner punches from the same card as their
+         * staff, so the Live screen needs the same answer the employee console gets. Not
+         * one per row: this is about the person holding the phone, not about the table.
+         */
+        openShift: await openShiftFor(client, tenant.userId),
         rows: rows.map((row) => ({
           id: row.id,
           userId: row.user_id,
@@ -1175,10 +1245,46 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           liveStatus: row.live_status,
           isLate: row.is_late,
           lateByMinutes: row.late_by_minutes,
-          // `editable` is a UI HINT ONLY. The database decides: the edit_today_only
-          // RLS policy rejects anything else, so hiding the control is convenience,
-          // not the control.
-          editable: row.work_date === today,
+          /*
+           * `editable` is a UI HINT ONLY. The database decides: the edit_recent_only RLS
+           * policy rejects anything outside the window, so hiding the control is
+           * convenience, not the control.
+           *
+           * IT USED TO BE `=== today`, and that single day was the wall this whole
+           * feature could not be built behind: a check-out forgotten on Thursday evening
+           * is discovered on Friday morning, at which point the row was frozen and the
+           * owner could see the broken day and do nothing about it. See
+           * CORRECTION_WINDOW_DAYS, which must stay in step with 0025.
+           */
+          editable: row.work_date > editableFrom && row.work_date <= today,
+          /** Minutes worked beyond a full day. Zero on any day nobody ended themselves. */
+          overtimeMinutes: row.overtime_minutes as number,
+          overtimeApproved: row.overtime_approved as boolean,
+          /** Why this day is waiting on the owner, or null once it is not. */
+          reviewReason: row.review_reason as string | null,
+          /** True when the night sweep ended a day nobody ended themselves. */
+          autoClosed: row.auto_closed_at !== null,
+          resolved: row.resolved_at
+            ? {
+                by: row.resolved_by_name as string,
+                at: new Date(row.resolved_at).toISOString(),
+              }
+            : null,
+          /*
+           * The employee's own account of when they left, where the owner asked for one.
+           * `pending` with no time is the question having been asked and not yet
+           * answered — which is a state worth showing, so the owner does not ask twice.
+           */
+          claim: row.claim_status
+            ? {
+                // The id is what the Accept/Reject buttons post to, so it has to travel
+                // with the row rather than be looked up again per press.
+                id: row.claim_id as string,
+                status: row.claim_status as string,
+                lastOut: row.claimed_out ? new Date(row.claimed_out).toISOString() : null,
+                note: (row.claim_note as string | null) ?? null,
+              }
+            : null,
           hasPhoto: row.has_photo as boolean,
           needsReview: row.needs_review as boolean,
           /*
@@ -1363,6 +1469,17 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 worked_minutes  = COALESCE($11::integer,     worked_minutes),
                 is_late         = COALESCE($12::boolean,     is_late),
                 late_by_minutes = COALESCE($13::integer,     late_by_minutes),
+                -- OVERTIME FOLLOWS THE CORRECTED TIMES, and this is the path that makes
+                -- the feature usable at all: "they worked until 01:00" is entered here,
+                -- and the minutes have to move with it or the owner has corrected the
+                -- display and not the consequence.
+                --
+                -- The synthesised punches carry no geofence reading, which is correct
+                -- rather than a gap: a time the owner typed is trusted because THEY typed
+                -- it, not because of where somebody's phone was.
+                overtime_minutes = COALESCE($15::integer, overtime_minutes),
+                review_reason = CASE WHEN resolved_at IS NOT NULL
+                                     THEN review_reason ELSE $16::text END,
                 -- Written WITH the status it produced, never apart from it. A row whose
                 -- standing came from today's cutoffs must not go on claiming it was
                 -- judged by the ones frozen at punch time — that reads as a derivation
@@ -1387,6 +1504,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           derived?.isLate ?? null,
           derived?.lateByMinutes ?? null,
           derived ? JSON.stringify(toRulesSnapshot(rules)) : null,
+          derived?.overtimeMinutes ?? null,
+          derived?.reviewReason ?? null,
         ],
       );
 
@@ -1434,13 +1553,367 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       throw new AppError(
         403,
         'EDIT_WINDOW_CLOSED',
-        'Attendance can only be corrected on the day it happened. Older records are permanent.',
+        `Attendance can be corrected for ${CORRECTION_WINDOW_DAYS} days. This day is ` +
+          'older than that, so the record is permanent.',
       );
     }
 
     // The re-derived standing of the day, so the console can say what the correction
     // actually did rather than only that it saved.
     return { ok: true, dayStatus: result.dayStatus };
+  });
+
+  /**
+   * §8.8 — "did they work late, or did they forget?"
+   *
+   * THE ONE DECISION THIS WHOLE FEATURE EXISTS TO COLLECT.
+   *
+   * A day with a check-in and no check-out is the same data either way, and nothing
+   * downstream can separate the two. So nothing tries: the night sweep parks the day in a
+   * state that harms nobody — a full attendance day, zero overtime — and this route is
+   * where a person says which it was.
+   *
+   * FOUR ANSWERS, and the third is the important one:
+   *
+   *   normal              They left at the usual time. Accepts the safe closure as final.
+   *   worked_until        They worked on, and the owner knows until when.
+   *   ask                 The owner does NOT know — which is the honest answer most of
+   *                       the time, because they were not there at 01:00 and the employee
+   *                       was. This sends the question to the person who can answer it.
+   *   approve_overtime    A clean on-site overtime day, waved through or refused.
+   *   reject_overtime
+   *
+   * WHY 'ask' DOES NOT RESOLVE THE DAY. Asking is not answering. The row stays in the
+   * queue carrying a pending claim, which is also what stops the owner asking twice.
+   */
+  fastify.post('/owner/attendance/:id/resolve', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const { id } = req.params as { id: string };
+    const body = AttendanceResolveRequest.parse(req.body);
+    const who = await actor(req);
+
+    const result = await fastify.withTenant(tenant, async (client) => {
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+      const { rows: found } = await client.query<{
+        user_id: string;
+        work_date: string;
+        first_in: string | null;
+        last_out: string | null;
+        day_status: string;
+        review_reason: string | null;
+        rules_snapshot: Record<string, unknown>;
+      }>(
+        `SELECT user_id, work_date::text AS work_date, first_in, last_out, day_status,
+                review_reason, rules_snapshot
+           FROM attendance WHERE id = $1`,
+        [id],
+      );
+      const row = found[0];
+      if (!row) throw new AppError(404, 'NOT_FOUND', 'That attendance day was not found.');
+
+      if (body.decision === 'ask') {
+        if (!row.first_in) {
+          throw new AppError(
+            409,
+            'NOTHING_TO_ASK',
+            'There is no check-in on this day, so there is no leaving time to ask about.',
+          );
+        }
+        /*
+         * ON CONFLICT, because asking again is a legitimate act — somebody who never
+         * answered gets asked a second time, and the question replaces the first rather
+         * than sitting beside it. Any earlier ANSWER is cleared with it: a reopened
+         * question is one not yet answered, and leaving a stale time attached to a fresh
+         * ask is how an old guess gets approved as though it were a new one.
+         */
+        await client.query(
+          `INSERT INTO checkout_claims
+             (company_id, attendance_id, user_id, work_date, asked_by, asked_at)
+           VALUES (current_setting('app.company_id')::uuid, $1, $2, $3, $4, now())
+           ON CONFLICT (attendance_id) DO UPDATE
+             SET status = 'pending', claimed_out = NULL, answered_at = NULL,
+                 note = NULL, decided_by = NULL, decided_at = NULL, decision_note = NULL,
+                 asked_by = $4, asked_at = now(), updated_at = now()`,
+          [id, row.user_id, row.work_date, who.id],
+        );
+
+        await writeAudit(client, tenant.companyId, {
+          actorId: who.id,
+          actorName: who.name,
+          actorRole: 'owner',
+          action: 'attendance.checkout_asked',
+          entity: 'attendance',
+          entityId: id,
+          before: null,
+          after: { workDate: row.work_date, userId: row.user_id },
+          ip: who.ip,
+          userAgent: who.userAgent,
+        });
+
+        return { changed: 1, asked: true, userId: row.user_id, workDate: row.work_date };
+      }
+
+      /*
+       * The remaining four all END the question, and all write the same shape: a settled
+       * day, an overtime figure, and an attribution. Only the times and the minutes differ.
+       */
+      const fullDay =
+        Number(row.rules_snapshot?.minFullDayMinutes) || rules.minFullDayMinutes || 480;
+
+      let lastOut: string | null = null;
+      let derived: Derived | null = null;
+      /** -1 is "leave whatever is recorded alone" — see the CASE in the UPDATE below. */
+      let overtimeMinutes = -1;
+      let overtimeApproved = false;
+
+      if (body.decision === 'normal') {
+        /*
+         * A NORMAL DAY, whatever the record currently claims.
+         *
+         * This is the answer for BOTH shapes of the problem, and the second is the
+         * interesting one: a shift the sweep closed has no check-out to argue with, but
+         * the 02:00 tap from somebody's bed HAS one — and it is precisely the thing that
+         * has to go, because it asserts five hours of work that never happened.
+         */
+        if (!row.first_in) {
+          throw new AppError(
+            409,
+            'NOTHING_TO_RESOLVE',
+            'There is no check-in on this day, so there is no shift to close.',
+          );
+        }
+        lastOut = new Date(new Date(row.first_in).getTime() + fullDay * 60_000).toISOString();
+        derived = rederiveCorrectedDay(row, rules, row.first_in, lastOut);
+        overtimeMinutes = 0;
+      } else if (body.decision === 'worked_until') {
+        if (!row.first_in) {
+          throw new AppError(
+            409,
+            'NOTHING_TO_RESOLVE',
+            'There is no check-in on this day, so there is nothing to close.',
+          );
+        }
+        if (new Date(body.lastOut).getTime() <= new Date(row.first_in).getTime()) {
+          throw new AppError(
+            400,
+            'BAD_CHECKOUT_TIME',
+            'The leaving time has to be after the check-in.',
+          );
+        }
+        lastOut = body.lastOut;
+        derived = rederiveCorrectedDay(row, rules, row.first_in, lastOut);
+        overtimeMinutes = derived?.overtimeMinutes ?? 0;
+        /*
+         * The owner has just stated the time themselves. There is nobody left to approve
+         * it to, and a second button to agree with what you typed is a queue that never
+         * empties.
+         */
+        overtimeApproved = overtimeMinutes > 0;
+      } else if (body.decision === 'approve_overtime') {
+        overtimeApproved = true;
+      } else {
+        /*
+         * reject_overtime — the minutes go with the refusal. Left recorded but unapproved
+         * they would show up in every total as a number nothing will ever pay.
+         */
+        overtimeMinutes = 0;
+        overtimeApproved = false;
+      }
+
+      const { rowCount } = await client.query(
+        `UPDATE attendance
+            SET last_out         = COALESCE($2::timestamptz, last_out),
+                day_status       = COALESCE($3::day_status,  day_status),
+                live_status      = COALESCE($4::live_status, live_status),
+                worked_minutes   = COALESCE($5::integer,     worked_minutes),
+                overtime_minutes = CASE WHEN $6::integer < 0
+                                        THEN overtime_minutes ELSE $6::integer END,
+                overtime_approved = $7,
+                -- The question is answered. It is not erased: review_reason stays, so the
+                -- row can still say why somebody had to look at it, and resolved_at is
+                -- what takes it out of the queue.
+                resolved_at = now(), resolved_by = $8,
+                updated_at = now()
+          WHERE id = $1`,
+        [
+          id,
+          lastOut,
+          derived?.dayStatus ?? null,
+          derived ? 'checked_out' : null,
+          derived?.workedMinutes ?? null,
+          overtimeMinutes,
+          overtimeApproved,
+          who.id,
+        ],
+      );
+
+      if ((rowCount ?? 0) > 0) {
+        await writeAudit(client, tenant.companyId, {
+          actorId: who.id,
+          actorName: who.name,
+          actorRole: 'owner',
+          action: 'attendance.resolve',
+          entity: 'attendance',
+          entityId: id,
+          before: {
+            lastOut: row.last_out ? new Date(row.last_out).toISOString() : null,
+            reviewReason: row.review_reason,
+          },
+          after: { decision: body.decision, lastOut, overtimeApproved },
+          ip: who.ip,
+          userAgent: who.userAgent,
+        });
+      }
+
+      return { changed: rowCount ?? 0, asked: false, userId: row.user_id, workDate: row.work_date };
+    });
+
+    if (result.changed === 0) {
+      throw new AppError(
+        403,
+        'EDIT_WINDOW_CLOSED',
+        `Attendance can be corrected for ${CORRECTION_WINDOW_DAYS} days. This day is older ` +
+          'than that, so the record is permanent.',
+      );
+    }
+
+    /*
+     * After the transaction, never inside it. A notification about work that then rolled
+     * back is worse than no notification at all — see push.service.
+     */
+    if (result.asked) {
+      await push.notify(tenant.companyId, [result.userId], checkoutAskedPush(result.workDate));
+    }
+
+    return { ok: true };
+  });
+
+  /**
+   * The employee has said when they left; the owner agrees or does not.
+   *
+   * APPROVING APPLIES IT, and that is the whole point of having asked. A claim the owner
+   * then has to re-type into the correction form has saved nobody anything — the time
+   * lands here exactly as an owner-entered correction would, through the same
+   * derivation, signed with the same edit_* attribution, and the day resolves.
+   *
+   * REJECTING DOES NOT RESOLVE THE DAY. "That is not when you left" is not an answer to
+   * "when did they leave": the owner still has to say what the day should be, with the
+   * other two buttons. The row therefore stays in the queue on purpose.
+   */
+  fastify.post('/owner/checkout-claims/:id/decide', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const { id } = req.params as { id: string };
+    const body = CheckoutClaimDecision.parse(req.body);
+    const decision = body.decision === 'approve' ? 'approved' : 'rejected';
+    const who = await actor(req);
+
+    const result = await fastify.withTenant(tenant, async (client) => {
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+      const { rows: found } = await client.query<{
+        attendance_id: string;
+        user_id: string;
+        work_date: string;
+        claimed_out: string | null;
+        status: string;
+        first_in: string | null;
+        day_status: string;
+      }>(
+        `SELECT c.attendance_id, c.user_id, c.work_date::text AS work_date, c.claimed_out,
+                c.status, a.first_in, a.day_status
+           FROM checkout_claims c
+           JOIN attendance a ON a.id = c.attendance_id
+          WHERE c.id = $1`,
+        [id],
+      );
+      const claim = found[0];
+      if (!claim) throw new AppError(404, 'NOT_FOUND', 'That question was not found.');
+      if (claim.status !== 'pending') {
+        throw new AppError(409, 'ALREADY_DECIDED', 'That has already been decided.');
+      }
+      if (decision === 'approved' && !claim.claimed_out) {
+        throw new AppError(
+          409,
+          'NOT_ANSWERED_YET',
+          'They have not said what time they left yet, so there is nothing to accept.',
+        );
+      }
+
+      await client.query(
+        `UPDATE checkout_claims
+            SET status = $2::checkout_claim_status, decided_by = $3, decided_at = now(),
+                decision_note = $4, updated_at = now()
+          WHERE id = $1`,
+        [id, decision, who.id, body.note ?? null],
+      );
+
+      let applied = false;
+      if (decision === 'approved' && claim.claimed_out && claim.first_in) {
+        const claimedOut = new Date(claim.claimed_out).toISOString();
+        const derived = rederiveCorrectedDay(
+          { work_date: claim.work_date, day_status: claim.day_status },
+          rules,
+          claim.first_in,
+          claimedOut,
+        );
+
+        const { rowCount } = await client.query(
+          `UPDATE attendance
+              SET last_out         = $2::timestamptz,
+                  day_status       = COALESCE($3::day_status, day_status),
+                  live_status      = 'checked_out',
+                  worked_minutes   = COALESCE($4::integer, worked_minutes),
+                  overtime_minutes = COALESCE($5::integer, overtime_minutes),
+                  -- Approving the TIME approves what follows from it. The owner has just
+                  -- accepted this person's account of their own evening; a second button
+                  -- to accept its consequence is ceremony.
+                  overtime_approved = COALESCE($5::integer, 0) > 0,
+                  resolved_at = now(), resolved_by = $6,
+                  -- The attribution says a human agreed to a time nobody's phone recorded,
+                  -- which is exactly what somebody disputing a payslip is entitled to see.
+                  edited_by = $6, edited_at = now(), edit_field = 'last_out',
+                  edit_old_value = NULL, edit_new_value = $2::text,
+                  edit_reason = 'Accepted the leaving time given by the employee.',
+                  updated_at = now()
+            WHERE id = $1`,
+          [
+            claim.attendance_id,
+            claimedOut,
+            derived?.dayStatus ?? null,
+            derived?.workedMinutes ?? null,
+            derived?.overtimeMinutes ?? null,
+            who.id,
+          ],
+        );
+        applied = (rowCount ?? 0) > 0;
+      }
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'attendance.checkout_claim_decided',
+        entity: 'checkout_claims',
+        entityId: id,
+        before: { status: 'pending' },
+        after: { status: decision, applied, lastOut: claim.claimed_out },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return { userId: claim.user_id, workDate: claim.work_date };
+    });
+
+    await push.notify(
+      tenant.companyId,
+      [result.userId],
+      checkoutClaimDecidedPush(decision, result.workDate),
+    );
+
+    return { ok: true };
   });
 
   /**
@@ -2750,7 +3223,9 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 absent_after::text, min_full_day_minutes, min_half_day_minutes,
                 geofence_label, geofence_lat, geofence_lng, geofence_radius_m,
                 geofence_strict, require_face_punch, emp_id_prefix, emp_id_start,
-                default_pf_percent, default_allowance, paid_leave_per_month
+                default_pf_percent, default_allowance, paid_leave_per_month,
+                night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,
+                overtime_needs_approval, checkout_reminder_minutes
            FROM attendance_rules`;
 
       const { rows: before } = await client.query(SNAPSHOT);
@@ -2807,6 +3282,14 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                                      WHEN $16::int IS NULL THEN emp_id_next
                                      ELSE $16::int + 1
                                    END,
+            -- The overnight and overtime settings, prospective like every rule here: a
+            -- cap raised today changes what tomorrow records and cannot reach back into
+            -- a day already derived (invariant 4, and see toRulesSnapshot).
+            night_cutoff              = COALESCE($20::time,    night_cutoff),
+            overtime_after_minutes    = COALESCE($21::int,     overtime_after_minutes),
+            overtime_cap_minutes      = COALESCE($22::int,     overtime_cap_minutes),
+            overtime_needs_approval   = COALESCE($23::boolean, overtime_needs_approval),
+            checkout_reminder_minutes = COALESCE($24::int,     checkout_reminder_minutes),
             updated_by = $17, updated_at = now()
           WHERE company_id = $18`,
         [
@@ -2829,6 +3312,11 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           who.id,
           tenant.companyId,
           body.requireFacePunch ?? null,
+          body.nightCutoff ?? null,
+          body.overtimeAfterMinutes ?? null,
+          body.overtimeCapMinutes ?? null,
+          body.overtimeNeedsApproval ?? null,
+          body.checkoutReminderMinutes ?? null,
         ],
       );
       if ((rowCount ?? 0) === 0) throw new AppError(500, 'RULES_MISSING', 'No rules row updated.');

@@ -135,6 +135,17 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
   const { rows, formatTime, withEmployee } = data;
 
   const worked = rows.reduce((sum, row) => sum + row.workedMinutes, 0);
+  /*
+   * APPROVED MINUTES ONLY in the total, and every row's own figure still printed beside
+   * it. A document that summed unapproved hours into a headline number would be quoting a
+   * figure nobody has agreed to pay, on the sheet most likely to be handed to somebody as
+   * though it were settled.
+   */
+  const overtime = rows.reduce(
+    (sum, row) => sum + (row.overtimeApproved ? (row.overtimeMinutes ?? 0) : 0),
+    0,
+  );
+  const anyOvertime = rows.some((row) => (row.overtimeMinutes ?? 0) > 0);
 
   /** See the count below: a row is a person's day, only "a day" on one person's sheet. */
   const countedUnit = rowUnit(rows);
@@ -216,6 +227,11 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
                 nobody can reconcile against anything. */}
             <strong>{formatWorkedHours(worked)}</strong> hours
           </span>
+          {overtime > 0 && (
+            <span>
+              <strong>{formatWorkedHours(overtime)}</strong> overtime
+            </span>
+          )}
           {data.employeeName && (
             <span>
               Employee: <strong>{data.employeeName}</strong>
@@ -268,6 +284,12 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
                 <th className="py-2 pr-3 font-semibold">In</th>
                 <th className="py-2 pr-3 font-semibold">Out</th>
                 <th className="py-2 pr-3 text-right font-semibold">Hrs (h:m)</th>
+                {/* Beside the hours it comes out of, and only on a document whose period
+                    actually contains some — a column of dashes on every sheet is a column
+                    that makes the one sheet that needs it harder to read. */}
+                {anyOvertime && (
+                  <th className="py-2 pr-3 text-right font-semibold">OT</th>
+                )}
                 <th className="py-2 pr-3 font-semibold">Day</th>
                 <th className="py-2 font-semibold">Notes</th>
               </tr>
@@ -310,6 +332,25 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
                     <td className="py-2 pr-3 text-right">
                       {formatWorkedHours(row.workedMinutes)}
                     </td>
+                    {anyOvertime && (
+                      <td className="py-2 pr-3 text-right">
+                        {row.overtimeMinutes ? (
+                          <>
+                            {formatWorkedHours(row.overtimeMinutes)}
+                            {/*
+                              A PRINTED SHEET IS THE ONE THAT GETS HANDED OVER, so an
+                              unapproved figure has to say so on the paper itself. Without
+                              the mark, hours nobody has agreed to and hours somebody has
+                              are the same number in the same column, and the difference
+                              only exists back inside the app.
+                            */}
+                            {row.overtimeApproved ? "" : " (unapproved)"}
+                          </>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    )}
                     <td className="py-2 pr-3">
                       <StatusChipPrint status={row.dayStatus} />
                     </td>

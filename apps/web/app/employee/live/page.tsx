@@ -40,6 +40,21 @@ import {
 interface Attendance {
   today: string;
   timezone: string;
+  /**
+   * THE SHIFT THAT IS STILL RUNNING, whatever day it started on — null when nobody is
+   * checked in.
+   *
+   * This card used to be driven entirely by TODAY'S ROW, and that is why somebody working
+   * until 01:00 could not end their day: at half past midnight the page looked at the new
+   * calendar date, found no check-in, and offered CHECK IN — the only button on screen was
+   * the one that would damage the record further.
+   */
+  openShift: {
+    id: string;
+    workDate: string;
+    firstIn: string;
+    workedMinutes: number;
+  } | null;
   rows: {
     id: string;
     workDate: string;
@@ -240,6 +255,29 @@ export default function EmployeeLivePage() {
 
   const today = (data?.rows ?? []).find((row) => row.workDate === data?.today);
 
+  /**
+   * A shift that started BEFORE today and has not been closed.
+   *
+   * Null on every ordinary day, including one somebody is in the middle of — `openShift`
+   * is today's row then, and today's row is what the card already shows. This is only the
+   * overnight case, and it is the whole of what the card needs to know about it.
+   */
+  const overnight =
+    data?.openShift && data.openShift.workDate !== data.today ? data.openShift : null;
+
+  /**
+   * "yesterday" for a shift that started one day back, and the date itself for anything
+   * older. A person reading this at 00:40 is thinking in nights rather than in dates, and
+   * "Working since yesterday, 21:00" is the sentence that matches what happened.
+   */
+  const overnightLabel = (() => {
+    if (!overnight || !data) return null;
+    const started = new Date(`${overnight.workDate}T00:00:00Z`).getTime();
+    const now = new Date(`${data.today}T00:00:00Z`).getTime();
+    const daysBack = Math.round((now - started) / 86_400_000);
+    return daysBack === 1 ? "yesterday," : `${overnight.workDate},`;
+  })();
+
   async function punch(direction: "in" | "out", lateReason?: string) {
     /*
      * Through `currentPosition`, which is what makes a refusal readable.
@@ -433,11 +471,25 @@ export default function EmployeeLivePage() {
       )}
 
       <PunchCard
-        dayStatus={asDayStatus(today?.dayStatus)}
-        liveStatus={asLiveStatus(today?.liveStatus)}
-        firstIn={today?.firstIn ? new Date(today.firstIn) : null}
-        lastOut={today?.lastOut ? new Date(today.lastOut) : null}
-        workedMinutes={today?.workedMinutes ?? 0}
+        /*
+         * THE OPEN SHIFT WINS OVER TODAY'S ROW, and only ever differs from it after
+         * midnight on a night shift. Without this the card is fed an empty day at 00:40
+         * and offers CHECK IN to somebody who has been at work since nine — which starts a
+         * second day, leaves the first one open for the night sweep, and costs them the
+         * evening they actually worked.
+         */
+        dayStatus={overnight ? "present" : asDayStatus(today?.dayStatus)}
+        liveStatus={overnight ? "live" : asLiveStatus(today?.liveStatus)}
+        firstIn={
+          overnight
+            ? new Date(overnight.firstIn)
+            : today?.firstIn
+              ? new Date(today.firstIn)
+              : null
+        }
+        lastOut={overnight ? null : today?.lastOut ? new Date(today.lastOut) : null}
+        workedMinutes={overnight ? overnight.workedMinutes : (today?.workedMinutes ?? 0)}
+        shiftStartedOn={overnightLabel}
         /*
          * What makes an arrival late, from the company's rules rather than this
          * device's idea of the working day. Both fields or neither: a cutoff read in

@@ -86,6 +86,27 @@ export const DELEGATE_AREAS = [
   'leaderboard',
   'rules',
 ] as const;
+/**
+ * Why an attendance day is waiting on a person, and NULL means it is not.
+ *
+ * The whole feature in one list. A day with a check-in and no check-out is the same
+ * data whether somebody worked until 01:00 or left at 18:00 and forgot — nothing can
+ * tell those apart, so the day is parked here instead of guessed at.
+ *
+ *   no_checkout        Nobody pressed CHECK OUT; the night job closed the day at a
+ *                      normal day's length. Did they leave at the usual time, or work on?
+ *   off_site_checkout  There IS a check-out, but it was made away from the workplace on
+ *                      a day long enough to be overtime — the 02:00 tap from bed. It
+ *                      closes the day and earns nothing until somebody confirms it.
+ *   overtime           A clean, on-site overtime day waiting for approval.
+ *
+ * Mirrors the CHECK constraint on attendance.review_reason in 0025.
+ */
+export const REVIEW_REASON = ['no_checkout', 'off_site_checkout', 'overtime'] as const;
+
+/** Mirrors the checkout_claim_status enum in 0025. */
+export const CHECKOUT_CLAIM_STATUS = ['pending', 'approved', 'rejected'] as const;
+
 export const OTP_PURPOSE = [
   'signup',
   'login',
@@ -121,6 +142,8 @@ export const HolidayType = z.enum(HOLIDAY_TYPE);
 export const AnnouncementAudience = z.enum(ANNOUNCEMENT_AUDIENCE);
 export const SessionRole = z.enum(SESSION_ROLE);
 export const DelegateArea = z.enum(DELEGATE_AREAS);
+export const ReviewReason = z.enum(REVIEW_REASON);
+export const CheckoutClaimStatus = z.enum(CHECKOUT_CLAIM_STATUS);
 export const OtpPurpose = z.enum(OTP_PURPOSE);
 export const PublicOtpPurpose = z.enum(PUBLIC_OTP_PURPOSE);
 
@@ -137,6 +160,8 @@ export type HolidayType = z.infer<typeof HolidayType>;
 export type AnnouncementAudience = z.infer<typeof AnnouncementAudience>;
 export type SessionRole = z.infer<typeof SessionRole>;
 export type DelegateArea = z.infer<typeof DelegateArea>;
+export type ReviewReason = z.infer<typeof ReviewReason>;
+export type CheckoutClaimStatus = z.infer<typeof CheckoutClaimStatus>;
 export type OtpPurpose = z.infer<typeof OtpPurpose>;
 export type PublicOtpPurpose = z.infer<typeof PublicOtpPurpose>;
 

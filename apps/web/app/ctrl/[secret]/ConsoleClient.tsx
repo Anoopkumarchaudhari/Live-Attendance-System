@@ -224,6 +224,746 @@ function SignIn({ base, onSignedIn }: { base: string; onSignedIn: () => void }) 
   );
 }
 
+
+/**
+ * §10.4 — the monitoring panel.
+ *
+ * WHY IT IS BEHIND A BUTTON rather than always on the page. The console's default view
+ * answers "who is using this product"; this answers "is it still working". They are read
+ * at different moments and by a person in a different mood — one is a Monday morning
+ * question and the other is a two-in-the-morning one — and stacking eight more panels on
+ * a page somebody opens to check a signup would bury the tenant table this console exists
+ * for. One button, one whole screen.
+ *
+ * NOTHING HERE NAMES A TENANT, which is the same promise the rest of the console makes.
+ * The job rows carry counts, the error counter carries route patterns, the database
+ * section carries sizes.
+ */
+
+interface Monitoring {
+  readAt: string;
+  service: {
+    database: boolean;
+    redis: "unused" | "up" | "down";
+    instances: number;
+    outboxDepth: number;
+    failed: number;
+    lastSyncAt: string | null;
+    consecutiveFailures: number;
+    lastError: string | null;
+  };
+  process: {
+    uptimeSeconds: number;
+    startedAt: string;
+    nodeVersion: string;
+    environment: string;
+    rssBytes: number;
+    heapUsedBytes: number;
+    heapTotalBytes: number;
+  };
+  database: { sizeBytes: number | null; connections: number | null };
+  jobs: {
+    job: string;
+    startedAt: string;
+    finishedAt: string | null;
+    ok: boolean | null;
+    durationMs: number | null;
+    detail: Record<string, number | string> | null;
+    error: string | null;
+    lastFailureAt: string | null;
+    lastFailureError: string | null;
+    okRuns7d: number;
+    failedRuns7d: number;
+  }[];
+  errors: {
+    since: string;
+    total: number;
+    lastAt: string | null;
+    lastRoute: string | null;
+    byRoute: { route: string; count: number }[];
+    otherRoutes: number;
+  } | null;
+  configured: { alerts: boolean; push: boolean; redis: boolean };
+}
+
+/** 1.4 GB, 812 MB — never a raw byte count, which nobody can read at a glance. */
+function bytes(value: number | null): string {
+  if (value === null) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let n = value;
+  let unit = 0;
+  while (n >= 1024 && unit < units.length - 1) {
+    n /= 1024;
+    unit += 1;
+  }
+  return `${n < 10 && unit > 0 ? n.toFixed(1) : Math.round(n)} ${units[unit]}`;
+}
+
+/** "3d 4h", "18m" — the coarsest unit that still says something. */
+function since(iso: string | null): string {
+  if (!iso) return "never";
+  const seconds = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m ago`;
+  return `${Math.floor(seconds / 86_400)}d ${Math.floor((seconds % 86_400) / 3600)}h ago`;
+}
+
+function duration(seconds: number): string {
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+  return `${Math.floor(seconds / 86_400)}d ${Math.floor((seconds % 86_400) / 3600)}h`;
+}
+
+/**
+ * One fact, and whether it is a problem.
+ *
+ * `tone` is passed rather than inferred from the value, because "0" is excellent for a
+ * failed-punch count and alarming for an instance count. Only the caller knows which.
+ */
+function Stat({
+  label,
+  value,
+  tone = "plain",
+  hint,
+}: {
+  label: string;
+  value: string;
+  tone?: "plain" | "good" | "warn" | "bad";
+  /*
+   * `| undefined` explicitly, because `exactOptionalPropertyTypes` is on: `hint?: string`
+   * means the prop may be ABSENT, not that it may be passed as undefined. Every caller
+   * here computes it from a condition, so undefined is exactly what they pass.
+   */
+  hint?: string | undefined;
+}) {
+  const colour =
+    tone === "good" ? "text-present" : tone === "warn" ? "text-warn" : tone === "bad" ? "text-leave" : "text-ink";
+  return (
+    <div className="rounded-ctl border border-line/60 bg-raised p-3">
+      <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">{label}</span>
+      <span className={`tnum mt-1 block text-body font-semibold ${colour}`}>{value}</span>
+      {hint && <span className="mt-0.5 block text-label text-ink3">{hint}</span>}
+    </div>
+  );
+}
+
+function MonitoringPanel({ base, onSignedOut }: { base: string; onSignedOut: () => void }) {
+  const [data, setData] = useState<Monitoring | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setData(await apiFetch<Monitoring>(`${base}/monitoring`));
+      setError(null);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) return onSignedOut();
+      setError(err instanceof Error ? err.message : "Could not read monitoring.");
+    }
+  }, [base, onSignedOut]);
+
+  /*
+   * POLLED, unlike everything else on this console.
+   *
+   * The tenant table is a thing you read; this is a thing you WATCH — somebody opens it
+   * during an incident and leaves it open. Twenty seconds is frequent enough to see a
+   * restart or a draining outbox and slow enough that it is three requests a minute.
+   */
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => void load(), 20_000);
+    return () => clearInterval(timer);
+  }, [load]);
+
+  if (error) {
+    return (
+      <p role="alert" className="rounded-card border border-leave/40 bg-surface p-3 text-body text-leave">
+        {error}
+      </p>
+    );
+  }
+  if (!data) return <p className="text-body text-ink3">Reading…</p>;
+
+  const { service, process: proc, database, jobs, errors, configured } = data;
+
+  /*
+   * THE THREE THINGS THAT MEAN SOMETHING IS WRONG RIGHT NOW, hoisted to the top so the
+   * panel answers its own question before anybody scrolls. A page of green numbers with
+   * one red one four screens down has failed at the only job it has.
+   */
+  const problems: string[] = [];
+  if (!service.database) problems.push("The database is unreachable.");
+  if (service.redis === "down") problems.push("Redis is configured but not responding.");
+  if (service.failed > 0) problems.push(`${service.failed} punches could not be delivered.`);
+  if (service.outboxDepth > 500) problems.push(`The outbox is ${service.outboxDepth} deep.`);
+  if (service.consecutiveFailures >= 5)
+    problems.push(`Sync has failed ${service.consecutiveFailures} times in a row.`);
+  const staleJobs = jobs.filter((j) => j.ok === false);
+  if (staleJobs.length > 0)
+    problems.push(`${staleJobs.length} scheduled job${staleJobs.length === 1 ? "" : "s"} last failed.`);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-label text-ink3">
+          Read {since(data.readAt)} · refreshes every 20 seconds
+        </p>
+        <button type="button" onClick={() => void load()} className="btn btn-ghost btn-sm">
+          Refresh now
+        </button>
+      </div>
+
+      {problems.length > 0 ? (
+        <section
+          role="alert"
+          className="rounded-card border border-leave/50 bg-leave-soft/12 p-4"
+        >
+          <h2 className="font-display text-body font-bold uppercase tracking-[0.06em] text-leave">
+            Needs attention
+          </h2>
+          <ul className="mt-2 space-y-1 text-body text-ink">
+            {problems.map((problem) => (
+              <li key={problem}>{problem}</li>
+            ))}
+          </ul>
+        </section>
+      ) : (
+        <p className="rounded-card border border-present/40 bg-present-soft/12 p-3 text-body text-ink">
+          Everything is responding and nothing is backing up.
+        </p>
+      )}
+
+      <Card title="Service">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <Stat
+            label="Database"
+            value={service.database ? "Reachable" : "Unreachable"}
+            tone={service.database ? "good" : "bad"}
+          />
+          <Stat
+            label="Redis"
+            value={
+              service.redis === "unused" ? "Not used" : service.redis === "up" ? "Up" : "Down"
+            }
+            tone={service.redis === "down" ? "bad" : service.redis === "up" ? "good" : "plain"}
+            hint={service.redis === "unused" ? "Single instance — nothing to share" : undefined}
+          />
+          <Stat label="API instances" value={String(service.instances)} />
+          <Stat
+            label="Outbox depth"
+            value={String(service.outboxDepth)}
+            tone={service.outboxDepth > 500 ? "warn" : "plain"}
+            hint="Punches waiting to reach PostgreSQL"
+          />
+          <Stat
+            label="Undeliverable"
+            value={String(service.failed)}
+            tone={service.failed > 0 ? "bad" : "plain"}
+            hint="Punches the server refused on replay"
+          />
+          <Stat
+            label="Last sync"
+            value={since(service.lastSyncAt)}
+            tone={service.consecutiveFailures >= 5 ? "bad" : "plain"}
+            hint={
+              service.consecutiveFailures > 0
+                ? `${service.consecutiveFailures} consecutive failures`
+                : undefined
+            }
+          />
+        </div>
+        {service.lastError && (
+          <p className="mt-3 rounded-ctl border border-line bg-raised p-2 font-mono text-label text-ink2">
+            Last sync error: {service.lastError}
+          </p>
+        )}
+      </Card>
+
+      <Card title="Scheduled jobs" meta={`${jobs.length}`}>
+        {jobs.length === 0 ? (
+          /*
+           * An empty list is ambiguous and says so. It means either the table has just
+           * arrived with its migration, or nothing has run since — and on a box that has
+           * been up for a day the second is the alarming one.
+           */
+          <p className="text-body text-ink3">
+            No runs recorded yet. Expected on a freshly migrated or freshly started server;
+            if this box has been up for more than a day, the scheduler is not running.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[44rem] text-body">
+              <thead className="bg-raised text-left text-label uppercase tracking-[0.04em] text-ink3">
+                <tr>
+                  <th scope="col" className="px-3 py-2 font-medium">Job</th>
+                  <th scope="col" className="px-3 py-2 font-medium">Last run</th>
+                  <th scope="col" className="px-3 py-2 font-medium">Outcome</th>
+                  <th scope="col" className="px-3 py-2 font-medium">Took</th>
+                  <th scope="col" className="px-3 py-2 font-medium">7 days</th>
+                  <th scope="col" className="px-3 py-2 font-medium">Did</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {jobs.map((job) => (
+                  <tr key={job.job}>
+                    <td className="px-3 py-2 font-mono text-mono text-ink">{job.job}</td>
+                    <td className="tnum whitespace-nowrap px-3 py-2 text-ink2">
+                      {since(job.startedAt)}
+                    </td>
+                    <td className="px-3 py-2">
+                      {job.ok === true ? (
+                        <span className="text-present">Succeeded</span>
+                      ) : job.ok === false ? (
+                        <span className="text-leave" title={job.error ?? undefined}>
+                          Failed
+                        </span>
+                      ) : (
+                        /* finished_at NULL — running now, or a process that died mid-run. */
+                        <span className="text-warn">Running / never returned</span>
+                      )}
+                      {job.lastFailureAt && job.ok !== false && (
+                        <span className="block text-label text-ink3">
+                          last failed {since(job.lastFailureAt)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="tnum whitespace-nowrap px-3 py-2 text-ink2">
+                      {job.durationMs === null ? "—" : `${(job.durationMs / 1000).toFixed(1)}s`}
+                    </td>
+                    <td className="tnum whitespace-nowrap px-3 py-2 text-ink2">
+                      {job.okRuns7d} ok
+                      {job.failedRuns7d > 0 && (
+                        <span className="text-leave"> · {job.failedRuns7d} failed</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-label text-ink3">
+                      {job.detail
+                        ? Object.entries(job.detail)
+                            .map(([key, value]) => `${key} ${value}`)
+                            .join(", ")
+                        : "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {jobs.some((j) => j.error) && (
+          <ul className="mt-3 space-y-1">
+            {jobs
+              .filter((j) => j.error)
+              .map((j) => (
+                <li
+                  key={j.job}
+                  className="rounded-ctl border border-leave/40 bg-surface p-2 font-mono text-label text-leave"
+                >
+                  {j.job}: {j.error}
+                </li>
+              ))}
+          </ul>
+        )}
+      </Card>
+
+      {/* The prop is omitted rather than passed as undefined — see Stat's `hint` above. */}
+      <Card title="Errors" {...(errors ? { meta: String(errors.total) } : {})}>
+        {!errors ? (
+          <p className="text-body text-ink3">Not being counted on this deployment.</p>
+        ) : errors.total === 0 ? (
+          <p className="text-body text-ink3">
+            No 5xx since this process started ({since(errors.since)}).
+          </p>
+        ) : (
+          <>
+            <p className="text-body text-ink2">
+              <span className="tnum font-semibold text-ink">{errors.total}</span> server errors
+              since {since(errors.since)}
+              {errors.lastAt && <> · last {since(errors.lastAt)}</>}
+            </p>
+            <ul className="mt-3 space-y-1">
+              {errors.byRoute.map((row) => (
+                <li key={row.route} className="flex justify-between gap-4 text-body">
+                  <span className="truncate font-mono text-mono text-ink2">{row.route}</span>
+                  <span className="tnum shrink-0 text-ink">{row.count}</span>
+                </li>
+              ))}
+              {errors.otherRoutes > 0 && (
+                <li className="text-label text-ink3">
+                  and {errors.otherRoutes} on other routes, counted but not listed
+                </li>
+              )}
+            </ul>
+          </>
+        )}
+        {/*
+          COUNTED SINCE BOOT, said plainly. A panel reporting "0 errors" an hour after a
+          crash loop restarted the process would be worse than one reporting nothing.
+        */}
+        <p className="mt-3 text-label text-ink3">
+          Counted in memory, so this resets when the API restarts. The full record, with
+          stack traces, is in the journal on the server.
+        </p>
+      </Card>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card title="Process">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Stat label="Uptime" value={duration(proc.uptimeSeconds)} hint={`up since ${since(proc.startedAt)}`} />
+            <Stat label="Environment" value={proc.environment} />
+            <Stat label="Node" value={proc.nodeVersion} />
+            <Stat label="Memory (RSS)" value={bytes(proc.rssBytes)} hint={`heap ${bytes(proc.heapUsedBytes)} of ${bytes(proc.heapTotalBytes)}`} />
+          </div>
+        </Card>
+
+        <Card title="Database & configuration">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Stat label="Size" value={bytes(database.sizeBytes)} hint="On disk, this database" />
+            <Stat
+              label="Connections"
+              value={database.connections === null ? "—" : String(database.connections)}
+            />
+          </div>
+          {/*
+            THE SILENT ONES. Each of these is absent rather than broken when unset — an
+            alert webhook that goes nowhere, push that never sends — and there is no way to
+            notice from outside. This is the one screen somebody would think to look at.
+          */}
+          <ul className="mt-3 space-y-1 text-body">
+            {[
+              ["Error alerts", configured.alerts, "ALERT_WEBHOOK_URL — 5xx go nowhere without it"],
+              ["Push notifications", configured.push, "VAPID keys"],
+              ["Redis", configured.redis, "Only needed for more than one API instance"],
+            ].map(([label, on, hint]) => (
+              <li key={String(label)} className="flex items-baseline justify-between gap-3">
+                <span className="text-ink2">
+                  {String(label)}
+                  <span className="block text-label text-ink3">{String(hint)}</span>
+                </span>
+                <span className={on ? "shrink-0 text-present" : "shrink-0 text-warn"}>
+                  {on ? "On" : "Off"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+interface CompanyDetail {
+  company: Company & {
+    /** Present on the detail response only — the list has no use for the finer breakdown. */
+    hasLogo: boolean;
+    inactiveCount: number;
+    removedCount: number;
+  };
+  rules: {
+    weekOffDays: number[];
+    workdayStart: string;
+    halfDayAfter: string;
+    absentAfter: string;
+    minFullDayMinutes: number;
+    minHalfDayMinutes: number;
+    geofence: {
+      label: string | null;
+      lat: number | null;
+      lng: number | null;
+      radiusM: number;
+      strict: boolean;
+    };
+    requireFacePunch: boolean;
+    empIdPrefix: string;
+    empIdStart: number;
+    empIdNext: number;
+    defaultPfPercent: string;
+    defaultAllowance: string;
+    paidLeavePerMonth: number;
+    autoAbsentHour: number;
+    nightCutoff: string;
+    overtimeAfterMinutes: number;
+    overtimeCapMinutes: number;
+    overtimeNeedsApproval: boolean;
+    checkoutReminderMinutes: number;
+    updatedAt: string;
+  } | null;
+  employees: {
+    id: string;
+    name: string;
+    email: string;
+    employeeCode: string | null;
+    role: string;
+    status: string;
+    createdAt: string;
+  }[];
+}
+
+const WEEKDAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** 8h 00m — the unit the setting is written in, not the integer it is stored as. */
+function hoursMinutes(minutes: number): string {
+  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** A label and its value, on one line, for a panel that is entirely label-value pairs. */
+function Fact({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: string;
+  /* `| undefined` explicitly — `exactOptionalPropertyTypes` is on, and every caller here
+     computes the hint from a condition. See the same note on Stat. */
+  hint?: string | undefined;
+}) {
+  return (
+    <div className="flex items-baseline justify-between gap-4 border-b border-line/50 py-1.5 last:border-0">
+      <span className="shrink-0 text-label text-ink3">{label}</span>
+      <span className="text-right text-body text-ink">
+        {value}
+        {hint && <span className="block text-label text-ink3">{hint}</span>}
+      </span>
+    </div>
+  );
+}
+
+/**
+ * §10.5 — one company, in the three parts a support question arrives in.
+ *
+ * WHY THIS SCREEN EXISTS. The tenant table could say a company had four staff and nothing
+ * else, so every real question — "everyone here shows as a half day", "nobody can check
+ * in" — was answered by opening psql against production. That is worse access than a
+ * screen and worse audited than one.
+ *
+ * WHAT IT STILL CANNOT SHOW, and this is the line rather than an omission: nobody's
+ * attendance, nobody's punches, nobody's pay. The console's database role has no grant on
+ * any of those tables, so a careless query here returns 42501 rather than rows (0002).
+ * What was added in 0027 is company CONFIGURATION and the employee code — settings the
+ * owner typed, and an identifier the company prints on its own ID cards.
+ */
+function CompanyDetailPanel({
+  base,
+  company,
+  onBack,
+  onSignedOut,
+}: {
+  base: string;
+  company: Company;
+  onBack: () => void;
+  onSignedOut: () => void;
+}) {
+  const [data, setData] = useState<CompanyDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const result = await apiFetch<CompanyDetail>(`${base}/companies/${company.id}`);
+        if (!cancelled) setData(result);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) return onSignedOut();
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not read it.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [base, company.id, onSignedOut]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="font-display text-lg font-semibold text-brand-ink">{company.name}</h2>
+          <p className="mt-0.5 font-mono text-label text-ink3">
+            {company.companyCode} · {company.timezone}
+          </p>
+        </div>
+        <button type="button" onClick={onBack} className="btn btn-secondary btn-sm">
+          All companies
+        </button>
+      </div>
+
+      {error && (
+        <p role="alert" className="rounded-card border border-leave/40 bg-surface p-3 text-body text-leave">
+          {error}
+        </p>
+      )}
+
+      {!data ? (
+        <p className="text-body text-ink3">Reading…</p>
+      ) : (
+        <>
+          <div className="grid gap-6 lg:grid-cols-2">
+            <Card title="Company">
+              <Fact label="Name" value={data.company.name} />
+              <Fact label="Code" value={data.company.companyCode} />
+              <Fact label="Status" value={data.company.status} />
+              <Fact label="Timezone" value={data.company.timezone} />
+              <Fact label="Registered" value={data.company.createdAt.slice(0, 10)} />
+              <Fact label="Owner" value={data.company.ownerName ?? "—"} hint={data.company.ownerEmail ?? undefined} />
+              <Fact label="Logo" value={data.company.hasLogo ? "Uploaded" : "None"} />
+              <Fact
+                label="Roster"
+                value={`${data.company.employeeCount} approved`}
+                hint={[
+                  data.company.pendingCount > 0 ? `${data.company.pendingCount} pending` : null,
+                  data.company.inactiveCount > 0 ? `${data.company.inactiveCount} inactive` : null,
+                  data.company.removedCount > 0 ? `${data.company.removedCount} removed` : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              />
+            </Card>
+
+            <Card title="Rules">
+              {!data.rules ? (
+                /*
+                 * NOT AN EMPTY STATE — A BROKEN ONE, and it is worth being loud about.
+                 * Provisioning writes this row at signup, so its absence means the signup
+                 * half-completed and every screen in that company's console is currently
+                 * failing with RULES_MISSING.
+                 */
+                <p className="rounded-ctl border border-leave/40 bg-leave-soft/12 p-3 text-body text-ink">
+                  This company has no attendance_rules row. Provisioning writes one at
+                  signup, so this company&apos;s console is failing with RULES_MISSING on
+                  every screen.
+                </p>
+              ) : (
+                <>
+                  <Fact
+                    label="Week off"
+                    value={
+                      data.rules.weekOffDays.length === 0
+                        ? "None"
+                        : data.rules.weekOffDays.map((d) => WEEKDAY[d] ?? d).join(", ")
+                    }
+                  />
+                  <Fact label="Workday starts" value={data.rules.workdayStart} />
+                  <Fact label="Half day after" value={data.rules.halfDayAfter} />
+                  <Fact label="Absent after" value={data.rules.absentAfter} />
+                  <Fact label="Full day" value={hoursMinutes(data.rules.minFullDayMinutes)} />
+                  <Fact label="Half day" value={hoursMinutes(data.rules.minHalfDayMinutes)} />
+                  <Fact
+                    label="Attendance check"
+                    value={data.rules.requireFacePunch ? "Face + location" : "Location only"}
+                  />
+                  <Fact
+                    label="Geofence"
+                    value={
+                      data.rules.geofence.lat === null
+                        ? "Not set"
+                        : `${data.rules.geofence.radiusM} m${data.rules.geofence.strict ? ", strict" : ""}`
+                    }
+                    hint={
+                      data.rules.geofence.lat === null
+                        ? "Nobody is fenced — every punch is accepted"
+                        : `${data.rules.geofence.label ?? "unlabelled"} · ${data.rules.geofence.lat.toFixed(5)}, ${data.rules.geofence.lng?.toFixed(5)}`
+                    }
+                  />
+                  <Fact label="Night cut-off" value={data.rules.nightCutoff} />
+                  <Fact
+                    label="Overtime after"
+                    value={hoursMinutes(data.rules.overtimeAfterMinutes)}
+                    hint={`capped at ${hoursMinutes(data.rules.overtimeCapMinutes)}${
+                      data.rules.overtimeNeedsApproval ? " · needs approval" : " · automatic"
+                    }`}
+                  />
+                  <Fact
+                    label="Check-out reminder"
+                    value={
+                      data.rules.checkoutReminderMinutes === 0
+                        ? "Off"
+                        : `${data.rules.checkoutReminderMinutes} min after a full day`
+                    }
+                  />
+                  <Fact label="Paid leave" value={`${data.rules.paidLeavePerMonth} days / month`} />
+                  <Fact
+                    label="Employee IDs"
+                    value={`${data.rules.empIdPrefix}${data.rules.empIdStart}`}
+                    hint={`next ${data.rules.empIdPrefix}${data.rules.empIdNext}`}
+                  />
+                  {/*
+                    DEFAULTS, and the word is doing work. These are what a NEW HIRE starts
+                    on — company policy the owner typed once. What any individual is
+                    actually paid lives in `compensation`, which this console's role cannot
+                    read at all.
+                  */}
+                  <Fact
+                    label="Pay defaults"
+                    value={`PF ${data.rules.defaultPfPercent}%`}
+                    hint={`allowance ${data.rules.defaultAllowance} · for new hires only`}
+                  />
+                  <Fact label="Rules updated" value={data.rules.updatedAt.slice(0, 10)} />
+                </>
+              )}
+            </Card>
+          </div>
+
+          <Card title="Employees" meta={String(data.employees.length)}>
+            {data.employees.length === 0 ? (
+              <p className="text-body text-ink3">Nobody on the roster yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[40rem] text-body">
+                  <thead className="bg-raised text-left text-label uppercase tracking-[0.04em] text-ink3">
+                    <tr>
+                      <th scope="col" className="px-3 py-2 font-medium">Code</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Name</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Email</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Role</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Status</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Joined</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {data.employees.map((person) => (
+                      <tr key={person.id}>
+                        <td className="px-3 py-2 font-mono text-mono text-ink3">
+                          {person.employeeCode ?? "—"}
+                        </td>
+                        <td className="px-3 py-2 text-ink">{person.name}</td>
+                        <td className="px-3 py-2 text-ink2">{person.email}</td>
+                        <td className="px-3 py-2 text-ink2">{person.role}</td>
+                        <td className="px-3 py-2">
+                          <span
+                            className={
+                              person.status === "approved"
+                                ? "text-present"
+                                : person.status === "pending"
+                                  ? "text-warn"
+                                  : "text-ink3"
+                            }
+                          >
+                            {person.status}
+                          </span>
+                        </td>
+                        <td className="tnum px-3 py-2 text-ink2">
+                          {person.createdAt.slice(0, 10)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {/*
+              SAID ON THE SCREEN, not just in a migration. Somebody looking at a roster is
+              one thought away from wondering where the attendance is, and the honest answer
+              is that this console cannot reach it — by design rather than by omission.
+            */}
+            <p className="mt-3 text-label text-ink3">
+              Roster only. Attendance, punches and pay are not readable from this console —
+              the database role has no grant on those tables.
+            </p>
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}
 // ---------------------------------------------------------------------------
 
 function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => void }) {
@@ -232,6 +972,17 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
   const [audit, setAudit] = useState<AuditEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Company | null>(null);
+  /**
+   * WHICH OF THE TWO QUESTIONS THIS CONSOLE ANSWERS is on screen.
+   *
+   * "tenants" is who is using the product; "monitoring" is whether it is still working.
+   * Different moments, different moods — one is a Monday morning question and the other is
+   * a two-in-the-morning one — so they are a switch rather than two more panels stacked on
+   * a page somebody opened to check a signup.
+   */
+  const [view, setView] = useState<"tenants" | "monitoring">("tenants");
+  /** The company whose detail is open, or null for the list. */
+  const [selected, setSelected] = useState<Company | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -289,6 +1040,28 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
           </p>
         </div>
         <div className="flex items-center gap-3">
+          {/*
+            ONE BUTTON, AND IT SAYS WHERE IT GOES rather than what it is. "Monitoring" from
+            the tenant view, "Companies" from the monitoring one — a toggle labelled with
+            its own current state is the control everybody presses twice.
+
+            `aria-pressed` because it is a toggle rather than a link: a screen reader
+            should say it is a switch and which way it is set.
+          */}
+          <button
+            type="button"
+            aria-pressed={view === "monitoring"}
+            onClick={() => {
+              // Clears the selection too: without this, coming back from Monitoring would
+              // land on whichever company happened to be open before, which reads as the
+              // button having done something else.
+              setSelected(null);
+              setView(view === "monitoring" ? "tenants" : "monitoring");
+            }}
+            className="btn btn-secondary btn-sm"
+          >
+            {view === "monitoring" ? "Companies" : "Monitoring"}
+          </button>
           <ConsoleTheme />
           <button type="button" onClick={() => void signOut()} className="btn btn-ghost btn-sm">
             Sign out
@@ -302,6 +1075,17 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
         </p>
       )}
 
+      {view === "monitoring" ? (
+        <MonitoringPanel base={base} onSignedOut={onSignedOut} />
+      ) : selected ? (
+        <CompanyDetailPanel
+          base={base}
+          company={selected}
+          onBack={() => setSelected(null)}
+          onSignedOut={onSignedOut}
+        />
+      ) : (
+        <>
       <ActivityGraph series={activity} />
 
       {/* `exactOptionalPropertyTypes` is on, so the prop is omitted rather than passed
@@ -330,7 +1114,20 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
                 {companies.map((company) => (
                   <tr key={company.id} className="border-b border-line/60 last:border-0">
                     <td className="py-3 pr-3">
-                      <span className="block font-medium text-ink">{company.name}</span>
+                      {/*
+                        THE NAME IS THE LINK, not the whole row. Two of this row's cells
+                        are destructive controls, and a row-wide click target puts "open
+                        the details" and "delete this company" a few pixels apart. A button
+                        rather than an anchor because nothing navigates — the console has
+                        one URL, and it must stay the secret one.
+                      */}
+                      <button
+                        type="button"
+                        onClick={() => setSelected(company)}
+                        className="block text-left font-medium text-brand-ink underline-offset-2 hover:underline"
+                      >
+                        {company.name}
+                      </button>
                       <span className="tnum block font-mono text-label text-ink3">
                         {company.companyCode} · {company.timezone}
                       </span>
@@ -397,6 +1194,8 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
       </Card>
 
       <AuditList entries={audit} />
+        </>
+      )}
 
       {pendingDelete && (
         <DeleteDialog

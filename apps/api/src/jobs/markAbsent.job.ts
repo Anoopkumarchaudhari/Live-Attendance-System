@@ -25,9 +25,13 @@ export interface MarkAbsentResult {
   inserted: number;
   skippedReason?: 'weekend' | 'holiday';
   /**
-   * How many days this run covered. 1 on an ordinary night; more when it found a gap
-   * and filled it. Reported rather than inferred, because "inserted 0" is ambiguous —
-   * it is equally a weekend and a job that never looked at the four days it missed.
+   * How many days this run looked at — the whole window, so a constant. It is here to
+   * distinguish "swept and found nothing" from "never ran", which `inserted: 0` cannot
+   * do on its own: zero is equally a quiet week and a job that did not look.
+   *
+   * What was actually REPAIRED is `inserted`. On a healthy system that is 0 every night
+   * except the one where a day was missing, which makes any non-zero value after a
+   * normal night worth reading.
    */
   caughtUp?: number;
 }
@@ -152,57 +156,38 @@ export async function runMarkAbsent(
       }
 
       /**
-       * IT CATCHES UP. This job used to mark exactly one day — the one it woke on —
-       * and that made a day's absences depend on the server being alive at 00:15.
+       * IT SWEEPS THE WHOLE WINDOW, EVERY TIME. This job used to mark exactly one day —
+       * the one it woke on — which made a day's absences depend on the server being
+       * alive at 00:15. A deploy, a restart, a crash or a host reboot all land on that,
+       * and the loss is silent and permanent: the day simply has no rows, and every
+       * screen reads that as a day on which nobody was expected. Payroll pays as though
+       * it never happened.
        *
-       * It is not: a deploy, a restart, a crash, a host reboot, or a laptop that was
-       * shut at midnight all land squarely on it. And the loss is silent and permanent.
-       * Nothing retries, the day simply has no rows, and every screen reads that as a
-       * day on which nobody was expected — the attendance table skips it, the dashboard
-       * counts nobody absent, and payroll pays as though it never happened. The first
-       * anybody notices is a month later, wondering why a table stops on the 21st.
+       * IT ALSO USED TO RESUME FROM `max(work_date)`, AND THAT WAS WRONG. The maximum
+       * only says where the records STOP; it says nothing about holes behind it. On a
+       * live system it is almost always today — somebody punched an hour ago — so
+       * "resume from the day after the maximum" resolved to tomorrow, clamped back to
+       * today, and swept exactly one day. Every gap in the middle of the month stayed a
+       * gap forever. Production had two: a Saturday with no rows at all and a Wednesday
+       * with one row out of seven, both invisible to a job that believed it was caught
+       * up because the newest row was recent.
        *
-       * So the job asks what the last day it recorded was, and does every working day
-       * since. Nothing about the per-day work changes: it already refuses to touch a day
-       * that has a row, so re-running over days it has already done is a no-op, and a
-       * real punch can never be overwritten by it.
+       * So there is no resume point any more. Thirty-one days are swept on every run,
+       * and the cost of that is close to nothing: each day is ONE `INSERT ... SELECT`
+       * whose `NOT EXISTS` matches every user on a day already complete, so a full
+       * window over a healthy month inserts zero rows and touches no page twice. The
+       * bookkeeping that made it "efficient" was the whole bug.
        *
-       * `max(work_date)` and not `min(joining_date)`: the question is "where did I stop",
-       * not "when did this company start". Reading it under RLS scopes it to this
-       * company, which is what makes a busy tenant's gap independent of a quiet one's.
+       * CATCHUP_DAYS is how far back a gap is worth repairing automatically — long
+       * enough for any realistic outage, short enough that this can never quietly become
+       * a backfill of a year. A hole older than that is not a missed cron tick; it is a
+       * database that wants looking at by a person.
        */
-      const { rows: lastRows } = await client.query<{ last: string | null }>(
-        `SELECT max(work_date)::text AS last FROM attendance`,
+      const pending = datesUpTo(
+        shiftDate(workDate, -CATCHUP_DAYS),
+        workDate,
+        CATCHUP_DAYS + 1,
       );
-      const last = lastRows[0]?.last ?? null;
-
-      /*
-       * The window is bounded on both ends, and the floor matters as much as the ceiling.
-       *
-       * Without one, a company whose attendance table is empty — a brand-new tenant, or
-       * a restored database — would have no `last` to start from, and a first run would
-       * either do nothing or try to fill from the beginning of time. CATCHUP_DAYS is how
-       * far back a gap is worth repairing: long enough to cover any realistic outage,
-       * short enough that it can never become a backfill of a year nobody asked for.
-       */
-      const floor = shiftDate(workDate, -CATCHUP_DAYS);
-      const resumeFrom = last && last > floor ? shiftDate(last, 1) : floor;
-
-      /**
-       * TODAY IS ALWAYS SWEPT, whatever the last recorded date turns out to be.
-       *
-       * `max(work_date)` says which day was last TOUCHED, not which day was finished —
-       * and one person's punch is enough to touch it. So on the morning after an outage,
-       * one early punch moves the maximum to today, and resuming from "the day after"
-       * would skip today entirely: that one person is recorded and everybody else is
-       * left with no row at all, on the very day the repair was supposed to cover.
-       *
-       * Sweeping it again costs nothing. The per-day insert is per-user and guarded by
-       * `NOT EXISTS`, so the person who punched keeps their row and only their
-       * colleagues get one.
-       */
-      const from = resumeFrom > workDate ? workDate : resumeFrom;
-      const pending = datesUpTo(from, workDate, CATCHUP_DAYS + 1);
 
       let inserted = 0;
       let lastResult: MarkAbsentResult | null = null;

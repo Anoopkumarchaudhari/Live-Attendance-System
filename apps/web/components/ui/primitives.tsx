@@ -13,12 +13,67 @@ import type { DayStatus } from "@liveattendance/shared";
  * uppercase title with an optional mono annotation on the right of the header rule
  * ("Sheet 01"). Colours are unchanged; only the chrome is.
  */
+/**
+ * THE COLOURS A PANEL MAY WEAR — every one an existing design token, never a new value.
+ *
+ * A card with a `tone` gets two things that agree with each other by construction: a
+ * hairline in that colour and a low-contrast wash behind its heading. Both read one
+ * custom property, so there is no way for them to drift apart, and dark mode is free —
+ * the token's channels swap with the theme.
+ *
+ * The line that runs the border on hover is NOT one of them any more. It is the same
+ * five-colour sweep everywhere (`--rim-sweep` in globals.css), because a per-panel colour
+ * meant a blue panel's buttons swept blue on blue and the effect vanished exactly where
+ * it was least wanted.
+ *
+ * The list is closed deliberately. "Pick a colour per card" is exactly the decision that
+ * ends with fourteen near-identical blues if the type allows any string.
+ */
+export const CARD_TONES = {
+  brand: "var(--brand)",
+  accent: "var(--accent)",
+  present: "var(--present)",
+  holiday: "var(--holiday)",
+  leave: "var(--leave)",
+  warn: "var(--warn)",
+  bronze: "var(--bronze)",
+  checkin: "var(--checkin)",
+  weekoff: "var(--weekoff)",
+} as const;
+
+export type CardTone = keyof typeof CARD_TONES;
+
+const TONE_ORDER = Object.keys(CARD_TONES) as CardTone[];
+
+/**
+ * A colour for a panel that did not ask for one — DERIVED FROM ITS TITLE, not drawn at
+ * random.
+ *
+ * Every card in both consoles now carries the hover rim, and one blue line on all of
+ * them would have been the dullest possible reading of "a colour per box". So an
+ * untitled-by-tone card gets a hue from a cheap hash of its own heading: varied across a
+ * screen, and — the part a random pick cannot give — THE SAME EVERY TIME. A card that
+ * changed colour between renders would flicker on every re-fetch, and one that differed
+ * between the server render and the client's would be a hydration mismatch.
+ *
+ * It is a sum of char codes rather than anything cleverer because the requirement is
+ * only "spread nine ways and never move", and a real hash would imply a guarantee about
+ * distribution that nothing here depends on.
+ */
+function toneFromTitle(title: string | undefined): CardTone {
+  if (!title) return "brand";
+  let sum = 0;
+  for (let i = 0; i < title.length; i += 1) sum += title.charCodeAt(i);
+  return TONE_ORDER[sum % TONE_ORDER.length] ?? "brand";
+}
+
 export function Card({
   title,
   meta,
   actions,
   children,
   className,
+  tone,
 }: {
   title?: string;
   /** Right-aligned mono annotation in the header, e.g. "Sheet 01". */
@@ -26,7 +81,23 @@ export function Card({
   actions?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
+  /**
+   * Give this panel a colour of its own — its heading wash, its border, and the line
+   * that runs that border on hover.
+   *
+   * OPTIONAL, NOT OPT-IN, and the difference is what changed. THE RIM IS NOW ON EVERY
+   * CARD IN BOTH CONSOLES; a card with no `tone` still gets one, picked from its title
+   * (see toneFromTitle) so a screen of panels is not a screen of identical blue lines.
+   *
+   * What `tone` still decides is the QUIET part — the tinted heading band and the
+   * coloured hairline. Those are a navigational aid for a screen of many similar panels
+   * that people return to and find by memory, which is the Rules page; applying them
+   * everywhere would repaint every heading in the product to no purpose.
+   */
+  tone?: CardTone;
 }) {
+  const rim = CARD_TONES[tone ?? toneFromTitle(title)];
+
   return (
     // Rounded on every screen, and flat from lg up: a phone reads as an app, a desktop
     // as the drafting sheet. The corner used to drop with the shadow — the sheet went
@@ -34,10 +105,29 @@ export function Card({
     // the two idioms met and disagreed. The lift is what separates them now; the shape
     // is constant.
     <section
-      className={`rounded-card border border-line/60 bg-surface p-5 shadow-card lg:shadow-none ${className ?? ""}`}
+      /*
+       * `--rim` is set HERE and read by all three effects in globals.css. An inline
+       * style rather than a class per tone: the value is a token reference, so this is
+       * the one thing a component may legitimately write into the cascade — a class
+       * would mean nine near-identical rules whose only difference is the variable they
+       * assign.
+       */
+      style={{ "--rim": rim } as React.CSSProperties}
+      className={`rim-run rounded-card border bg-surface p-5 shadow-card lg:shadow-none ${
+        tone ? "tone-card" : "border-line/60"
+      } ${className ?? ""}`}
     >
       {title && (
-        <header className="mb-4 flex items-center justify-between gap-4 border-b border-line pb-3">
+        <header
+          className={`mb-4 flex items-center justify-between gap-4 border-b pb-3 ${
+            tone
+              ? // Pulled out to the panel's own edges and given its top corners back —
+                // a tinted strip inset by the card's padding leaves a frame of white
+                // above it that reads as a background having failed to load.
+                "tone-head -mx-5 -mt-5 border-transparent px-5 pb-3 pt-4"
+              : "border-line"
+          }`}
+        >
           <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
             {title}
           </h2>

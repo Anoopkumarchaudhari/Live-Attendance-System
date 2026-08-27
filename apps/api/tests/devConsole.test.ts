@@ -22,6 +22,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createJobRuns } from '../src/services/jobRuns.service.js';
 import { CONSOLE, latestOtpFor, startHarness, type Harness } from './helpers/harness.js';
 import { codeForStep, decodeBase32, verifyTotp } from '../src/services/totp.service.js';
 import { parseAllowlist } from '../src/services/devConsole.service.js';
@@ -338,6 +339,287 @@ describe('what the console CANNOT see', () => {
           column,
         ).rejects.toMatchObject({ code: '42501' });
       }
+    } finally {
+      await consolePool.end();
+    }
+  });
+});
+
+/**
+ * §10.4 — the monitoring panel's data.
+ *
+ * The point of every assertion here is the same: this is the one screen an operator opens
+ * at two in the morning, so it has to be behind the same gates as the rest of the console
+ * and it has to carry no tenant's business.
+ */
+/**
+ * §10.5 — one company's detail.
+ *
+ * The grants in 0027 widened what this console can read for the first time since it was
+ * built, so the assertions that matter here are as much about what came back EMPTY as
+ * about what came back.
+ */
+describe('one company in detail', () => {
+  /*
+   * ONE SIGN-IN FOR THE BLOCK. The console's login is rate-limited to ten attempts per IP
+   * per fifteen minutes — deliberately, it is the front door of a cross-tenant surface —
+   * and a `signIn()` per test spends that budget on ceremony, then fails whichever test
+   * happens to run eleventh. The session is what is under test in exactly one case below;
+   * everywhere else it is setup.
+   */
+  let cookie = '';
+  beforeAll(async () => {
+    cookie = await signIn();
+  });
+
+  it('is refused without a session', async () => {
+    const response = await h.inject({
+      method: 'GET',
+      url: `${BASE}/companies/${companyId}`,
+      remoteAddress: IP,
+    });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it('answers a malformed id with 404 rather than a driver error', async () => {
+    const response = await h.inject({
+      method: 'GET',
+      url: `${BASE}/companies/not-a-uuid`,
+      remoteAddress: IP,
+      headers: withSession(cookie),
+    });
+    // 22P02 from the driver would surface as a 500, which says "we broke" for what is
+    // simply a wrong address.
+    expect(response.statusCode).toBe(404);
+  });
+
+  it('returns the company, its rules and its roster', async () => {
+    const response = await h.inject({
+      method: 'GET',
+      url: `${BASE}/companies/${companyId}`,
+      remoteAddress: IP,
+      headers: withSession(cookie),
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const body = response.json();
+
+    expect(body.company.name).toBe('Ctrl Works');
+    expect(body.company.ownerEmail).toBe('owner@ctrl.test');
+
+    /*
+     * THE ASSERTION THAT CATCHES THE MISSING POLICY, and it is the same trap 0022
+     * documents for `users`: `attendance_rules` is under FORCE RLS and the console sets
+     * no app.company_id, so without 0027's `console_reads` this is null — which the panel
+     * renders as "this company has no rules row", a real and alarming state. Data-shaped,
+     * not error-shaped, and therefore the kind of bug that ships.
+     */
+    expect(body.rules).not.toBeNull();
+    expect(body.rules.halfDayAfter).toMatch(/^\d{2}:\d{2}$/);
+    expect(body.rules.minFullDayMinutes).toBeGreaterThan(0);
+    // Added in 0025 and read here, so a stale column list shows up immediately.
+    expect(body.rules.nightCutoff).toMatch(/^\d{2}:\d{2}$/);
+
+    // The roster, including the owner, with the code 0027 added to the column grant.
+    expect(body.employees.length).toBeGreaterThanOrEqual(2);
+    const owner = body.employees.find((p: { role: string }) => p.role === 'owner');
+    expect(owner.email).toBe('owner@ctrl.test');
+    expect(owner.employeeCode).toBeTruthy();
+  });
+
+  /**
+   * THE LINE 0027 DID NOT CROSS.
+   *
+   * The grant was widened to company CONFIGURATION and one identifier. Everything about a
+   * person's work and pay stayed out, and this asserts it on the payload rather than
+   * trusting the handler to have not asked — a future field added carelessly fails here.
+   */
+  it('carries nothing about anybody attendance, pay or identity', async () => {
+    const body = (
+      await h.inject({
+        method: 'GET',
+        url: `${BASE}/companies/${companyId}`,
+        remoteAddress: IP,
+        headers: withSession(cookie),
+      })
+    ).json();
+
+    const serialised = JSON.stringify(body);
+    for (const forbidden of [
+      'password_hash',
+      'passwordHash',
+      'aadhaar',
+      'monthlyCtc',
+      'monthly_ctc',
+      'workedMinutes',
+      'faceDescriptor',
+      'face_descriptor',
+    ]) {
+      expect(serialised, forbidden).not.toContain(forbidden);
+    }
+
+    for (const person of body.employees) {
+      expect(Object.keys(person).sort()).toEqual(
+        ['createdAt', 'email', 'employeeCode', 'id', 'name', 'role', 'status'].sort(),
+      );
+    }
+  });
+
+  /**
+   * And the guarantee underneath it, asserted where it actually lives. A handler can be
+   * rewritten carelessly; a grant that does not exist cannot be.
+   */
+  it('still cannot reach compensation or attendance through the widened role', async () => {
+    const consolePool = (await import('../src/db/pool.js')).createConsolePool(h.env);
+    try {
+      for (const table of ['attendance', 'punches', 'compensation']) {
+        await expect(
+          consolePool.query(`SELECT * FROM ${table} LIMIT 1`),
+          table,
+        ).rejects.toMatchObject({ code: '42501' });
+      }
+      // The rules grant is SELECT only — the console reads a company's settings and can
+      // never change them.
+      await expect(
+        consolePool.query(`UPDATE attendance_rules SET half_day_after = '11:00'`),
+      ).rejects.toMatchObject({ code: '42501' });
+      // And the newly named column did not bring its neighbours with it.
+      await expect(
+        consolePool.query(`SELECT phone FROM users LIMIT 1`),
+      ).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await consolePool.end();
+    }
+  });
+});
+
+describe('monitoring', () => {
+  /** One sign-in for the block — see the note in the detail suite above. */
+  let cookie = '';
+  beforeAll(async () => {
+    cookie = await signIn();
+  });
+
+  it('is refused without a session, like every other read', async () => {
+    const response = await h.inject({
+      method: 'GET',
+      url: `${BASE}/monitoring`,
+      remoteAddress: IP,
+    });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it('reports the service, the process and the database', async () => {
+    const response = await h.inject({
+      method: 'GET',
+      url: `${BASE}/monitoring`,
+      remoteAddress: IP,
+      headers: withSession(cookie),
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const body = response.json();
+
+    // The database is up — the suite is talking to it.
+    expect(body.service.database).toBe(true);
+    // No REDIS_URL in the harness, and 'unused' is not 'down': the distinction is what
+    // lets an alert fire on the second and stay quiet on the first.
+    expect(body.service.redis).toBe('unused');
+    expect(body.service.outboxDepth).toBeGreaterThanOrEqual(0);
+
+    expect(body.process.uptimeSeconds).toBeGreaterThanOrEqual(0);
+    expect(body.process.nodeVersion).toMatch(/^v\d+/);
+    expect(body.process.environment).toBe('test');
+
+    // Read through the console's own role. A null here means that role lost the grant,
+    // which the panel renders as "unavailable" rather than as a zero.
+    expect(body.database.sizeBytes).toBeGreaterThan(0);
+
+    // Booleans, never the values — a webhook URL is a credential.
+    expect(typeof body.configured.alerts).toBe('boolean');
+    expect(body.configured.redis).toBe(false);
+  });
+
+  /**
+   * THE ASSERTION THIS ENDPOINT EXISTS FOR.
+   *
+   * A job that fails is caught by the scheduler so the other five keep running, which is
+   * right and is also what makes the failure silent. If this ever stops recording, a
+   * markAbsent that has been failing for a week goes back to looking like a quiet week.
+   */
+  it('records what each scheduled job did, including a failure', async () => {
+    const jobRuns = createJobRuns(h.pool);
+
+    await jobRuns.record('markAbsent', async () => [{ inserted: 2 }], (r) => ({
+      companies: r.length,
+      inserted: r[0]?.inserted,
+    }));
+
+    await expect(
+      jobRuns.record('purgePhotos', async () => {
+        throw new Error('storage unreachable');
+      }),
+    ).rejects.toThrow('storage unreachable');
+
+    const response = await h.inject({
+      method: 'GET',
+      url: `${BASE}/monitoring`,
+      remoteAddress: IP,
+      headers: withSession(cookie),
+    });
+    expect(response.statusCode, response.body).toBe(200);
+
+    const jobs: {
+      job: string;
+      ok: boolean | null;
+      detail: Record<string, number> | null;
+      error: string | null;
+      failedRuns7d: number;
+    }[] = response.json().jobs;
+
+    const marked = jobs.find((j) => j.job === 'markAbsent');
+    expect(marked?.ok).toBe(true);
+    expect(marked?.detail).toEqual({ companies: 1, inserted: 2 });
+
+    const purge = jobs.find((j) => j.job === 'purgePhotos');
+    expect(purge?.ok).toBe(false);
+    expect(purge?.error).toBe('storage unreachable');
+    expect(purge?.failedRuns7d).toBe(1);
+  });
+
+  /**
+   * A run that started and never came back is its own state, and it is the one an
+   * end-of-run write could not express: a process killed mid-payroll-snapshot would leave
+   * no trace at all and the job would look like it had simply not been due.
+   */
+  it('leaves a run that never finished open rather than absent', async () => {
+    await h.pool.query(`INSERT INTO job_runs (job, started_at) VALUES ('payrollSnapshot', now())`);
+
+    const response = await h.inject({
+      method: 'GET',
+      url: `${BASE}/monitoring`,
+      remoteAddress: IP,
+      headers: withSession(cookie),
+    });
+    const snapshot = response
+      .json()
+      .jobs.find((j: { job: string }) => j.job === 'payrollSnapshot');
+    expect(snapshot).toBeTruthy();
+    expect(snapshot.ok).toBeNull();
+    expect(snapshot.finishedAt).toBeNull();
+  });
+
+  /**
+   * The console role may READ the run log and must not write it. Row security is off on
+   * `job_runs` — it has no tenant column for a policy to talk about — so the grant is the
+   * whole of the boundary, which makes it worth asserting rather than assuming.
+   */
+  it('cannot be written by the console role', async () => {
+    // Against the POOL rather than a route, for the reason the grant tests above give:
+    // the guarantee is that the privilege does not exist, not that no handler asks.
+    const consolePool = (await import('../src/db/pool.js')).createConsolePool(h.env);
+    try {
+      await expect(
+        consolePool.query(`INSERT INTO job_runs (job) VALUES ('forged')`),
+      ).rejects.toMatchObject({ code: '42501' });
     } finally {
       await consolePool.end();
     }

@@ -34,8 +34,18 @@ const ORDER: DayStatus[] = [
 const labelText =
   "block font-mono text-label uppercase tracking-[0.08em] text-ink3";
 
+/**
+ * `rounded-ctl` — 10px, the same radius every field, button and select in the product
+ * carries (see the `:where()` rule in globals.css that declares it once).
+ *
+ * These were square, and they were the only square controls left on the row: the period
+ * segments beside them are pills, the date and employee fields under them are rounded,
+ * and seven hard-edged boxes in the middle of that read as a different component library
+ * rather than as a deliberate choice. The token rather than a number, so they follow if
+ * the control radius is ever retuned.
+ */
 const chip = (active: boolean) =>
-  `flex cursor-pointer items-center gap-1.5 border px-3 py-1.5 text-body transition-colors duration-micro ${
+  `flex cursor-pointer items-center gap-1.5 rounded-ctl border px-3 py-1.5 text-body transition-colors duration-micro ${
     active
       ? "border-brand bg-brand-wash text-brand-ink"
       : "border-line text-ink2 hover:text-ink"

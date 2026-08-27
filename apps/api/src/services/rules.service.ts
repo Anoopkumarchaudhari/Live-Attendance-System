@@ -32,6 +32,17 @@ import { localBus, type CacheBus } from './cacheBus.js';
 export interface CompanyRules extends DerivationRules {
   companyId: string;
   workdayStart: string;
+  /**
+   * Optional on DerivationRules — a rules_snapshot written before 0025 has none — but
+   * always present on a live rules row, which is what makes them safe to read without
+   * a fallback anywhere the company's CURRENT rules are in hand (the night job, the
+   * reminder, the settings screen).
+   */
+  nightCutoff: string;
+  overtimeAfterMinutes: number;
+  overtimeCapMinutes: number;
+  overtimeNeedsApproval: boolean;
+  checkoutReminderMinutes: number;
   /** §6.3 — a punch must carry a face check. Off until the owner turns it on. */
   requireFacePunch: boolean;
   geofence: GeofenceRules & { label: string | null };
@@ -80,6 +91,11 @@ interface RulesRow {
   default_allowance: string;
   paid_leave_per_month: string;
   auto_absent_hour: number;
+  night_cutoff: string;
+  overtime_after_minutes: number;
+  overtime_cap_minutes: number;
+  overtime_needs_approval: boolean;
+  checkout_reminder_minutes: number;
 }
 
 function toRules(row: RulesRow, timezone: string): CompanyRules {
@@ -110,6 +126,12 @@ function toRules(row: RulesRow, timezone: string): CompanyRules {
     defaultAllowance: row.default_allowance,
     paidLeavePerMonth: Number(row.paid_leave_per_month),
     autoAbsentHour: row.auto_absent_hour,
+    // `time` comes back as 'HH:MM:SS' here too; every comparison works in 'HH:MM'.
+    nightCutoff: row.night_cutoff.slice(0, 5),
+    overtimeAfterMinutes: row.overtime_after_minutes,
+    overtimeCapMinutes: row.overtime_cap_minutes,
+    overtimeNeedsApproval: row.overtime_needs_approval,
+    checkoutReminderMinutes: row.checkout_reminder_minutes,
   };
 }
 
@@ -148,7 +170,9 @@ export async function loadRules(
               absent_after::text, min_full_day_minutes, min_half_day_minutes,
               geofence_label, geofence_lat, geofence_lng, geofence_radius_m,
               geofence_strict, require_face_punch, emp_id_prefix, emp_id_start, emp_id_next,
-              default_pf_percent, default_allowance, paid_leave_per_month, auto_absent_hour
+              default_pf_percent, default_allowance, paid_leave_per_month, auto_absent_hour,
+              night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,
+              overtime_needs_approval, checkout_reminder_minutes
          FROM attendance_rules`,
     ));
   } catch (err) {

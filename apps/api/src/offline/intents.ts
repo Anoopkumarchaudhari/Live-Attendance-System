@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import type { PoolClient } from 'pg';
-import { deriveDayStatus, type DerivationRules } from '../services/attendance.service.js';
+import {
+  OVERTIME_DEFAULTS,
+  deriveDayStatus,
+  isBeforeNightCutoff,
+  previousDate,
+  type DerivationRules,
+} from '../services/attendance.service.js';
 
 /**
  * Queued work, expressed as intent rather than as captured SQL.
@@ -134,20 +140,83 @@ export function deriveFromPunches(
  * Returns false when the punch was already present (23505 on client_event_id), which
  * is the idempotency guarantee doing its job rather than an error.
  */
+/**
+ * WHICH DAY DOES THIS PUNCH BELONG TO?
+ *
+ * The punch route files every punch under the calendar date it happened on (§6.4), and
+ * for a 09:00-to-18:00 world that is the whole of the question. It is wrong for exactly
+ * one case, and it is the case this feature exists for: a shift that starts on Thursday
+ * and ends at 01:00 on Friday.
+ *
+ * Filed by the calendar, that check-out lands on FRIDAY — and the damage is to both
+ * days at once. Thursday keeps an unclosed check-in, so it reports `00:00` worked and
+ * stays `live` for ever; Friday gets a row with a departure and no arrival, which
+ * derives to `absent`. One night shift, two broken days, and no punch anywhere is wrong.
+ *
+ * So the rule is: A PUNCH BELONGS TO THE SHIFT THAT WAS OPEN, not to the date on the
+ * clock. A check-out before the night cut-off, from somebody whose previous day is still
+ * running, attaches to that day.
+ *
+ * WHY IT IS DECIDED HERE AND NOT ON THE PUNCH ROUTE. The route must keep working while
+ * PostgreSQL is unreachable — invariant 3, a punch made in a basement still records —
+ * and "is this person's previous day still open" is a database question. The drain
+ * always has a database by definition. The instant recorded on the punch is untouched
+ * either way; only which day's row it hangs from is decided here, which is also the only
+ * thing derivation cares about.
+ *
+ * IT CANNOT RUN AWAY WITH ITSELF. Three separate clauses bound it: check-outs only, one
+ * day back only, and only onto a day still `live`. A person who genuinely starts work at
+ * 05:00 is past the cut-off and gets their own day, and a stale `live` row cannot linger
+ * to catch a punch days later because the night job closes every open shift at the
+ * cut-off.
+ */
+async function resolveShiftDate(
+  client: PoolClient,
+  payload: PunchRecordPayload,
+  rules: DerivationRules,
+): Promise<string> {
+  if (payload.punchType !== 'out') return payload.workDate;
+
+  const cutoff = rules.nightCutoff ?? OVERTIME_DEFAULTS.nightCutoff;
+  if (!isBeforeNightCutoff(payload.punchedAt, rules.timezone, cutoff)) {
+    return payload.workDate;
+  }
+
+  const yesterday = previousDate(payload.workDate);
+  const { rows } = await client.query<{ id: string }>(
+    `SELECT id FROM attendance
+      WHERE user_id = $1 AND work_date = $2::date AND live_status = 'live'`,
+    [payload.userId, yesterday],
+  );
+
+  return rows.length > 0 ? yesterday : payload.workDate;
+}
+
 export async function applyPunchRecord(
   client: PoolClient,
   payload: PunchRecordPayload,
 ): Promise<boolean> {
+  /*
+   * The punch's OWN rules decide the boundary, because they are the ones that were in
+   * force when somebody pressed the button — a cut-off the owner moves on Thursday
+   * afternoon must not change where Wednesday night's punch lands.
+   */
+  const punchRules = rulesFromSnapshot(payload.rulesSnapshot);
+  const workDate = await resolveShiftDate(client, payload, punchRules);
+
   // 'present' is a placeholder only for the INSERT — day_status is derived properly
   // below, once the full punch set for the day is known. It cannot be derived here
   // because the first punch of the day is not enough to judge the day.
-  const { rows: attendanceRows } = await client.query<{ id: string }>(
+  const { rows: attendanceRows } = await client.query<{
+    id: string;
+    rules_snapshot: Record<string, unknown>;
+  }>(
     `INSERT INTO attendance (company_id, user_id, work_date, day_status, rules_snapshot)
      VALUES (current_setting('app.company_id')::uuid, $1, $2, 'present', $3::jsonb)
      ON CONFLICT (company_id, user_id, work_date) DO UPDATE
        SET updated_at = now()
-     RETURNING id`,
-    [payload.userId, payload.workDate, JSON.stringify(payload.rulesSnapshot)],
+     RETURNING id, rules_snapshot`,
+    [payload.userId, workDate, JSON.stringify(payload.rulesSnapshot)],
   );
 
   const attendanceId = attendanceRows[0]?.id;
@@ -204,7 +273,7 @@ export async function applyPunchRecord(
       `INSERT INTO late_reasons (company_id, attendance_id, user_id, work_date, reason)
        VALUES (current_setting('app.company_id')::uuid, $1, $2, $3, $4)
        ON CONFLICT (attendance_id) DO NOTHING`,
-      [attendanceId, payload.userId, payload.workDate, payload.lateReason],
+      [attendanceId, payload.userId, workDate, payload.lateReason],
     );
   }
 
@@ -214,8 +283,12 @@ export async function applyPunchRecord(
   const { rows: allPunches } = await client.query<{
     punch_type: 'in' | 'out';
     punched_at: Date;
+    flagged: boolean;
   }>(
-    `SELECT punch_type, punched_at FROM punches
+    // `flagged` — whether the punch landed outside the geofence. Derivation reads it on
+    // the LAST CHECK-OUT only, and it is what stops a 02:00 tap from somebody's bed
+    // being paid as five hours of work. See PunchLike.flagged.
+    `SELECT punch_type, punched_at, flagged FROM punches
       WHERE user_id = $1 AND attendance_id = $2 ORDER BY punched_at ASC`,
     [payload.userId, attendanceId],
   );
@@ -225,7 +298,7 @@ export async function applyPunchRecord(
   // who punches on a public holiday is on a holiday, not present.
   const { rows: holidays } = await client.query<{ name: string }>(
     `SELECT name FROM holidays WHERE holiday_date = $1`,
-    [payload.workDate],
+    [workDate],
   );
 
   const { rows: leaves } = await client.query<{
@@ -236,18 +309,31 @@ export async function applyPunchRecord(
       WHERE user_id = $1 AND status = 'approved'
         AND $2::date BETWEEN from_date AND to_date
       LIMIT 1`,
-    [payload.userId, payload.workDate],
+    [payload.userId, workDate],
   );
 
-  // The rules FROZEN ONTO THIS ROW, not today's rules (invariant 4). A cutoff change
-  // in August must not re-derive July, and a punch queued offline on Tuesday must be
-  // judged by Tuesday's rules even if it drains on Thursday.
-  const rules = rulesFromSnapshot(payload.rulesSnapshot);
+  /*
+   * The rules FROZEN ONTO THIS ROW, not today's rules (invariant 4). A cutoff change in
+   * August must not re-derive July, and a punch queued offline on Tuesday must be judged
+   * by Tuesday's rules even if it drains on Thursday.
+   *
+   * READ BACK FROM THE ROW rather than taken from the payload, which is a change and a
+   * correction. The two are identical for an ordinary same-day punch — the row's
+   * snapshot was written by the first punch of that day — and they differ for exactly
+   * the case above: a check-out at 01:00 attaches to YESTERDAY, and yesterday must be
+   * judged by yesterday's rules rather than by the ones the small hours were punched
+   * under.
+   */
+  const rules = rulesFromSnapshot(attendanceRows[0]?.rules_snapshot ?? payload.rulesSnapshot);
 
   const derived = deriveDayStatus({
-    workDate: payload.workDate,
+    workDate,
     rules,
-    punches: allPunches.map((p) => ({ punchType: p.punch_type, punchedAt: p.punched_at })),
+    punches: allPunches.map((p) => ({
+      punchType: p.punch_type,
+      punchedAt: p.punched_at,
+      flagged: p.flagged,
+    })),
     leave: leaves[0] ? { status: leaves[0].status, leaveType: leaves[0].leave_type } : null,
     holiday: holidays[0] ?? null,
   });
@@ -259,6 +345,18 @@ export async function applyPunchRecord(
     `UPDATE attendance
         SET first_in = $1, last_out = $2, worked_minutes = $3,
             live_status = $4, day_status = $5, is_late = $6, late_by_minutes = $7,
+            overtime_minutes = $9,
+            -- A QUESTION ALREADY ANSWERED IS NOT ASKED AGAIN. Everything else here is
+            -- derived and safe to recompute; this column is half of a conversation,
+            -- and re-raising one an owner has settled would put the same day back in
+            -- their queue every time a late punch drained.
+            review_reason = CASE WHEN resolved_at IS NOT NULL
+                                 THEN review_reason ELSE $10::text END,
+            -- Overtime is a DECISION when approval is on, so the drain leaves it alone
+            -- and the owner owns it. With approval off there is nobody to decide, and
+            -- earned minutes are approved by the fact of having been earned.
+            overtime_approved = CASE WHEN $11::boolean
+                                     THEN overtime_approved ELSE $9 > 0 END,
             updated_at = now()
       WHERE id = $8`,
     [
@@ -270,6 +368,9 @@ export async function applyPunchRecord(
       derived.isLate,
       derived.lateByMinutes,
       attendanceId,
+      derived.overtimeMinutes,
+      derived.reviewReason,
+      rules.overtimeNeedsApproval ?? OVERTIME_DEFAULTS.overtimeNeedsApproval,
     ],
   );
 
@@ -301,6 +402,19 @@ function rulesFromSnapshot(snapshot: Record<string, unknown>): DerivationRules {
     // The one field with no safe default — a wrong zone shifts arrival times by
     // hours and turns punctual people into half days.
     timezone: typeof snapshot.timezone === 'string' ? snapshot.timezone : 'UTC',
+    // Absent from every snapshot written before 0025, which is why the defaults are
+    // here rather than a throw: a row from last month still has to derive to something,
+    // and stranding a punch in the outbox over a missing key is not a trade worth making.
+    nightCutoff: asTime(snapshot.nightCutoff, OVERTIME_DEFAULTS.nightCutoff),
+    overtimeAfterMinutes: asInt(
+      snapshot.overtimeAfterMinutes,
+      OVERTIME_DEFAULTS.overtimeAfterMinutes,
+    ),
+    overtimeCapMinutes: asInt(snapshot.overtimeCapMinutes, OVERTIME_DEFAULTS.overtimeCapMinutes),
+    overtimeNeedsApproval:
+      typeof snapshot.overtimeNeedsApproval === 'boolean'
+        ? snapshot.overtimeNeedsApproval
+        : OVERTIME_DEFAULTS.overtimeNeedsApproval,
   };
 }
 

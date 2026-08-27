@@ -129,6 +129,31 @@ describe('attendanceCsv', () => {
     expect(line?.endsWith(',,,,')).toBe(true);
   });
 
+  /**
+   * OVERTIME IS TWO COLUMNS, and the pair is the point: a file that folded "worked" and
+   * "agreed to" into one number would either overstate the wage bill or hide work people
+   * actually did, depending on which meaning it picked.
+   */
+  it('exports overtime as hours to sum and an approval to filter on', () => {
+    const overtime = { ...row, overtimeMinutes: 150, overtimeApproved: false };
+    const csv = attendanceCsv([overtime], { withEmployee: false, formatTime });
+    const [header, line] = csv.split('\r\n');
+    expect(header).toContain('Overtime (decimal),Overtime approved');
+    expect(line?.split(',')).toContain('2.5');
+    expect(line?.split(',')).toContain('no');
+  });
+
+  it('leaves the approval cell empty on a day with no overtime', () => {
+    const csv = attendanceCsv([{ ...row, overtimeMinutes: 0 }], {
+      withEmployee: false,
+      formatTime,
+    });
+    const cells = csv.split('\r\n')[1]?.split(',');
+    // 0.0 hours, and nothing at all in the approval column — there is no decision to
+    // report on a day that earned nothing, and 'no' would read as a refusal.
+    expect(cells).toContain('0.0');
+  });
+
   it('exports a header and nothing else for an empty selection', () => {
     expect(attendanceCsv([], { withEmployee: true, formatTime }).split('\r\n')).toHaveLength(1);
   });

@@ -51,6 +51,25 @@ export interface AttendanceRow {
    * punch during a database outage sets it, and that is the system working.
    */
   needsReview?: boolean;
+  /**
+   * MINUTES WORKED BEYOND A FULL DAY, and whether anybody has agreed to them.
+   *
+   * Beside the status rather than folded into it: the day is still Present, and payroll
+   * still counts days. Zero on any day nobody ended themselves — a shift the night sweep
+   * had to close earns nothing however long the span looks, because its end was invented
+   * rather than recorded.
+   */
+  overtimeMinutes?: number;
+  overtimeApproved?: boolean;
+  /**
+   * Why this day is waiting on a person — 'no_checkout', 'off_site_checkout' or
+   * 'overtime' — and null once it is not. The table shows only a mark; the queue above it
+   * is where the words and the buttons are.
+   */
+  reviewReason?: string | null;
+  resolved?: { by: string; at: string } | null;
+  /** True when the night sweep ended a day nobody ended themselves. */
+  autoClosed?: boolean;
   edited?: {
     by: string;
     at: string;
@@ -258,12 +277,31 @@ export function AttendanceTable({
    * Reason, then Actions. A group heading spans the table, and a colSpan that has
    * drifted from the header row leaves a ragged edge nobody thinks to check.
    */
-  const columnCount = showReason ? 9 : 8;
+  const columnCount = showReason ? 10 : 9;
 
   return (
     <>
       {/* ── Desktop: a real table ── */}
-      <div className="hidden overflow-hidden rounded-card border border-line/60 bg-surface md:block">
+      {/*
+       * `overflow-x-auto`, WHERE IT USED TO BE `overflow-hidden`.
+       *
+       * Both keep the card's rounded corners off the header row, which is what the
+       * hidden was there for. The difference is what happens to a table wider than the
+       * card — nine columns at 768px, or any width with the browser's text scaled up.
+       * Hidden CUT the last columns off, taking Correct and the eye with them and
+       * leaving no way to reach them; auto scrolls them into view inside the card.
+       *
+       * It is also the other half of the root's `overflow-x: clip` (globals.css): the
+       * page may refuse to scroll sideways only because the one thing that is genuinely
+       * wide scrolls on its own.
+       *
+       * NO BAR IS DRAWN FOR IT, and that is deliberate rather than an oversight — see
+       * the blanket rule in globals.css. A zero-width bar also takes no layout, which is
+       * what stops this card doing what it did the first time it was made scrollable:
+       * the horizontal bar ate 15px of an auto-height box, which overflowed it
+       * vertically, which drew a second bar beside the page's own.
+       */}
+      <div className="hidden overflow-x-auto rounded-card border border-line/60 bg-surface md:block">
         <table className="w-full text-body">
           <thead className="bg-raised text-left text-label uppercase tracking-[0.04em] text-ink3">
             <tr>
@@ -290,6 +328,11 @@ export function AttendanceTable({
               <th scope="col" className="px-4 py-3 text-right font-medium">
                 {/* HH:MM in the heading, so nobody reads 08:30 as half past eight. */}
                 Hrs (h:m)
+              </th>
+              {/* Beside the hours it is derived from, not at the far end of the row: the
+                  two are read together or not at all. */}
+              <th scope="col" className="px-4 py-3 text-right font-medium">
+                OT
               </th>
               {showReason && (
                 <th scope="col" className="px-4 py-3 font-medium">
@@ -371,6 +414,29 @@ export function AttendanceTable({
                   </td>
                   <td className="tnum px-4 py-3 text-right text-ink">
                     {hours(row.workedMinutes)}
+                  </td>
+                  {/*
+                    A DASH FOR ZERO, not 00:00. Almost every row is zero, and a column of
+                    identical zeroes is noise the eye has to read past to find the one
+                    number that matters. Unapproved minutes are dimmed rather than hidden:
+                    they are recorded, they are just not agreed to yet.
+                  */}
+                  <td className="tnum whitespace-nowrap px-4 py-3 text-right">
+                    {row.overtimeMinutes ? (
+                      <span
+                        className={row.overtimeApproved ? "text-ink" : "text-ink3"}
+                        title={
+                          row.overtimeApproved
+                            ? "Approved overtime"
+                            : "Recorded, not approved yet"
+                        }
+                      >
+                        {hours(row.overtimeMinutes)}
+                        {row.overtimeApproved ? "" : "?"}
+                      </span>
+                    ) : (
+                      <span className="text-ink3">—</span>
+                    )}
                   </td>
                   {showReason && (
                     <td className="max-w-[16rem] px-4 py-3">

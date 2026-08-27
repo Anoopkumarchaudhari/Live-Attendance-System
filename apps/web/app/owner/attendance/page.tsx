@@ -26,6 +26,7 @@ import {
   type FilterableEmployee,
 } from "../../../components/console/EmployeeFilter";
 import { Drawer } from "../../../components/ui/Drawer";
+import { ReviewQueue } from "../../../components/attendance/ReviewQueue";
 import type { DayStatus } from "@liveattendance/shared";
 import { Button, DAY_STATUS_LABEL } from "../../../components/ui/primitives";
 import { useAlert } from "../../../components/ui/AlertDialog";
@@ -506,6 +507,24 @@ export default function AttendancePage() {
           ]}
         />
       </div>
+
+      {/*
+        ABOVE THE TABLE, AND ONLY WHEN THERE IS SOMETHING IN IT.
+
+        These rows are not a filtered view of attendance — they are work waiting on a
+        person, and work belongs at the top of the screen. It renders nothing at all on a
+        day when nobody forgot anything, which is most days.
+
+        FED FROM `data.rows` RATHER THAN `rows`, deliberately: `rows` is what the day
+        chips and the employee picker have narrowed to, and a queue that empties because
+        somebody ticked "Present" is a queue that hides the exact days it exists to
+        surface.
+      */}
+      <ReviewQueue
+        rows={data.rows}
+        timezone={data.timezone}
+        onDone={reload}
+      />
 
       <AttendanceTable
         rows={rows}
