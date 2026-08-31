@@ -22,6 +22,11 @@ import {
   matchesStatus,
   tallyByStatus,
 } from '../../../components/console/StatusFilter';
+import {
+  OvertimeFilter,
+  hasOvertime,
+  tallyOvertime,
+} from '../../../components/console/OvertimeFilter';
 import { downloadCsv } from '../../../lib/csv';
 import { attendanceCsv, attendanceFilename } from '../../../lib/attendanceCsv';
 import { whenLogoReady } from '../../../lib/print';
@@ -196,6 +201,8 @@ export default function EmployeeAttendancePage() {
    */
   const [period, setPeriod] = useState<Period | null>(null);
   const [statuses, setStatuses] = useState<Set<string>>(() => new Set());
+  /** Narrow to the days that earned extra hours. */
+  const [overtimeOnly, setOvertimeOnly] = useState(false);
 
   /*
    * `null` while the range reads backwards, which stops a half-typed date being sent to
@@ -208,14 +215,14 @@ export default function EmployeeAttendancePage() {
   );
 
   const counts = useMemo(() => tallyByStatus(data?.rows ?? []), [data]);
-  /** Whether this period contains any overtime at all — see the column below. */
-  const anyOvertime = useMemo(
-    () => (data?.rows ?? []).some((row) => (row.overtimeMinutes ?? 0) > 0),
-    [data],
-  );
+  /** Counted before its own filter and after every other — see the owner's copy. */
+  const overtimeCount = useMemo(() => tallyOvertime(data?.rows ?? []), [data]);
   const rows = useMemo(
-    () => (data?.rows ?? []).filter((row) => matchesStatus(statuses, row.dayStatus)),
-    [data, statuses],
+    () =>
+      (data?.rows ?? [])
+        .filter((row) => matchesStatus(statuses, row.dayStatus))
+        .filter((row) => !overtimeOnly || hasOvertime(row)),
+    [data, statuses, overtimeOnly],
   );
 
   /**
@@ -366,6 +373,7 @@ export default function EmployeeAttendancePage() {
           }
         />
         <StatusFilter selected={statuses} onChange={setStatuses} counts={counts} />
+        <OvertimeFilter active={overtimeOnly} onChange={setOvertimeOnly} count={overtimeCount} />
       </div>
 
       <div className="overflow-hidden rounded-card border border-line bg-surface">
@@ -389,11 +397,16 @@ export default function EmployeeAttendancePage() {
                 {/* HH:MM in the heading, so 08:30 is not read as half past eight. */}
                 <th scope="col" className="px-4 py-2.5">Hrs (h:m)</th>
                 {/*
-                  ONLY WHEN THERE IS SOME. This is a person's own record, and a column of
-                  dashes down every month tells them nothing except that a feature exists.
-                  It appears on the months where it means something.
+                  ALWAYS, and named the same word the owner's table uses.
+                  
+                  It began as a column that appeared only in months that had some, on the
+                  reasoning that a column of dashes says nothing. That was wrong for the
+                  person whose record it is: a column that comes and goes cannot be looked
+                  FOR, and "was I paid for that evening" is a question somebody asks about
+                  a month that turns out to have none. An empty column answers it; a
+                  missing one reads as a missing feature.
                 */}
-                {anyOvertime && <th scope="col" className="px-4 py-2.5">Overtime</th>}
+                <th scope="col" className="px-4 py-2.5">OverTime</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
@@ -441,8 +454,7 @@ export default function EmployeeAttendancePage() {
                   <td className="px-4 py-3 text-ink3">
                     {formatWorkedHours(row.workedMinutes)}
                   </td>
-                  {anyOvertime && (
-                    <td className="px-4 py-3 text-ink3">
+                  <td className="px-4 py-3 text-ink3">
                       {row.overtimeMinutes ? (
                         <>
                           {formatWorkedHours(row.overtimeMinutes)}
@@ -461,8 +473,7 @@ export default function EmployeeAttendancePage() {
                       ) : (
                         <span className="text-ink3">—</span>
                       )}
-                    </td>
-                  )}
+                  </td>
                 </tr>
               ))}
             </tbody>

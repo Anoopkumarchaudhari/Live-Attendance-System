@@ -3,8 +3,18 @@
 import { useState } from "react";
 import { Drawer } from "../ui/Drawer";
 import { useAlert } from "../ui/AlertDialog";
-import { authedFetch } from "../../lib/useApi";
-import { formatDate, instantFromLocalTime, timeInZone, weekdayName } from "../../lib/dates";
+import { authedFetch, formatTime } from "../../lib/useApi";
+/*
+ * `formatTime` for anything DISPLAYED and `instantFromLocalTime` for what is typed in.
+ *
+ * It was `timeInZone`, which renders 24-hour with no suffix — so this panel printed
+ * "Checked in 12:43" beside a table reading "12:04 PM", and 12:43 could as easily have
+ * been twenty to one in the morning. useApi.ts explains why every other column in the
+ * product is 12-hour: these are read by staff, and "16:15" is a subtraction before it is
+ * a time. A panel whose entire subject is WHAT TIME SOMEBODY LEFT is the last place to
+ * use the ambiguous one.
+ */
+import { formatDate, instantFromLocalTime, weekdayName } from "../../lib/dates";
 import type { AttendanceRow } from "./AttendanceTable";
 
 /**
@@ -76,6 +86,19 @@ export function ReviewQueue({
 }) {
   const [asking, setAsking] = useState<ReviewRow | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  /**
+   * COLLAPSED UNTIL ASKED FOR.
+   *
+   * Expanded, this sat above the table at four or five lines PER DAY — on a Monday after
+   * a long weekend that is the whole first screen, and the attendance table this page
+   * exists for was pushed off the bottom. The count is the part that has to be seen; the
+   * rows are what somebody opens when they have a minute to answer them.
+   *
+   * It does not persist. A queue that remembered it was collapsed would be a queue that
+   * quietly stopped being seen after the first time somebody closed it, which is the one
+   * failure mode a work list may not have.
+   */
+  const [open, setOpen] = useState(false);
   const alert = useAlert();
 
   /*
@@ -117,23 +140,48 @@ export function ReviewQueue({
         aria-label="Days needing a decision"
         className="rounded-card border border-warn/40 bg-warn-soft/12"
       >
-        <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-warn/25 px-4 py-3">
-          <h2 className="font-display text-h1 font-bold uppercase tracking-[0.04em] text-brand-ink">
-            {pending.length === 1
-              ? "1 day needs a decision"
-              : `${pending.length} days need a decision`}
-          </h2>
+        {/*
+          THE WHOLE HEADER IS THE BUTTON, not a chevron at the end of it. The count is the
+          thing somebody is reaching for, and a control whose hit area is smaller than the
+          sentence describing it is one people miss on a phone.
+        */}
+        <button
+          type="button"
+          onClick={() => setOpen((was) => !was)}
+          aria-expanded={open}
+          aria-controls="review-queue"
+          className="flex w-full flex-wrap items-baseline justify-between gap-2 px-4 py-3 text-left"
+        >
+          <span className="flex items-baseline gap-2">
+            <span aria-hidden="true" className="text-label text-warn">
+              {open ? "▾" : "▸"}
+            </span>
+            <span className="font-display text-h1 font-bold uppercase tracking-[0.04em] text-brand-ink">
+              {pending.length === 1
+                ? "1 day needs a decision"
+                : `${pending.length} days need a decision`}
+            </span>
+          </span>
           {/*
             Said once, at the top, rather than beside every row: it is the same sentence
             for all of them and it is the thing that makes the queue safe to leave alone
             for a day. Nobody is losing pay while it sits here.
-          */}
-          <p className="text-label text-ink2">
-            Everyone keeps a full day meanwhile. Nothing extra is paid until you say so.
-          </p>
-        </header>
 
-        <ul className="divide-y divide-warn/20">
+            It stays visible while COLLAPSED, deliberately — it is the sentence that makes
+            an unopened queue safe to leave, so hiding it behind the very control somebody
+            has not pressed would defeat it.
+          */}
+          <span className="text-label text-ink2">
+            {open
+              ? "Everyone keeps a full day meanwhile. Nothing extra is paid until you say so."
+              : "Nobody is losing pay meanwhile. Open to answer."}
+          </span>
+        </button>
+
+        <ul
+          id="review-queue"
+          className={`divide-y divide-warn/20 border-t border-warn/25 ${open ? "" : "hidden"}`}
+        >
           {pending.map((row) => {
             const reason = REASON_LABEL[row.reviewReason ?? ""] ?? {
               title: "Needs a look",
@@ -157,7 +205,7 @@ export function ReviewQueue({
                   {row.firstIn ? (
                     <>
                       Checked in{" "}
-                      <span className="tnum">{timeInZone(row.firstIn, timezone)}</span>.{" "}
+                      <span className="tnum">{formatTime(row.firstIn, timezone)}</span>.{" "}
                     </>
                   ) : null}
                   {reason.detail}
@@ -172,7 +220,7 @@ export function ReviewQueue({
                   <p className="mt-2 rounded-ctl border border-line bg-surface px-3 py-2 text-label text-ink2">
                     They say they left at{" "}
                     <span className="tnum font-medium text-ink">
-                      {timeInZone(row.claim?.lastOut ?? "", timezone)}
+                      {formatTime(row.claim?.lastOut ?? null, timezone)}
                     </span>
                     {row.claim?.note ? <> — “{row.claim.note}”</> : null}
                   </p>
@@ -343,7 +391,7 @@ function WorkedUntilDrawer({
           {row?.firstIn ? (
             <>
               Checked in at{" "}
-              <span className="tnum">{timeInZone(row.firstIn, timezone)}</span>. What time
+              <span className="tnum">{formatTime(row.firstIn, timezone)}</span>. What time
               did they finish?
             </>
           ) : (

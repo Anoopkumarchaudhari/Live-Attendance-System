@@ -84,6 +84,15 @@ async function drainPunch(input: {
   /** Outside the geofence — the 02:00 tap from somebody's bed. */
   flagged?: boolean;
   userId?: string;
+  /**
+   * The week-off days FROZEN ONTO THIS PUNCH.
+   *
+   * On the payload rather than read from `attendance_rules`, because that is how the
+   * product works: derivation uses the snapshot the punch carried (invariant 4), so a
+   * test that changed the live rules and expected the day to follow would be asserting
+   * something the system deliberately does not do.
+   */
+  weekOffDays?: number[];
 }): Promise<void> {
   const payload: PunchRecordPayload = {
     userId: input.userId ?? staffId,
@@ -102,7 +111,7 @@ async function drainPunch(input: {
     source: 'test',
     clientEventId: randomUUID(),
     rulesSnapshot: {
-      weekOffDays: [],
+      weekOffDays: input.weekOffDays ?? [],
       halfDayAfter: '09:15',
       absentAfter: '13:00',
       minFullDayMinutes: 480,
@@ -501,6 +510,39 @@ describe('the night sweep', () => {
   });
 
   /**
+   * A WEEK-OFF IS CLOSED AND NOT ASKED ABOUT, and this is the case the first version got
+   * wrong in a way that was visible on screen: the queue announced "recorded as a normal
+   * full day" next to a table row reading Week off, and the row showed a tidy eight hours
+   * nobody had worked.
+   *
+   * Nothing the owner could answer would change a week-off — it is paid as a full day
+   * whatever the hours, and overtime on it is zero by derivation. So the shift is ended,
+   * because a row cannot stay `live` for ever, and that is all that happens.
+   */
+  it('closes a shift on a week-off without inventing hours or asking', async () => {
+    await clearDays();
+    // Sunday. The fixture clears week_off_days, so it is set for this case only.
+    const sunday = '2026-07-26';
+    await drainPunch({
+      workDate: sunday,
+      punchType: 'in',
+      punchedAt: ist(sunday, '12:00'),
+      weekOffDays: [0],
+    });
+    expect((await daysFor())[0]?.day_status).toBe('weekend');
+
+    await sweep(ist(shift(sunday, 1), '05:00'));
+
+    const [day] = await daysFor();
+    expect(day?.live_status).toBe('checked_out');
+    // No invented hours, and no question.
+    expect(day?.worked_minutes).toBe(0);
+    expect(day?.review_reason).toBeNull();
+    expect(day?.auto_closed_at).not.toBeNull();
+    expect(new Date(String(day?.last_out)).toISOString()).toBe(ist(sunday, '12:00'));
+  });
+
+  /**
    * A DAY LEFT OPEN THROUGH AN OUTAGE IS STILL REPAIRED. The sweep matches on the state of
    * the row rather than on the calendar, so a server that was down at 04:00 mends the day
    * on its next tick instead of leaving a shift open for ever.
@@ -680,6 +722,85 @@ describe('the owner settling an unfinished day', () => {
     );
     expect(edit[0]?.edited_by).toBeTruthy();
     expect(edit[0]?.edit_reason).toMatch(/employee/i);
+  });
+
+  /**
+   * THE IN-APP HALF OF BOTH NOTIFICATIONS.
+   *
+   * Each direction already sends a push, and a push reaches a device that granted
+   * permission, was installed on iOS, and had signal — none of which is true of
+   * everybody, and the person who has to answer is whoever's day it is. So the question
+   * also lands on the strip above every page, and the answer lands on the owner's.
+   */
+  it('puts the question on the employee strip and the answer on the owner strip', async () => {
+    const day = await anUnfinishedDay();
+
+    // Nothing waiting on either of them yet.
+    const quiet = await h.inject({
+      method: 'GET',
+      url: '/api/me/notices',
+      headers: as(staffToken),
+    });
+    expect(quiet.json().checkoutAsk).toBeNull();
+
+    await h.inject({
+      method: 'POST',
+      url: `/api/owner/attendance/${day.id}/resolve`,
+      headers: as(ownerToken),
+      payload: { decision: 'ask' },
+    });
+
+    const asked = await h.inject({
+      method: 'GET',
+      url: '/api/me/notices',
+      headers: as(staffToken),
+    });
+    expect(asked.json().checkoutAsk).toMatchObject({
+      attendanceId: day.id,
+      workDate: day.work_date,
+    });
+    // And nothing on the owner's yet — asking is not answering.
+    const ownerQuiet = await h.inject({
+      method: 'GET',
+      url: '/api/me/notices',
+      headers: as(ownerToken),
+    });
+    expect(ownerQuiet.json().checkoutAnswers).toBe(0);
+
+    await h.inject({
+      method: 'POST',
+      url: `/api/me/attendance/${day.id}/checkout-claim`,
+      headers: as(staffToken),
+      payload: { lastOut: ist(shift(day.work_date, 1), '01:00') },
+    });
+
+    // The question is off the employee's strip and on the owner's.
+    const answered = await h.inject({
+      method: 'GET',
+      url: '/api/me/notices',
+      headers: as(staffToken),
+    });
+    expect(answered.json().checkoutAsk).toBeNull();
+
+    const ownerWaiting = await h.inject({
+      method: 'GET',
+      url: '/api/me/notices',
+      headers: as(ownerToken),
+    });
+    expect(ownerWaiting.json().checkoutAnswers).toBe(1);
+  });
+
+  /**
+   * An employee is told about their OWN day and nobody else's — the count on the owner's
+   * strip is an owner's view, and `self_or_owner` is what keeps it that way.
+   */
+  it('never shows one employee another employee question', async () => {
+    const mine = await h.inject({
+      method: 'GET',
+      url: '/api/me/notices',
+      headers: as(staffToken),
+    });
+    expect(mine.json().checkoutAnswers).toBe(0);
   });
 
   it('refuses an answer nobody asked for', async () => {

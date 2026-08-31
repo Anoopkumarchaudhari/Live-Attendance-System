@@ -1452,6 +1452,52 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         [today],
       );
 
+      /**
+       * "WHAT TIME DID YOU LEAVE?" — THE IN-APP HALF OF THE QUESTION.
+       *
+       * The ask already sends a push, and a push is the wrong thing to rely on alone:
+       * it reaches a device that granted notification permission, is installed on iOS,
+       * and had signal. None of those is true of everybody, and the one person who has to
+       * answer this is whoever's day it is.
+       *
+       * So it also lands here, on the strip that sits above every page in the console.
+       * The push is the nudge; this is the thing that cannot be missed.
+       *
+       * The RLS on checkout_claims does the scoping — `self_or_owner` means an employee
+       * sees their own — but `user_id = $1` is named anyway for the reason given at the
+       * top of this file: an owner is an employee of their own company, and
+       * `app_sees_all_users()` stops that policy narrowing for them.
+       */
+      const { rows: asked } = await client.query<{
+        attendance_id: string;
+        work_date: string;
+        first_in: string | null;
+      }>(
+        `SELECT c.attendance_id, c.work_date::text AS work_date, a.first_in
+           FROM checkout_claims c
+           JOIN attendance a ON a.id = c.attendance_id
+          WHERE c.user_id = $1 AND c.status = 'pending' AND c.claimed_out IS NULL
+          ORDER BY c.work_date DESC
+          LIMIT 1`,
+        [tenant.userId],
+      );
+
+      /**
+       * AND THE OTHER DIRECTION: somebody has answered, and the owner has to decide.
+       *
+       * A count rather than the rows, because the place to act on them is the Attendance
+       * screen's queue — this only has to say that there is something there. Owners only:
+       * an employee has nobody to decide about.
+       */
+      let answeredForOwner = 0;
+      if (tenant.role === 'owner') {
+        const { rows: answers } = await client.query<{ count: string }>(
+          `SELECT count(*)::text AS count FROM checkout_claims
+            WHERE status = 'pending' AND claimed_out IS NOT NULL`,
+        );
+        answeredForOwner = Number(answers[0]?.count ?? 0);
+      }
+
       /*
        * The top row is the strip's candidate ONLY IF IT IS URGENT. The ordering puts
        * urgent first, so a non-urgent row here means there is nothing urgent waiting —
@@ -1485,6 +1531,22 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           isPaid: row.is_paid,
           daysAway: Number(row.days_away),
         })),
+        /**
+         * A question addressed to THIS PERSON, outranking everything else on the strip.
+         *
+         * Deliberately NOT folded into `unread`: that number is the bell, the bell opens
+         * Notices, and this is answered on Attendance. A badge that leads somewhere the
+         * thing it counts is not is worse than no badge.
+         */
+        checkoutAsk: asked[0]
+          ? {
+              attendanceId: asked[0].attendance_id,
+              workDate: asked[0].work_date,
+              firstIn: asked[0].first_in ? new Date(asked[0].first_in).toISOString() : null,
+            }
+          : null,
+        /** Answers waiting on the owner's decision. 0 for everybody else. */
+        checkoutAnswers: answeredForOwner,
       };
     });
   });

@@ -146,19 +146,51 @@ async function closeStale(
   fallbackFullDay: number,
 ): Promise<number> {
   const { rowCount } = await client.query(
+    /*
+     * TWO CLOSURES, AND WHICH ONE A DAY GETS DEPENDS ON WHETHER ITS LENGTH CAN MATTER.
+     *
+     * The first version gave every abandoned shift a full day's minutes and put every one
+     * of them in front of the owner. On a WORKING day that is right. On a week-off it was
+     * wrong twice over, and both were visible on the screen at once: the queue announced
+     * "it is recorded as a normal full day" beside a table row reading Week off, and the
+     * row itself showed a tidy 08:00 that nobody had worked.
+     *
+     * A week-off, a holiday and an approved leave are paid as full days whatever the
+     * hours (§5.5, and `full_days = present − half + paid_leave + week_offs + holidays`
+     * in payroll.service), and `deriveOvertime` returns zero for all three. So there is
+     * no answer the owner could give that would change anything — asking is noise, and
+     * the queue only works while it is short enough to be read.
+     *
+     * `present` and `half_day` are exactly the two statuses `deriveOvertime` accepts,
+     * which is not a coincidence: they are the days whose LENGTH is worth money.
+     */
     `UPDATE attendance a
-        SET last_out = a.first_in + make_interval(
-              mins => COALESCE((a.rules_snapshot->>'minFullDayMinutes')::int, $2::int)),
-            worked_minutes = COALESCE((a.rules_snapshot->>'minFullDayMinutes')::int, $2::int),
+        SET last_out = CASE
+              WHEN a.day_status IN ('present', 'half_day')
+                THEN a.first_in + make_interval(
+                       mins => COALESCE((a.rules_snapshot->>'minFullDayMinutes')::int, $2::int))
+              -- A day nobody is paid by the hour for gets no invented hours. Closing it AT
+              -- the check-in is the honest statement that we do not know when they left.
+              ELSE a.first_in
+            END,
+            worked_minutes = CASE
+              WHEN a.day_status IN ('present', 'half_day')
+                THEN COALESCE((a.rules_snapshot->>'minFullDayMinutes')::int, $2::int)
+              ELSE 0
+            END,
             live_status = 'checked_out',
             -- ZERO, ALWAYS, WHATEVER THE SPAN LOOKS LIKE. The end of this day was
             -- invented by a job; a number derived from an invented time is not evidence
             -- of anything and must never become money.
             overtime_minutes = 0,
             overtime_approved = false,
-            -- A question the owner has already settled is not asked again.
-            review_reason = CASE WHEN a.resolved_at IS NOT NULL
-                                 THEN a.review_reason ELSE 'no_checkout' END,
+            -- A question the owner has already settled is not asked again — and a day
+            -- whose answer could not change anything is never asked in the first place.
+            review_reason = CASE
+              WHEN a.resolved_at IS NOT NULL THEN a.review_reason
+              WHEN a.day_status IN ('present', 'half_day') THEN 'no_checkout'
+              ELSE a.review_reason
+            END,
             auto_closed_at = now(),
             updated_at = now()
       WHERE a.live_status = 'live'

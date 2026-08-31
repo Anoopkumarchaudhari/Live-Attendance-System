@@ -330,9 +330,13 @@ export function AttendanceTable({
                 Hrs (h:m)
               </th>
               {/* Beside the hours it is derived from, not at the far end of the row: the
-                  two are read together or not at all. */}
+                  two are read together or not at all.
+
+                  SPELLED OUT rather than "OT". The abbreviation is obvious to whoever
+                  built the screen and to nobody reading it for the first time, and this
+                  column decides money. */}
               <th scope="col" className="px-4 py-3 text-right font-medium">
-                OT
+                OverTime
               </th>
               {showReason && (
                 <th scope="col" className="px-4 py-3 font-medium">
@@ -404,6 +408,23 @@ export function AttendanceTable({
                   </td>
                   <td className="tnum px-4 py-3 text-ink2">
                     {formatTime(row.lastOut)}
+                    {/*
+                      A CHECK-OUT NOBODY MADE SAYS SO, and until this it did not.
+                      `autoClosed` was carried on the row and rendered nowhere, so a time
+                      the night sweep invented sat in this column looking exactly like one
+                      a person recorded — 08:04 PM, tidy, and never pressed by anybody.
+                      "This time came from a job" is precisely the provenance somebody
+                      disputing a payslip is entitled to, and the column it belongs in is
+                      the one holding the time.
+                    */}
+                    {row.autoClosed && (
+                      <span
+                        className="block font-sans text-label font-normal text-warn"
+                        title="Nobody checked out. The night sweep ended this day."
+                      >
+                        auto
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     {isDayStatus(row.dayStatus) ? (
@@ -509,7 +530,13 @@ export function AttendanceTable({
                     {formatTime(row.firstIn)}
                     {" – "}
                     {row.lastOut ? (
-                      formatTime(row.lastOut)
+                      /* The same marker as the desktop column — see the note there. */
+                      <>
+                        {formatTime(row.lastOut)}
+                        {row.autoClosed && (
+                          <span className="ml-1 text-label text-warn">auto</span>
+                        )}
+                      </>
                     ) : (
                       <span className="text-ink3">still in</span>
                     )}

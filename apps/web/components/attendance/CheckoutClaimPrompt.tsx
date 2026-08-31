@@ -2,8 +2,9 @@
 
 import { useState } from 'react';
 import { useAlert } from '../ui/AlertDialog';
-import { authedFetch } from '../../lib/useApi';
-import { formatDate, instantFromLocalTime, timeInZone, weekdayName } from '../../lib/dates';
+import { authedFetch, formatTime } from '../../lib/useApi';
+// 12-hour for anything displayed — see the note in ReviewQueue.
+import { formatDate, instantFromLocalTime, weekdayName } from '../../lib/dates';
 
 /**
  * "WHAT TIME DID YOU LEAVE?" — the employee's half of the unfinished day.
@@ -80,7 +81,7 @@ export function CheckoutClaimPrompt({
         {firstIn ? (
           <>
             {' '}
-            — you checked in at <span className="tnum">{timeInZone(firstIn, timezone)}</span>
+            — you checked in at <span className="tnum">{formatTime(firstIn, timezone)}</span>
           </>
         ) : null}
         . Your employer has asked when you finished.

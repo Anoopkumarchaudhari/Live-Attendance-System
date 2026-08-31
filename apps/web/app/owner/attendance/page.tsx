@@ -45,6 +45,11 @@ import {
 import { PrintSheet } from "../../../components/console/PrintSheet";
 import { GroupByFilter } from "../../../components/console/GroupByFilter";
 import {
+  OvertimeFilter,
+  hasOvertime,
+  tallyOvertime,
+} from "../../../components/console/OvertimeFilter";
+import {
   flattenGroups,
   groupAttendance,
   rowUnit,
@@ -107,6 +112,8 @@ export default function AttendancePage() {
    * impossible, since a server returning only matches cannot say how many it left out.
    */
   const [statuses, setStatuses] = useState<Set<string>>(() => new Set());
+  /** Narrow to the days that earned extra hours. Off is "not filtered", like the chips. */
+  const [overtimeOnly, setOvertimeOnly] = useState(false);
   const [employeeId, setEmployeeId] = useState<string>(ALL_EMPLOYEES);
   /**
    * How the surviving rows are ARRANGED — a different question from which rows there
@@ -209,10 +216,21 @@ export default function AttendancePage() {
   );
 
   const counts = useMemo(() => tallyByStatus(byEmployee), [byEmployee]);
+  /*
+   * COUNTED BEFORE ITS OWN FILTER AND AFTER EVERY OTHER, exactly as the day chips are:
+   * the number beside the chip has to say how many rows ticking it WOULD leave, which is
+   * a question about the set it is applied to rather than about the set it produces.
+   */
+  const overtimeCount = useMemo(() => tallyOvertime(byEmployee), [byEmployee]);
 
   const rows = useMemo(
-    () => byEmployee.filter((row) => matchesStatus(statuses, row.dayStatus)),
-    [byEmployee, statuses],
+    () =>
+      byEmployee
+        .filter((row) => matchesStatus(statuses, row.dayStatus))
+        // AND, not OR: "Present + OverTime" is present days that ran long, which is the
+        // question somebody reconciling a month's extra hours is actually asking.
+        .filter((row) => !overtimeOnly || hasOvertime(row)),
+    [byEmployee, statuses, overtimeOnly],
   );
 
   const downloadUnit = useMemo(() => rowUnit(rows), [rows]);
@@ -459,6 +477,9 @@ export default function AttendancePage() {
             the second says how to arrange them. */}
         <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
           <StatusFilter selected={statuses} onChange={setStatuses} counts={counts} />
+          {/* Beside the day chips and narrowing WITH them — see the note in the component
+              for why overtime is not one of them. */}
+          <OvertimeFilter active={overtimeOnly} onChange={setOvertimeOnly} count={overtimeCount} />
           <GroupByFilter value={groupBy} onChange={setGroupBy} />
         </div>
       </div>

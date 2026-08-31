@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { authedFetch } from "../../lib/useApi";
 import { formatDate, weekdayName } from "../../lib/dates";
 
@@ -47,6 +48,17 @@ export interface Notices {
     /** 0 today, 1 tomorrow, 2 the day after. Counted in the company's calendar. */
     daysAway: number;
   }[];
+  /**
+   * "What time did you leave?" — a question this person's employer has asked and they
+   * have not answered. Null for everybody else, which is almost always.
+   */
+  checkoutAsk?: {
+    attendanceId: string;
+    workDate: string;
+    firstIn: string | null;
+  } | null;
+  /** Answers waiting on the OWNER's decision. 0 for an employee. */
+  checkoutAnswers?: number;
 }
 
 /**
@@ -74,6 +86,8 @@ export function NoticeBanner({
 
   const announcement = data?.announcement ?? null;
   const holidays = data?.holidays ?? [];
+  const asked = data?.checkoutAsk ?? null;
+  const answers = data?.checkoutAnswers ?? 0;
 
   const markRead = async () => {
     if (!announcement) return;
@@ -93,6 +107,79 @@ export function NoticeBanner({
       setDismissing(false);
     }
   };
+
+  /**
+   * A QUESTION ADDRESSED TO THIS PERSON OUTRANKS EVERYTHING ELSE ON THE STRIP.
+   *
+   * The other two are broadcasts — a notice to the company, a holiday everybody shares.
+   * This one names one person, somebody is waiting on their answer, and it is the only
+   * thing here that stops being true because THEY did something. A festival on Friday can
+   * wait a page.
+   *
+   * It is also the reliable half of the notification: the ask sends a push, and a push
+   * reaches a device that granted permission, was installed on iOS, and had signal. This
+   * is the copy that cannot be missed.
+   */
+  if (asked) {
+    return (
+      <aside
+        role="status"
+        aria-label="A question about your attendance"
+        className="mb-5 border-y-2 border-warn bg-warn-soft/12 print:hidden"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <p className="font-display text-body font-bold uppercase tracking-[0.08em] text-warn">
+              What time did you leave?
+            </p>
+            <p className="mt-1 text-body text-ink2">
+              Your employer has asked about{" "}
+              <span className="tnum font-medium text-ink">
+                {formatDate(asked.workDate)}, {weekdayName(asked.workDate)}
+              </span>
+              . Nothing changes on your record until you answer.
+            </p>
+          </div>
+          {/*
+            A LINK, NOT A FORM. The form is on the attendance screen where the day itself
+            is, and a second copy of it here would be a second place for the same answer to
+            be typed differently.
+          */}
+          <Link href="/employee/attendance" className="btn btn-primary btn-sm shrink-0">
+            Answer
+          </Link>
+        </div>
+      </aside>
+    );
+  }
+
+  /**
+   * AND THE OTHER DIRECTION. Somebody answered; the owner has to accept or reject it, and
+   * until they do the employee's record still says what the night sweep guessed.
+   */
+  if (answers > 0) {
+    return (
+      <aside
+        role="status"
+        aria-label="Leaving times waiting on you"
+        className="mb-5 border-y-2 border-warn bg-warn-soft/12 print:hidden"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="min-w-0">
+            <p className="font-display text-body font-bold uppercase tracking-[0.08em] text-warn">
+              {answers === 1 ? "Somebody said when they left" : `${answers} people said when they left`}
+            </p>
+            <p className="mt-1 text-body text-ink2">
+              Their record stays as it is until you accept or reject the time.
+            </p>
+          </div>
+          <Link href="/owner/attendance" className="btn btn-primary btn-sm shrink-0">
+            Review
+          </Link>
+        </div>
+      </aside>
+    );
+  }
 
   if (announcement) {
     return (
