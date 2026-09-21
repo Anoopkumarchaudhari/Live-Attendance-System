@@ -26,8 +26,12 @@ services:
 
   # Stands in for Cloudflare R2. Both speak S3, so the same @aws-sdk/client-s3 code
   # and the same presigned-PUT flow work against either.
+  #
+  # From quay.io, not Docker Hub: MinIO withdrew `minio/minio` and `minio/mc` from the
+  # Hub, so the short names now fail with "pull access denied" on any machine that does
+  # not already have them cached — which is every fresh install.
   minio:
-    image: minio/minio:latest
+    image: quay.io/minio/minio:latest
     container_name: liveattendance-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -48,7 +52,7 @@ services:
   # Creates the private bucket once, then exits. The bucket stays private: photos are
   # served through 5-minute signed URLs, never public reads.
   minio-init:
-    image: minio/mc:latest
+    image: quay.io/minio/mc:latest
     depends_on:
       minio:
         condition: service_healthy

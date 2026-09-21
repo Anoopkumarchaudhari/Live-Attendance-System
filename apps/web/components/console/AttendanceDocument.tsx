@@ -26,8 +26,11 @@ export interface AttendanceDocumentData {
   company: { name: string; companyCode: string; logoUrl: string | null };
   period: { from: string; to: string };
   rows: readonly ExportableAttendanceRow[];
-  /** Set on the owner's export when one person was picked; null for the whole roster. */
+  /** Set on the owner's export when people were picked — a name, a few names, or a
+      count; null for the whole roster. */
   employeeName: string | null;
+  /** How many people that line names, so it can read "Employees" when it is several. */
+  employeeCount?: number;
   /** The status keys that were ticked, raw. Empty means nothing was narrowed. */
   statuses: readonly string[];
   timezone: string;
@@ -234,7 +237,8 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
           )}
           {data.employeeName && (
             <span>
-              Employee: <strong>{data.employeeName}</strong>
+              {(data.employeeCount ?? 1) > 1 ? "Employees" : "Employee"}:{" "}
+              <strong>{data.employeeName}</strong>
             </span>
           )}
           <span className="inline-flex flex-wrap items-center gap-1.5">

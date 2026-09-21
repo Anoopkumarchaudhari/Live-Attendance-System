@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
 import { formatDate } from '../../../lib/dates';
 import { Card, Skeleton } from '../../../components/ui/primitives';
@@ -11,6 +11,11 @@ import {
   periodQuery,
   isQueryablePeriod,
 } from '../../../components/console/PeriodFilter';
+import {
+  EmployeeFilter,
+  matchesEmployee,
+  type FilterableEmployee,
+} from '../../../components/console/EmployeeFilter';
 import {
   SalaryMonthCard,
   SalarySummary,
@@ -88,6 +93,32 @@ export default function OwnerSalaryPage() {
   );
   const alert = useOptionalAlert();
 
+  /**
+   * Whose pay to show. Empty is "everybody" — the same state model as the attendance
+   * screen's picker, and the same control.
+   *
+   * The table is narrowed HERE, over rows already fetched; only the download sends the
+   * ids on, because its grand totals are money and are summed where Decimal lives.
+   */
+  const [employeeIds, setEmployeeIds] = useState<Set<string>>(() => new Set());
+
+  /*
+   * The picker's list is the ROSTER, removed people included, not this period's rows —
+   * see EmployeeFilter. Built from the rows it would lose anybody who left before the
+   * period on screen, and a tick placed in March would vanish from the control in April
+   * while still quietly narrowing the table. Silent: a payroll that loaded fine should
+   * not raise a dialog because a filter's option list did not.
+   */
+  const roster = useApi<{ employees: FilterableEmployee[] }>(
+    '/owner/employees?includeRemoved=true',
+    { silent: true },
+  );
+
+  const visible = useMemo(
+    () => (data?.employees ?? []).filter((person) => matchesEmployee(employeeIds, person.id)),
+    [data, employeeIds],
+  );
+
   useEffect(() => {
     if (!period && data) setPeriod(monthPeriod(data.period.from.slice(0, 7)));
   }, [data, period]);
@@ -109,16 +140,24 @@ export default function OwnerSalaryPage() {
     if (!isQueryablePeriod(period) || !period) return;
     setPreparing(true);
     try {
+      /*
+       * THE DOCUMENT IS WHAT THE TABLE IS SHOWING. A register that ignored the ticks
+       * would hand over the whole company's pay to somebody who asked for two people's,
+       * which is the worst way for a filter to be wrong. The ids go to the server rather
+       * than being applied to the response — see the route for why the totals are not
+       * re-added here.
+       */
+      const only = employeeIds.size > 0 ? `&employees=${[...employeeIds].join(',')}` : '';
       setPayroll(
         await authedFetch<PayrollExport>(
-          `/owner/salary/export?from=${period.from}&to=${period.to}`,
+          `/owner/salary/export?from=${period.from}&to=${period.to}${only}`,
         ),
       );
     } catch (err) {
       setPreparing(false);
       alert?.showError(err, { onRetry: () => void downloadPayroll() });
     }
-  }, [period, alert]);
+  }, [period, employeeIds, alert]);
 
   /**
    * Print once the document is on the page, and take it back down afterwards.
@@ -218,20 +257,47 @@ export default function OwnerSalaryPage() {
                * without a sentence explaining it.
                */
               actions={
-                <button
-                  type="button"
-                  onClick={() => void downloadPayroll()}
-                  disabled={preparing}
-                  className="btn btn-primary shrink-0"
-                >
-                  {preparing ? 'Preparing…' : downloadLabel(period)}
-                </button>
+                <>
+                  <EmployeeFilter
+                    employees={roster.data?.employees ?? []}
+                    selected={employeeIds}
+                    onChange={setEmployeeIds}
+                    loading={roster.loading && !roster.data}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void downloadPayroll()}
+                    /*
+                     * Dead when the ticks leave nobody in this period. An unfiltered
+                     * empty roster still prints — "nobody was on the roster in March" is
+                     * a thing to file — but an empty sheet produced by a filter is a
+                     * mistake, and the message under the table says how to undo it.
+                     */
+                    disabled={preparing || (employeeIds.size > 0 && visible.length === 0)}
+                    className="btn btn-primary shrink-0"
+                  >
+                    {preparing
+                      ? 'Preparing…'
+                      : employeeIds.size > 0
+                        ? // Narrowed, the button says so: it is the last place to notice
+                          // that the file is some of the roster before it is one.
+                          `${downloadLabel(period)} (${visible.length} of ${data.employees.length})`
+                        : downloadLabel(period)}
+                  </button>
+                </>
               }
             />
           )}
         </header>
 
-        <Card title="Payroll" meta={`${data.employees.length} on the roster`}>
+        <Card
+          title="Payroll"
+          meta={
+            employeeIds.size > 0
+              ? `${visible.length} of ${data.employees.length} on the roster`
+              : `${data.employees.length} on the roster`
+          }
+        >
         {/* The table scrolls inside its own container so the page body never does.
             `min-w` is what makes it actually scroll: without it five columns squeeze
             into a 390px screen and every money figure wraps mid-number. */}
@@ -247,7 +313,7 @@ export default function OwnerSalaryPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
-              {data.employees.map((person) => (
+              {visible.map((person) => (
                 <tr
                   key={person.id}
                   className="cursor-pointer transition-colors duration-micro hover:bg-raised"
@@ -284,8 +350,14 @@ export default function OwnerSalaryPage() {
           </table>
         </div>
 
-        {data.employees.length === 0 && (
-          <p className="px-4 py-6 text-body text-ink3">Nobody is on the roster yet.</p>
+        {/* "Nothing matches" and "nothing there" are different answers, and only one of
+            them is fixed by changing a filter. */}
+        {visible.length === 0 && (
+          <p className="px-4 py-6 text-body text-ink3">
+            {data.employees.length === 0
+              ? 'Nobody is on the roster yet.'
+              : 'Nobody you picked was on the roster in this period. Choose “All employees” to see everyone.'}
+          </p>
         )}
         </Card>
       </div>

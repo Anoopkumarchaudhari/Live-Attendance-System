@@ -1295,6 +1295,51 @@ describe('salary export', () => {
     expect(res.statusCode).toBe(400);
     expect(res.json().error.code).toBe('BAD_PERIOD');
   });
+
+  /**
+   * The tick boxes on the salary screen. The register must list exactly the people
+   * picked, and its totals must be THEIR totals — a sheet of two people carrying the
+   * whole company's grand total is worse than no filter at all.
+   */
+  it('narrows to the employees asked for, totals included', async () => {
+    const everyone = (
+      await h.inject({
+        method: 'GET',
+        url: '/api/owner/salary/export?period=2026-07',
+        headers: auth(),
+      })
+    ).json() as ExportBody;
+    const picked = everyone.employees[0];
+    expect(picked, 'the fixture roster is empty').toBeDefined();
+    if (!picked) return;
+
+    const res = await h.inject({
+      method: 'GET',
+      url: `/api/owner/salary/export?period=2026-07&employees=${picked.employee.id}`,
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const body = res.json() as ExportBody;
+    expect(body.employees.map((r) => r.employee.id)).toEqual([picked.employee.id]);
+    expect(body.totals.headcount).toBe(1);
+    expect(Number(body.totals.grossEarned)).toBeCloseTo(Number(picked.totals.grossEarned), 2);
+    if (picked.totals.payable === null) expect(body.totals.payable).toBeNull();
+    else expect(Number(body.totals.payable)).toBeCloseTo(Number(picked.totals.payable), 2);
+    expect(body.totals.unexplained).toBe(
+      picked.exceptions.filter((day) => day.reason === null).length,
+    );
+  });
+
+  it('refuses an employee filter that is not a list of ids', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary/export?period=2026-07&employees=everyone',
+      headers: auth(),
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('VALIDATION_FAILED');
+  });
 });
 
 /**

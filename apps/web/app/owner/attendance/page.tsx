@@ -21,8 +21,10 @@ import {
   tallyByStatus,
 } from "../../../components/console/StatusFilter";
 import {
-  ALL_EMPLOYEES,
   EmployeeFilter,
+  chosenEmployees,
+  describeEmployees,
+  matchesEmployee,
   type FilterableEmployee,
 } from "../../../components/console/EmployeeFilter";
 import { Drawer } from "../../../components/ui/Drawer";
@@ -114,7 +116,8 @@ export default function AttendancePage() {
   const [statuses, setStatuses] = useState<Set<string>>(() => new Set());
   /** Narrow to the days that earned extra hours. Off is "not filtered", like the chips. */
   const [overtimeOnly, setOvertimeOnly] = useState(false);
-  const [employeeId, setEmployeeId] = useState<string>(ALL_EMPLOYEES);
+  /** The ticked people. Empty is "everybody", the same state model as `statuses`. */
+  const [employeeIds, setEmployeeIds] = useState<Set<string>>(() => new Set());
   /**
    * How the surviving rows are ARRANGED — a different question from which rows there
    * are, which is why it is a separate control rather than another filter.
@@ -172,7 +175,7 @@ export default function AttendancePage() {
    * counted: it arranges rows, it does not remove any.
    */
   const activeFilters =
-    (employeeId === ALL_EMPLOYEES ? 0 : 1) + (statuses.size > 0 ? 1 : 0);
+    (employeeIds.size > 0 ? 1 : 0) + (statuses.size > 0 ? 1 : 0);
 
   const [editing, setEditing] = useState<AttendanceRow | null>(null);
   /** Which day's reason is being written. Separate from `editing` — see ReasonDrawer. */
@@ -209,10 +212,8 @@ export default function AttendancePage() {
    */
   const byEmployee = useMemo(
     () =>
-      (data?.rows ?? []).filter(
-        (row) => employeeId === ALL_EMPLOYEES || row.userId === employeeId,
-      ),
-    [data, employeeId],
+      (data?.rows ?? []).filter((row) => matchesEmployee(employeeIds, row.userId)),
+    [data, employeeIds],
   );
 
   const counts = useMemo(() => tallyByStatus(byEmployee), [byEmployee]);
@@ -252,7 +253,10 @@ export default function AttendancePage() {
    * having — an export that quietly ignored the status chips would be wrong in a way
    * nobody checks until they have already sent it to somebody.
    */
-  const chosenEmployee = roster.data?.employees.find((e) => e.id === employeeId) ?? null;
+  const chosen = useMemo(
+    () => chosenEmployees(roster.data?.employees ?? [], employeeIds),
+    [roster.data, employeeIds],
+  );
 
   const downloadCsvFile = useCallback(() => {
     if (!data) return;
@@ -261,7 +265,8 @@ export default function AttendancePage() {
       attendanceFilename({
         from: data.period.from,
         to: data.period.to,
-        employeeName: chosenEmployee?.name ?? null,
+        // One name, or a count: three names in a filename is a path nobody can read.
+        employeeName: describeEmployees(chosen, 1),
         statuses,
       }),
       attendanceCsv(orderedRows, {
@@ -269,7 +274,7 @@ export default function AttendancePage() {
         formatTime: (iso) => formatTime(iso, data.timezone),
       }),
     );
-  }, [data, chosenEmployee, statuses, orderedRows]);
+  }, [data, chosen, statuses, orderedRows]);
 
   /**
    * The PDF, via the browser's own "Save as PDF" — the same path the payslip and the
@@ -293,13 +298,14 @@ export default function AttendancePage() {
       // Flattened rows for the totals and the empty check; `groups` for the layout.
       rows: orderedRows,
       groups,
-      employeeName: chosenEmployee?.name ?? null,
+      employeeName: describeEmployees(chosen),
+      employeeCount: chosen.length,
       statuses: [...statuses],
       timezone: data.timezone,
       formatTime: (iso) => formatTime(iso, data.timezone),
       withEmployee: true,
     });
-  }, [data, profile.data, orderedRows, groups, chosenEmployee, statuses]);
+  }, [data, profile.data, orderedRows, groups, chosen, statuses]);
 
   /*
    * `afterprint` rather than the return of print(): the call blocks until the dialog
@@ -444,8 +450,9 @@ export default function AttendancePage() {
 
       {/*
         One panel, one toggle. `hidden lg:block` rather than unmounting: the controls
-        inside hold no state of their own, but re-mounting a <select> and seven checkboxes
-        on every open is work a phone does not need to do, and it would move focus.
+        inside hold no filter state of their own, but re-mounting the employee picker and
+        seven checkboxes on every open is work a phone does not need to do, and it would
+        move focus.
       */}
       <div
         id="attendance-filters"
@@ -466,8 +473,8 @@ export default function AttendancePage() {
           actions={
             <EmployeeFilter
               employees={roster.data?.employees ?? []}
-              value={employeeId}
-              onChange={setEmployeeId}
+              selected={employeeIds}
+              onChange={setEmployeeIds}
               loading={roster.loading && !roster.data}
             />
           }

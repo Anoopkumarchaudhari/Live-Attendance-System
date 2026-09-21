@@ -24,6 +24,7 @@ import {
   LeaveDecisionRequest,
   PhotoChangeDecisionRequest,
   RulesUpdateRequest,
+  Uuid,
 } from '@liveattendance/shared';
 
 import { AppError } from '../plugins/errorHandler.plugin.js';
@@ -890,10 +891,21 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
    * register that says "4 half days" answers the accountant's question and none of the
    * employee's; the same figure broken into four dates with a line of explanation
    * against each is the thing an owner can actually be asked about a month later.
+   *
+   * `?employees=<id>,<id>` NARROWS IT TO THE PEOPLE TICKED ON THE SCREEN. Here rather
+   * than in the browser, which already holds every row, because the grand totals are
+   * money: re-adding them client-side would be a second implementation of the sum in
+   * floating point, beside a first one that is careful to use Decimal. Absent or empty
+   * means the whole roster. It can only ever narrow — the ids are an extra condition on
+   * the same tenant-scoped roster query, never a way to name somebody outside it.
    */
   fastify.get('/owner/salary/export', owner, async (req) => {
     const { tenant, company } = context(req);
-    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, localDateFor(company.timezone));
+    const query = req.query as Record<string, string | undefined>;
+    const { from, to } = resolveSalaryRange(query, localDateFor(company.timezone));
+    const only = query.employees
+      ? query.employees.split(',').map((id) => Uuid.parse(id))
+      : null;
 
     return fastify.withTenant(tenant, async (client) => {
       const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
@@ -911,8 +923,9 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         // reads as a different set of people.
         `SELECT id, name, employee_code, department, joining_date::text AS joining_date
            FROM users WHERE ${activeDuringPeriod(1)}
+            AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
           ORDER BY employee_code NULLS LAST, name`,
-        [from],
+        [from, only],
       );
 
       /**
@@ -959,8 +972,9 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                  AND a.work_date BETWEEN l.from_date AND l.to_date
           WHERE a.work_date BETWEEN $1 AND $2
             AND a.day_status IN ('half_day', 'absent', 'leave')
+            AND ($3::uuid[] IS NULL OR a.user_id = ANY($3::uuid[]))
           ORDER BY a.work_date`,
-        [from, to],
+        [from, to, only],
       );
 
       const exceptionsFor = new Map<string, typeof exceptions>();

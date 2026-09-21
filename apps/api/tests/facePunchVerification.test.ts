@@ -26,6 +26,8 @@ import { VERIFY_THRESHOLD } from '../src/services/face.service.js';
 
 let h: Harness;
 let companyId = '';
+/** `require_face_punch` as onboarding left it, before this file turns the rule on. */
+let defaultRequiresFace: boolean | null = null;
 let companyCode = '';
 let ownerToken = '';
 
@@ -166,12 +168,24 @@ beforeAll(async () => {
     [companyId],
   );
 
+  // Read BEFORE the update below overwrites it: this company came through the real
+  // onboarding endpoint, so what it holds at this instant is the default under test.
+  const { rows: asCreated } = await h.superuser.query<{ require_face_punch: boolean }>(
+    `SELECT require_face_punch FROM attendance_rules WHERE company_id = $1`,
+    [companyId],
+  );
+  defaultRequiresFace = asCreated[0]?.require_face_punch ?? null;
+
   // The geofence has to accept the coordinates the punches use, or every case here
   // fails on location before it ever reaches the face.
+  //
+  // 'face' mode is SWITCHED ON HERE, as an owner would on the Rules page. Since 0028 a
+  // new company starts in 'location' mode, and every case below is about what the face
+  // check does once it is on — left at the default, none of them would reach it.
   await h.superuser.query(
     `UPDATE attendance_rules
         SET geofence_lat = 15.4909, geofence_lng = 73.8278, geofence_radius_m = 500,
-            geofence_strict = false
+            geofence_strict = false, require_face_punch = true
       WHERE company_id = $1`,
     [companyId],
   );
@@ -413,16 +427,13 @@ describe('a matching face is not enough on its own', () => {
   });
 });
 
-describe('the rule is on by default now', () => {
-  it('a company created today requires the face check', async () => {
-    // The setting used to default to false, which is how most companies ended up with
-    // no check at all. This company was created by the fixture through the real
-    // onboarding endpoint, so it is the default that is under test.
-    const { rows } = await h.superuser.query<{ require_face_punch: boolean }>(
-      `SELECT require_face_punch FROM attendance_rules WHERE company_id = $1`,
-      [companyId],
-    );
-    expect(rows[0]?.require_face_punch).toBe(true);
+describe('the rule, once an owner has turned it on', () => {
+  it('a company created today starts in location mode', () => {
+    // 0013 made 'face' the default; 0028 made it 'location' again, as a product
+    // decision rather than an oversight — see that migration for what it concedes.
+    // Asserted so the default cannot drift either way without somebody deciding it.
+    // Captured in beforeAll, before this file switched the rule on for its own cases.
+    expect(defaultRequiresFace).toBe(false);
   });
 
   it('sends somebody with no photo to set one, rather than recording the punch', async () => {
