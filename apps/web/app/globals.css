@@ -513,6 +513,27 @@
   body {
     background-color: theme('colors.canvas');
     color: theme('colors.ink');
+
+    /**
+     * THE SAME CLIP AGAIN, AND ON A PHONE THIS IS THE ONE THAT DOES THE WORK.
+     *
+     * The root's `overflow-x` is not applied to the root: it is handed to the VIEWPORT.
+     * A desktop viewport honours it. A phone's does not size itself that way — mobile
+     * Chrome widens the layout viewport to whatever the document's overflow reaches, so
+     * the page was laid out 396px wide on a 360px screen and could be dragged sideways,
+     * header and tab bar included.
+     *
+     * What reached past the edge is the release wave on `.btn` (`::before`, below): it
+     * rests at `scale(2.2)` with opacity 0, so every button carries an invisible box
+     * more than twice its own width. One near the right edge — Download slip, the punch
+     * button, Request leave — pushed the document out, which is why only the screens
+     * with such a button moved.
+     *
+     * Clipping at the body cuts that overflow off before it reaches the viewport at all.
+     * `clip` for the reason given above: it makes no scroll container, so every sticky
+     * header still pins to the viewport.
+     */
+    overflow-x: clip;
   }
 
   /**
