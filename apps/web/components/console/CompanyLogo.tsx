@@ -5,6 +5,7 @@ import { authedFetch } from '../../lib/useApi';
 import { useAlert } from '../ui/AlertDialog';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
 import { env } from '../../lib/env';
+import { toBoundedPng } from '../../lib/boundedPng';
 
 /**
  * The company's own logo, set by the owner (§8.2).
@@ -36,49 +37,6 @@ const MAX_BYTES = 768 * 1024;
 
 const ACCEPT = 'image/png,image/jpeg,image/webp';
 
-/**
- * Re-encodes whatever was picked into a bounded PNG.
- *
- * PNG BECAUSE OF THE ALPHA CHANNEL. A logo is usually flat colour on transparency, and
- * it has to sit on the navy console header AND on white payslip paper. Re-encoding to
- * JPEG — which has no alpha — fills the transparent pixels, and the result is invisible
- * on paper and a white brick in the header. The same reason the canvas is never filled.
- *
- * Doing this in the browser rather than server-side keeps invariant 9 intact: there is
- * no size at which the API has to receive image bytes to shrink them.
- */
-async function toBoundedPng(file: File): Promise<Blob> {
-  const bitmap = await createImageBitmap(file);
-  try {
-    const scale = Math.min(1, MAX_EDGE / Math.max(bitmap.width, bitmap.height));
-    const width = Math.max(1, Math.round(bitmap.width * scale));
-    const height = Math.max(1, Math.round(bitmap.height * scale));
-
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('This browser could not process the image.');
-    // No fillRect first: the canvas starts fully transparent, and that is the point.
-    context.drawImage(bitmap, 0, 0, width, height);
-
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (blob) =>
-          blob
-            ? resolve(blob)
-            : reject(new Error('The image could not be read. Try a PNG or JPEG.')),
-        'image/png',
-      );
-    });
-  } finally {
-    // Frees the decoded bitmap immediately rather than at the next GC. A 4000px source
-    // is ~64 MB of RGBA, and an owner trying three files in a row would hold all three.
-    bitmap.close();
-  }
-}
-
 export function CompanyLogo({
   logoUrl,
   companyName,
@@ -107,7 +65,7 @@ export function CompanyLogo({
      * "could not save".
      */
     await alert.run(async () => {
-      const png = await toBoundedPng(file);
+      const png = await toBoundedPng(file, { maxEdge: MAX_EDGE });
 
       /*
        * CHECKED HERE TOO, though the server is what enforces it. Failing before a

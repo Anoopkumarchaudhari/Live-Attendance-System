@@ -157,6 +157,33 @@ export const EmployeeSelfUpdateRequest = z.object({
   photoKey: z.string().optional(),
 });
 
+/**
+ * The owner's own name and phone, edited on §8.2 Profile.
+ *
+ * AN OWNER IS A USER LIKE ANY OTHER, but nobody is "their employer": a member of staff's
+ * name is set by the owner who approved them, and the owner's own was typed once at
+ * signup with nothing able to correct it since. This is that correction.
+ *
+ * PARTIAL BY KEY, like the company forms on the same page. The phone can be cleared —
+ * blank or `null` stores NULL — and the name cannot: it is the actor on every entry in
+ * the change history and the signatory on every letter.
+ *
+ * THE EMAIL IS NOT HERE, and must not be added. It is what the owner signs in with, so it
+ * is changed through `EmailChangeRequest`, which proves the new address can receive mail
+ * before anything is pointed at it. NOR IS THE EMPLOYEE ID: it is an identifier printed on
+ * payslips already issued, not a label.
+ */
+export const OwnerProfileRequest = z.object({
+  name: z.string().trim().min(2, 'A name needs at least two characters.').max(120).optional(),
+  phone: z
+    .string()
+    .trim()
+    // The same rule an employee's own phone is held to.
+    .regex(/^(\+?[0-9 ]{8,20})?$/, 'Enter a valid phone number.')
+    .nullable()
+    .optional(),
+});
+
 export const LeaveRequestCreate = z
   .object({
     fromDate: IsoDate,
@@ -241,3 +268,4 @@ export type FaceEnrolRequest = z.infer<typeof FaceEnrolRequest>;
 export type FaceCheck = z.infer<typeof FaceCheck>;
 export type LeaveRequestCreate = z.infer<typeof LeaveRequestCreate>;
 export type LeaveRequestRow = z.infer<typeof LeaveRequestRow>;
+export type OwnerProfileRequest = z.infer<typeof OwnerProfileRequest>;

@@ -42,10 +42,42 @@ const NAV: readonly NavItem[] = [
   // Beside Holidays: both are things the owner TELLS the company, as opposed to the
   // screens above them, which are records of what the company did.
   { href: "/owner/announcements", label: "Notices", icon: "announcements" },
-  // Last before Profile: it is the one screen that is about who else may look at all
-  // the others, so it reads as a setting rather than a destination.
-  { href: "/owner/permissions", label: "Permissions", icon: "permissions" },
+  // After Notices: these are also things the company SAYS, but to one person and on
+  // paper. Two entries rather than one "Letters" screen with tabs, because an owner
+  // looking for the offer letter looks for those two words.
+  //
+  // NEITHER IS GRANTABLE to a delegate — both areas are absent from DELEGATE_AREAS, like
+  // Permissions and Profile in SETTINGS_NAV below — because the screens hold the owner's
+  // signature and the company stamp. `permittedNav` therefore never offers them to one.
+  { href: "/owner/offer-letter", label: "Offer letter", icon: "offerLetter" },
+  { href: "/owner/leaving-letter", label: "Leaving letter", icon: "leavingLetter" },
+];
+
+/**
+ * The two screens that live behind Settings rather than in the sidebar.
+ *
+ * THEY WERE THE LAST TWO ROWS OF THE RAIL, and they were never the same kind of thing as
+ * the rows above them. Everything in NAV is somewhere an owner goes to do the day's work
+ * — who is in, what is owed, who is waiting. These two are about the ACCOUNT: who else
+ * may look at the console, and what the company and its owner are called. They are
+ * opened a handful of times a year, and the rail's own note on Permissions already said
+ * it "reads as a setting rather than a destination".
+ *
+ * So they sit where the other things-you-set-once already are — beside notifications,
+ * appearance and the password — and the rail is two rows shorter for the work it is
+ * actually used for.
+ *
+ * A SEPARATE LIST, NOT A FLAG ON NavItem. The two lists go to different places in the
+ * shell (the rail and the phone's tab bar; the Settings sheet), and a flag would mean
+ * every consumer of `nav` filtering it the same way and one of them forgetting to.
+ *
+ * Neither is grantable to a delegate, so `permittedNav` returns an empty list for one and
+ * their Settings sheet simply has no screens in it.
+ */
+const SETTINGS_NAV: readonly NavItem[] = [
+  // Profile first: it is the one people come looking for by name.
   { href: "/owner/profile", label: "Profile", icon: "profile" },
+  { href: "/owner/permissions", label: "Permissions", icon: "permissions" },
 ];
 
 /**
@@ -73,6 +105,12 @@ interface Session {
     logoUrl: string | null;
   };
 }
+
+/**
+ * Fired on `window` by a screen that has just changed something the HEADER shows — the
+ * company's name or logo, or the name of whoever is signed in. See the listener below.
+ */
+export const SESSION_CHANGED_EVENT = "liveattendance:session-changed";
 
 /** How often the waiting-decisions count is re-read while the console is open. */
 const REQUESTS_POLL_MS = 60_000;
@@ -159,6 +197,49 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
       cancelled = true;
     };
   }, [attempt]);
+
+  /**
+   * The header's copy of the company and the owner, re-read when a screen says it changed.
+   *
+   * The session above is read ONCE, at sign-in, and held for as long as the console is
+   * open. That is right for nearly everything in it — and wrong for what an owner can now
+   * edit: rename the company or themselves on the profile, and the names printed across
+   * the top of that same screen stay the old ones until the tab is reloaded. A save that
+   * leaves its own evidence looking unchanged reads as a save that did not work.
+   *
+   * AN EVENT RATHER THAN A PROP, because the profile page is rendered through `children`
+   * and has no handle on this component. QUIET ON FAILURE: the save already succeeded,
+   * and a header that is a few minutes stale is not worth a dialog over the confirmation
+   * the owner is reading.
+   */
+  useEffect(() => {
+    if (state !== "ready") return;
+
+    const refresh = () => {
+      void authedFetch<{
+        user: { name: string; companyName: string; companyLogoUrl: string | null };
+      }>("/auth/me")
+        .then((me) =>
+          setSession((current) =>
+            current
+              ? {
+                  ...current,
+                  user: { ...current.user, name: me.user.name },
+                  company: {
+                    ...current.company,
+                    name: me.user.companyName,
+                    logoUrl: me.user.companyLogoUrl,
+                  },
+                }
+              : current,
+          ),
+        )
+        .catch(() => {});
+    };
+
+    window.addEventListener(SESSION_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(SESSION_CHANGED_EVENT, refresh);
+  }, [state]);
 
   /**
    * The count behind the Requests badge.
@@ -317,6 +398,7 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
       tenantLogoUrl={session?.company.logoUrl ?? null}
       loginHref="/owner/login"
       {...(primary ? { primary } : {})}
+      settingsNav={permittedNav(SETTINGS_NAV, session?.user.permissions)}
       banner={<NoticeBanner data={notices} onRead={() => void refreshNotices()} />}
     >
       {children}

@@ -407,3 +407,154 @@ describe('editing the company address from the profile', () => {
     expect((await patch(accessToken, { addressCity: 'Bengaluru' })).statusCode).toBe(200);
   });
 });
+
+/**
+ * PATCH /owner/company/details — the name, the GSTIN and the size.
+ *
+ * The three facts on the profile that were typed at signup and then frozen: shown on the
+ * Company card, printed on every payslip, and correctable nowhere. Same contract as the
+ * address above — partial by key, audited field by field — plus the two things that are
+ * particular to these columns:
+ *
+ *   - the NAME is cached in the company context, so a rename has to reach /auth/me (which
+ *     the console header is drawn from) at once, not five minutes later
+ *   - the COMPANY CODE must survive a rename untouched, because staff sign in with it
+ */
+describe('editing the company details from the profile', () => {
+  const patch = (accessToken: string, payload: Record<string, unknown>) =>
+    h.inject({
+      method: 'PATCH',
+      url: '/api/owner/company/details',
+      headers: { authorization: `Bearer ${accessToken}` },
+      payload,
+    });
+
+  async function detailsRow(companyCode: string) {
+    const { rows } = await h.superuser.query(
+      `SELECT name, gstin, organization_size, company_code
+         FROM companies WHERE company_code = $1`,
+      [companyCode],
+    );
+    return rows[0];
+  }
+
+  it('renames the company, and the header sees the new name at once', async () => {
+    const { companyCode, accessToken } = await signUpOwner('details-rename@example.com', {});
+
+    const res = await patch(accessToken, { name: '  Anoop Engineering Pvt Ltd  ' });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const row = await detailsRow(companyCode);
+    // Trimmed on the way in, like every other name in the product.
+    expect(row.name).toBe('Anoop Engineering Pvt Ltd');
+    // The code staff sign in with is an identifier, not a label: a rename leaves it alone.
+    expect(row.company_code).toBe(companyCode);
+
+    /*
+     * /auth/me reads the name from the CACHED company context. Without the invalidation
+     * in the route this would still say 'Address Test Co' for the LRU's five minutes —
+     * the profile showing one name and the header above it showing another.
+     */
+    const me = await h.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    expect(me.json().user.companyName).toBe('Anoop Engineering Pvt Ltd');
+    expect(me.json().user.companyCode).toBe(companyCode);
+  });
+
+  it('sets a GSTIN that arrived after signup, upper-cased, and can take it away again', async () => {
+    const { companyCode, accessToken } = await signUpOwner('details-gstin@example.com', {});
+    expect((await detailsRow(companyCode)).gstin).toBeNull();
+
+    const set = await patch(accessToken, { gstin: '29abcde1234f1z5' });
+    expect(set.statusCode, set.body).toBe(200);
+    expect((await detailsRow(companyCode)).gstin).toBe('29ABCDE1234F1Z5');
+
+    // An empty string is how a text box says "cleared", and it must land as NULL: the
+    // column's CHECK would refuse '' outright, and the profile's dash means "not set".
+    const cleared = await patch(accessToken, { gstin: '' });
+    expect(cleared.statusCode, cleared.body).toBe(200);
+    expect((await detailsRow(companyCode)).gstin).toBeNull();
+  });
+
+  it('changes the organisation size, whether it arrives as a number or as text', async () => {
+    const { companyCode, accessToken } = await signUpOwner('details-size@example.com', {});
+
+    expect((await patch(accessToken, { organizationSize: 40 })).statusCode).toBe(200);
+    expect((await detailsRow(companyCode)).organization_size).toBe(40);
+
+    // A text input sends a string. Refusing "55" would be refusing the form itself.
+    expect((await patch(accessToken, { organizationSize: '55' })).statusCode).toBe(200);
+    expect((await detailsRow(companyCode)).organization_size).toBe(55);
+  });
+
+  it('leaves a column alone when its key is absent', async () => {
+    const { companyCode, accessToken } = await signUpOwner('details-partial@example.com', {});
+    await patch(accessToken, { gstin: '29ABCDE1234F1Z5', organizationSize: 30 });
+
+    // Only the name is sent. The GSTIN and the size must survive it.
+    expect((await patch(accessToken, { name: 'Renamed Co' })).statusCode).toBe(200);
+    expect(await detailsRow(companyCode)).toMatchObject({
+      name: 'Renamed Co',
+      gstin: '29ABCDE1234F1Z5',
+      organization_size: 30,
+    });
+  });
+
+  it('refuses a blank name, a malformed GSTIN and a size of zero, and changes nothing', async () => {
+    const { companyCode, accessToken } = await signUpOwner('details-invalid@example.com', {});
+    const before = await detailsRow(companyCode);
+
+    // A company with no name is not something a payslip can print. Unlike the GSTIN,
+    // the name cannot be cleared.
+    expect((await patch(accessToken, { name: '   ' })).statusCode).toBe(400);
+    expect((await patch(accessToken, { name: null })).statusCode).toBe(400);
+    expect((await patch(accessToken, { gstin: '29ABCDE1234' })).statusCode).toBe(400);
+    expect((await patch(accessToken, { organizationSize: 0 })).statusCode).toBe(400);
+    expect((await patch(accessToken, { organizationSize: 'many' })).statusCode).toBe(400);
+
+    expect(await detailsRow(companyCode)).toEqual(before);
+  });
+
+  it('rejects a body with no details in it', async () => {
+    const { accessToken } = await signUpOwner('details-empty@example.com', {});
+    const res = await patch(accessToken, {});
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error.code).toBe('NOTHING_TO_UPDATE');
+  });
+
+  it('records the change field by field, and stays silent when nothing changed', async () => {
+    const { accessToken } = await signUpOwner('details-audit@example.com', {});
+    await patch(accessToken, { name: 'First Name Co', organizationSize: 12 });
+    await patch(accessToken, { name: 'Second Name Co', organizationSize: 12 });
+    // A save button pressed twice is not two facts about the company.
+    await patch(accessToken, { name: 'Second Name Co' });
+
+    const audit = await h.inject({
+      method: 'GET',
+      url: '/api/owner/audit?action=company.details.update',
+      headers: { authorization: `Bearer ${accessToken}` },
+    });
+    const entries = audit.json().entries as {
+      before: Record<string, unknown> | null;
+      after: Record<string, unknown> | null;
+    }[];
+    expect(entries.length).toBe(2);
+
+    // Newest first. The size was sent again unchanged, so it is NOT in the entry — only
+    // the name is, with both halves for the history's strike-through.
+    expect(entries[0]?.before).toEqual({ name: 'First Name Co' });
+    expect(entries[0]?.after).toEqual({ name: 'Second Name Co' });
+  });
+
+  it('is refused to anybody who is not signed in', async () => {
+    const res = await h.inject({
+      method: 'PATCH',
+      url: '/api/owner/company/details',
+      payload: { name: 'Hijacked Co' },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+});

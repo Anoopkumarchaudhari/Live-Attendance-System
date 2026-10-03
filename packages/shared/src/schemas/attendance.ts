@@ -26,14 +26,16 @@ export const UploadUrlRequest = z.object({
    * prefix means no bucket lifecycle rule can ever be written that does not delete
    * the wrong one.
    *
-   * `logo` is also the only kind that is not a JPEG — see buildCompanyLogoKey.
+   * `logo` and `letter` are the kinds that are not a JPEG — see buildCompanyLogoKey.
+   * A `letter` image is the owner's signature or the company stamp, printed on the
+   * letters the company issues, and it lives as long as the logo does.
    *
    * This replaced a REQUIRED `punchType` that nothing ever read. Being required, it
    * 400'd every upload the web app attempted; being unread, no test noticed, because
    * the tests sent the field the schema asked for rather than the field the client
    * actually sends. Punch photos were silently never stored — see the Live pages.
    */
-  purpose: z.enum(['punch', 'profile', 'logo']).default('punch'),
+  purpose: z.enum(['punch', 'profile', 'logo', 'letter']).default('punch'),
   contentLength: z.number().int().positive().max(2 * 1024 * 1024),
 });
 

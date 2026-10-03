@@ -426,6 +426,40 @@ describe('THE DoD: an employee sees only their own rows', () => {
     expect(punch.statusCode, punch.body).toBe(200);
   });
 
+  /**
+   * The same refusal for a letter's signature and stamp, and for the letter screens
+   * behind them (0029).
+   *
+   * These matter more than the logo does: the images are the owner's signature and the
+   * company stamp, and an employee able to read them — or to write one of their own into
+   * the `letters/` prefix — has the makings of a letter the company never issued.
+   */
+  it('refuses an employee a letter-image upload URL, and the letter routes', async () => {
+    const upload = await h.inject({
+      method: 'POST',
+      url: '/api/attendance/upload-url',
+      headers: as(staff.priya.token),
+      payload: { purpose: 'letter', contentLength: 40_000 },
+    });
+    expect(upload.statusCode).toBe(403);
+    expect(upload.json().error.code).toBe('OWNER_ONLY');
+
+    const read = await h.inject({
+      method: 'GET',
+      url: '/api/owner/letters/offer',
+      headers: as(staff.priya.token),
+    });
+    expect(read.statusCode).toBe(403);
+
+    const sign = await h.inject({
+      method: 'PUT',
+      url: '/api/owner/letters/signing',
+      headers: as(staff.priya.token),
+      payload: { signatoryName: 'Priya Menon' },
+    });
+    expect(sign.statusCode).toBe(403);
+  });
+
   it('never lets an employee edit their own salary', async () => {
     // The update route accepts no compensation field at all, so an attempt is simply
     // ignored rather than silently applied.

@@ -109,6 +109,22 @@ export function buildCompanyLogoKey(companyId: string, id: string): string {
   return `logos/${companyId}/${id}.png`;
 }
 
+/**
+ * The owner's signature, or the company stamp — the two images printed on a letter.
+ *
+ * A FOURTH PREFIX rather than a second use of `logos/`, and the reason is the claim
+ * check below rather than retention: `assertKeyBelongsToCompany` is asked for a KIND, and
+ * a key that could be presented as either a logo or a signature would let one be saved as
+ * the other. A signature on the console header is a mistake nobody should be able to make
+ * by sending the wrong key.
+ *
+ * PNG for the reason a logo is: a stamp is printed OVER the page, half on the signature
+ * and half on the paper, and it only reads as a stamp if the paper shows through it.
+ */
+export function buildLetterImageKey(companyId: string, id: string): string {
+  return `letters/${companyId}/${id}.png`;
+}
+
 const PUNCH_KEY_PATTERN =
   /^punches\/([0-9a-f-]{36})\/(\d{4}-\d{2}-\d{2})\/([0-9a-f-]{36})\.jpg$/;
 
@@ -117,12 +133,15 @@ const PROFILE_KEY_PATTERN =
 
 const LOGO_KEY_PATTERN = /^logos\/([0-9a-f-]{36})\/([0-9a-f-]{36})\.png$/;
 
-export type PhotoKind = 'punch' | 'profile' | 'logo';
+const LETTER_KEY_PATTERN = /^letters\/([0-9a-f-]{36})\/([0-9a-f-]{36})\.png$/;
+
+export type PhotoKind = 'punch' | 'profile' | 'logo' | 'letter';
 
 const KEY_PATTERNS: Record<PhotoKind, RegExp> = {
   punch: PUNCH_KEY_PATTERN,
   profile: PROFILE_KEY_PATTERN,
   logo: LOGO_KEY_PATTERN,
+  letter: LETTER_KEY_PATTERN,
 };
 
 /**
@@ -175,17 +194,19 @@ export function createStorage(env: Env): Storage {
     async createUploadUrl({ companyId, userId, workDate, contentLength, purpose }) {
       /*
        * The ceiling and the content type both follow the PURPOSE, and both are signed
-       * into the URL below. A logo is a PNG with a larger budget; everything else is a
-       * JPEG under the photo budget. Getting the content type wrong is not cosmetic —
-       * S3 signs it, so a mismatched PUT is rejected outright.
+       * into the URL below. A logo is a PNG with a larger budget, and so is a letter's
+       * signature or stamp; everything else is a JPEG under the photo budget. Getting
+       * the content type wrong is not cosmetic — S3 signs it, so a mismatched PUT is
+       * rejected outright.
        */
-      const logo = purpose === 'logo';
-      const limit = logo ? MAX_LOGO_BYTES : MAX_PHOTO_BYTES;
+      const png = purpose === 'logo' || purpose === 'letter';
+      const limit = png ? MAX_LOGO_BYTES : MAX_PHOTO_BYTES;
 
       if (contentLength <= 0 || contentLength > limit) {
         throw new PhotoKeyError(
-          logo
-            ? `A logo must be under ${Math.floor(limit / 1024)} KB. ` +
+          png
+            ? `${purpose === 'logo' ? 'A logo' : 'A signature or stamp'} must be under ` +
+              `${Math.floor(limit / 1024)} KB. ` +
               `Use a smaller image, or export it at a lower resolution.`
             : `Photos must be under ${Math.floor(limit / 1024)} KB. ` +
               `Compress the image on the device before uploading.`,
@@ -193,18 +214,21 @@ export function createStorage(env: Env): Storage {
       }
 
       const punchId = randomUUID();
-      const photoKey = logo
-        ? buildCompanyLogoKey(companyId, punchId)
-        : purpose === 'profile'
-          ? buildProfilePhotoKey(companyId, userId, punchId)
-          : buildPhotoKey(companyId, workDate, punchId);
+      const photoKey =
+        purpose === 'logo'
+          ? buildCompanyLogoKey(companyId, punchId)
+          : purpose === 'letter'
+            ? buildLetterImageKey(companyId, punchId)
+            : purpose === 'profile'
+              ? buildProfilePhotoKey(companyId, userId, punchId)
+              : buildPhotoKey(companyId, workDate, punchId);
 
       const url = await getSignedUrl(
         client,
         new PutObjectCommand({
           Bucket: env.S3_BUCKET,
           Key: photoKey,
-          ContentType: logo ? 'image/png' : 'image/jpeg',
+          ContentType: png ? 'image/png' : 'image/jpeg',
           // Signed into the URL, so a client cannot upload more than it declared.
           ContentLength: contentLength,
         }),

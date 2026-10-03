@@ -2066,6 +2066,61 @@
 }
 
 /* ---------------------------------------------------------------------------
+ * A letter — an offer letter or a leaving letter — as a sheet of A4.
+ *
+ * THE SHEET'S SIZE LIVES HERE, not inline on the component, for one reason: print has to
+ * be able to change it. On screen a sheet is always exactly A4, so the scaled-down
+ * preview is the page the printer will produce. On paper it is trimmed by a millimetre
+ * — see the print rules below — and an inline height would outrank that.
+ *
+ * Millimetres throughout. This is paper; the console's rem scale has nothing to say
+ * about it.
+ * ------------------------------------------------------------------------ */
+.letter-doc {
+  display: flex;
+  flex-direction: column;
+  /* Sheets of paper lying on a desk: a gap between them, and a shadow under each. Both
+     are removed in print, where the gap would be a strip of blank page. */
+  gap: 8mm;
+  width: 210mm;
+}
+
+/*
+ * The copy that will be printed, waiting off-screen.
+ *
+ * LAID OUT BUT NOT SEEN: each page of a letter measures itself to choose a type size
+ * that fits one sheet, and `display: none` would leave it nothing to measure (see
+ * components/letters/LetterPrintHost). `fixed`, so it adds nothing to the page's own
+ * scroll height; off the LEFT edge, because content to the left of the viewport never
+ * produces a scrollbar; `visibility: hidden`, so it cannot be focused, selected or read.
+ */
+.letter-print-host {
+  position: fixed;
+  top: 0;
+  left: -400mm;
+  width: 210mm;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.letter-sheet {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 210mm;
+  /*
+   * 296mm, a millimetre under A4 — on screen as well as on paper, so the two agree.
+   * Each page measures itself against this height to choose a type size that fits
+   * (LetterSheet in components/letters/LetterDocument), and a sheet exactly as tall as
+   * the paper would be one rounding error from spilling a blank page after itself.
+   */
+  min-height: 296mm;
+  overflow: hidden;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgb(16 25 32 / 0.18), 0 8px 24px rgb(16 25 32 / 0.1);
+}
+
+/* ---------------------------------------------------------------------------
  * Printing a payslip.
  *
  * The browser's own "Save as PDF" is the download, so print has to produce the
@@ -2189,6 +2244,68 @@
      one artefact it exists to mark. */
   .payslip,
   .payslip * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* -------------------------------------------------------------------------
+   * A letter — one template page to one sheet of paper.
+   *
+   * FULL BLEED. Half the designs run colour to the edge of the sheet — a band across
+   * the top, a rail down the side — so a letter prints on a page with no margin, and a
+   * sheet here is exactly the size of that page.
+   *
+   * THE PAGE RULE ITSELF IS NOT IN THIS FILE. `@page { margin: 0 }` is mounted with the
+   * letter (components/letters/LetterPrintPage) and is gone again when the letter is.
+   * It was a named page declared here, and that printed a blank sheet with every
+   * letter — the reason is written up in that component. The 14mm rule at the foot of
+   * this block is therefore still what every other document prints inside.
+   * ---------------------------------------------------------------------- */
+  .letter-doc {
+    gap: 0;
+  }
+
+  /* Out from off-screen and into the flow, as the only thing on the paper. */
+  .letter-print-host {
+    position: static;
+    width: auto;
+    visibility: visible;
+  }
+
+  .letter-sheet {
+    box-shadow: none;
+    /* One page of the letter, one sheet of paper — and the last one must NOT ask for a
+       break after itself, or the printer feeds a blank sheet to end on. */
+    break-after: page;
+  }
+
+  .letter-sheet:last-child {
+    break-after: auto;
+  }
+
+  /*
+   * A PAGE THAT FITS IS HELD TO EXACTLY ONE SHEET.
+   *
+   * On screen a sheet has a minimum height and nothing stops it growing, which is how a
+   * page with a line too many used to look perfect in the preview and then print with
+   * its page number alone on a second sheet. Each page now measures itself and tightens
+   * its type until it is no taller than this — and on paper that is made a fact rather
+   * than a hope: the height is fixed, so a difference of half a pixel between how the
+   * screen and the printer round a millimetre cannot push anything onto another sheet.
+   *
+   * `[data-over]` is the one exception: a page that does not fit even at the smallest
+   * type. Fixing ITS height would cut the end of the text off, silently — so it is left
+   * to run on to a second sheet, which is at least all there, and the preview draws a
+   * red line where the first sheet ends so the owner can move what is below it.
+   */
+  .letter-sheet:not([data-over]) {
+    height: 296mm;
+  }
+
+  /* The same reason the payslip needs it: a band, a rail and a stamp are all
+     "background graphics", and a browser drops those to save ink unless told not to. */
+  .letter-doc,
+  .letter-doc * {
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }

@@ -20,8 +20,17 @@ const NAV = [
   { href: '/owner/rules', label: 'Rules' },
   { href: '/owner/holidays', label: 'Holidays' },
   { href: '/owner/announcements', label: 'Notices' },
-  { href: '/owner/permissions', label: 'Permissions' },
+  { href: '/owner/offer-letter', label: 'Offer letter' },
+  { href: '/owner/leaving-letter', label: 'Leaving letter' },
+] as const;
+
+/**
+ * The screens ConsoleShell lists behind Settings instead of in the sidebar. A separate
+ * list there, so a separate copy here — and filtered by the same function.
+ */
+const SETTINGS_NAV = [
   { href: '/owner/profile', label: 'Profile' },
+  { href: '/owner/permissions', label: 'Permissions' },
 ] as const;
 
 const labels = (items: readonly { label: string }[]) => items.map((i) => i.label);
@@ -75,6 +84,16 @@ describe('permittedNav', () => {
     ]);
   });
 
+  it('NEVER offers the letter screens either, whatever is in the list', () => {
+    // Not in DELEGATE_AREAS, for the reason 0029 gives on its policies: the screens hold
+    // the owner's signature and the company stamp, and a read-only account able to open
+    // them has the two images needed to produce a letter the company never wrote.
+    const overreaching = [...DELEGATE_AREAS, 'offer-letter', 'leaving-letter'];
+    const shown = labels(permittedNav(NAV, overreaching));
+    expect(shown).not.toContain('Offer letter');
+    expect(shown).not.toContain('Leaving letter');
+  });
+
   it('NEVER offers Permissions or Profile, whatever is in the list', () => {
     /*
      * Neither is in DELEGATE_AREAS, so neither can be granted — and a session whose list
@@ -89,6 +108,18 @@ describe('permittedNav', () => {
     expect(shown).not.toContain('Profile');
     // Everything a delegate CAN be granted still comes through.
     expect(shown).toHaveLength(DELEGATE_AREAS.length);
+
+    /*
+     * THE SAME ANSWER FROM THE SETTINGS SHEET, which is where those two screens are
+     * listed now. Moving them out of the sidebar must not have moved them out from
+     * behind this rule: a delegate's Settings sheet has no screens in it at all.
+     */
+    expect(permittedNav(SETTINGS_NAV, overreaching)).toEqual([]);
+    expect(permittedNav(SETTINGS_NAV, [])).toEqual([]);
+  });
+
+  it('gives an owner both settings screens', () => {
+    expect(labels(permittedNav(SETTINGS_NAV, undefined))).toEqual(['Profile', 'Permissions']);
   });
 
   it('covers every grantable area with exactly one nav entry', () => {
@@ -107,10 +138,15 @@ describe('permittedNav', () => {
       expect(navAreas, `${area} is grantable but has no nav entry`).toContain(area);
     }
 
-    // The two that are deliberately unreachable, and nothing else.
+    // The two in the sidebar that are deliberately unreachable, and nothing else.
     const notGrantable = navAreas.filter(
       (area) => !(DELEGATE_AREAS as readonly string[]).includes(area),
     );
-    expect(notGrantable).toEqual(['permissions', 'profile']);
+    expect(notGrantable).toEqual(['offer-letter', 'leaving-letter']);
+
+    // And neither settings screen is grantable either — they are owner-only by design.
+    for (const item of SETTINGS_NAV) {
+      expect(DELEGATE_AREAS as readonly string[]).not.toContain(areaOf(item.href));
+    }
   });
 });

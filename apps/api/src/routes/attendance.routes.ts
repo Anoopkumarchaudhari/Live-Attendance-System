@@ -93,12 +93,17 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
        * objects into the company's `logos/` prefix all day — storage nobody is looking
        * at, under a prefix deliberately exempt from the daily purge. The action has no
        * legitimate non-owner use, so it is refused at the point it is requested.
+       *
+       * A LETTER IMAGE IS THE SAME CASE, for the same reason: the signature and the stamp
+       * are set from the owner's letter screens and from nowhere else.
        */
-      if (body.purpose === 'logo' && tenant.role !== 'owner') {
+      if ((body.purpose === 'logo' || body.purpose === 'letter') && tenant.role !== 'owner') {
         throw new AppError(
           403,
           'OWNER_ONLY',
-          'Only the owner can change the company logo.',
+          body.purpose === 'logo'
+            ? 'Only the owner can change the company logo.'
+            : 'Only the owner can change the signature and stamp on letters.',
         );
       }
 

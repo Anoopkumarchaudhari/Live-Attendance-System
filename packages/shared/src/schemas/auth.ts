@@ -216,6 +216,41 @@ export const ResetPasswordRequest = z.object({
   newPassword: Password,
 });
 
+/**
+ * Changing the address an owner signs in with — step one, which sends a code to the NEW
+ * address and changes nothing.
+ *
+ * WHY THIS IS NOT A FIELD ON THE PROFILE FORM. The owner's sign-in is a password and then
+ * a code emailed to this address. An address saved with a typo in it is therefore an
+ * account nobody can sign in to again — the code goes to a mailbox that does not exist,
+ * and the reset flow sends its code to the same place. So the new address has to PROVE it
+ * receives mail before the account is pointed at it.
+ *
+ * THE CURRENT PASSWORD IS ASKED FOR, unlike the in-console password change. There, the
+ * emailed code is the proof and it goes to the address already on file. Here the code
+ * goes to an address the CALLER chose, so it proves nothing about who they are — only
+ * the password does. Without it, anybody at an unlocked screen could move the account to
+ * their own mailbox and then reset the password through it.
+ */
+export const EmailChangeRequest = z.object({
+  newEmail: Email,
+  /** Checked, not validated: a wrong one is a wrong password, not a malformed request. */
+  password: z.string().min(1, 'Enter your current password.').max(200),
+});
+
+/**
+ * Step two: the code that arrived at the new address — AND THE PASSWORD AGAIN.
+ *
+ * The repeat is what binds the two steps together. A code is matched on address and
+ * purpose alone, so without it this step would accept a code that somebody else's
+ * account had sent to the same mailbox: sign in as yourself, have a code sent to your own
+ * address, then present it from a victim's unlocked session. The password is the one
+ * thing in the exchange that belongs to THIS account.
+ */
+export const EmailChangeVerifyRequest = EmailChangeRequest.extend({ code: OtpCode });
+
+export type EmailChangeRequest = z.infer<typeof EmailChangeRequest>;
+export type EmailChangeVerifyRequest = z.infer<typeof EmailChangeVerifyRequest>;
 export type ForgotPasswordRequest = z.infer<typeof ForgotPasswordRequest>;
 export type ResetPasswordRequest = z.infer<typeof ResetPasswordRequest>;
 export type ChangePasswordRequest = z.infer<typeof ChangePasswordRequest>;

@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import type { Route } from "next";
+import type { NavItem } from "./AppShell";
 import { ChangePasswordButton } from "./ChangePasswordButton";
 import { NotificationToggle } from "./NotificationToggle";
 import { ThemeToggle } from "./ThemeToggle";
-import { SettingsIcon } from "./NavIcons";
+import { NAV_ICONS, SettingsIcon } from "./NavIcons";
 import { SignOutButton } from "./SignOutButton";
 import { SyncPill, useSyncStatus } from "./SyncPill";
 import { RAIL_ICON, RAIL_ROW } from "./railRow";
@@ -41,13 +43,32 @@ export function RailSettings({
   collapsed,
   showSync,
   loginHref,
+  links = [],
+  pathname,
 }: {
   collapsed: boolean;
   showSync: boolean;
   /** Threaded from AppShell so signing out here lands on the role's own sign-in form. */
   loginHref: Route;
+  /**
+   * Screens opened from this sheet rather than from the rail — the owner's Profile and
+   * Permissions. Empty for the staff console and for a delegate, and then the sheet is
+   * exactly what it was.
+   */
+  links?: readonly NavItem[];
+  /** So the row can say "you are here" when the page on screen is one of `links`. */
+  pathname: string;
 }) {
   const [open, setOpen] = useState(false);
+
+  /*
+   * ON ONE OF THIS SHEET'S OWN SCREENS. Profile and Permissions are no longer rows in
+   * the rail, so with one of them open nothing in the rail would be lit — the navigation
+   * would say "you are nowhere" to somebody plainly looking at a page. The Settings row
+   * takes the highlight instead, the same way the phone's More tab lights up for a page
+   * that lives inside it.
+   */
+  const here = links.some((item) => item.href === pathname);
 
   /*
    * Subscribed HERE rather than only inside the pill below, and it matters twice over:
@@ -81,7 +102,11 @@ export function RailSettings({
      * as one. `border-line` here would draw a light-grey stripe across the navy, so the
      * rule separating the foot from the list is a shade of the rail itself.
      */
-    <div className="mt-auto border-t border-white/10 py-2">
+    <div className="relative mt-auto border-t border-white/10 py-2">
+      {/* The rail's own "you are here" marker — see the nav list above this foot. */}
+      {here && (
+        <span aria-hidden="true" className="absolute inset-y-3 left-0 w-[3px] bg-accent" />
+      )}
       <button
         type="button"
         aria-haspopup="dialog"
@@ -92,16 +117,20 @@ export function RailSettings({
         className={
           collapsed
             ? "btn btn-ghost btn-on-fill btn-sm btn-icon mx-auto"
-            : `${RAIL_ROW} ${
-                open
-                  ? "bg-white/[0.12] text-white"
+            : // FULL WIDTH, like the nav rows above it. A <button> shrinks to its label
+              // where a link fills its list item, which did not show while this row was
+              // only ever lit behind an open sheet — and shows plainly now that it stays
+              // lit for as long as a settings screen is on the page.
+              `${RAIL_ROW} w-[calc(100%-1rem)] ${
+                open || here
+                  ? `bg-white/[0.12] text-white ${here ? "font-medium" : ""}`
                   : "text-nav-idle hover:bg-white/[0.08] hover:text-white"
               }`
         }
       >
         <span className={collapsed ? "relative" : `${RAIL_ICON} relative`}>
           <SettingsIcon
-            className={`h-5 w-5 ${open ? "text-white" : "text-nav-idle"}`}
+            className={`h-5 w-5 ${open || here ? "text-white" : "text-nav-idle"}`}
           />
 
           {/*
@@ -196,6 +225,51 @@ export function RailSettings({
           </div>
         }
       >
+        {/*
+         * THE SCREENS, above the switches — Profile and Permissions.
+         *
+         * AT THE TOP because they are what somebody opening Settings is most likely
+         * looking for: the three controls below are set once and forgotten, while "where
+         * do I change my company name" is a question with only one answer and it should
+         * be the first thing in the sheet.
+         *
+         * Each is a LINK that closes the sheet behind it. The rows below change something
+         * in place and leave the sheet open; these take you somewhere, and a sheet left
+         * hanging over the page it just opened would have to be dismissed by hand.
+         */}
+        {links.length > 0 && (
+          <ul className="mb-2 divide-y divide-line border-b border-line pb-2">
+            {links.map((item) => {
+              const Icon = NAV_ICONS[item.icon];
+              const active = pathname === item.href;
+              return (
+                <li key={item.href}>
+                  <Link
+                    href={item.href}
+                    onClick={() => setOpen(false)}
+                    aria-current={active ? "page" : undefined}
+                    // The More sheet's row recipe, so the same screen looks the same
+                    // whichever of the two sheets it is opened from.
+                    className={`flex min-h-[52px] items-center gap-3 px-1 text-body ${
+                      active ? "font-medium text-brand-ink" : "text-ink"
+                    }`}
+                  >
+                    <Icon
+                      className={`h-5 w-5 shrink-0 ${
+                        active ? "text-brand-ink" : "text-ink3"
+                      }`}
+                    />
+                    {item.label}
+                    <span aria-hidden="true" className="ml-auto text-ink3">
+                      &rsaquo;
+                    </span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
         <div className="flex flex-col gap-1">
           {/*
            * FIRST, above appearance. It is the only row here that changes what the app

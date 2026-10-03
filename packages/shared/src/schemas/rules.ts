@@ -245,9 +245,54 @@ export const CompanyAddressRequest = z.object({
   addressCountry: z.string().trim().max(100).nullable().optional(),
 });
 
+/**
+ * The company's own details, edited on §8.2 Profile: its name, its GSTIN, its size.
+ *
+ * THESE WERE TYPED ONCE, AT SIGNUP, AND THEN FROZEN. The profile showed them and nothing
+ * could change them — so a company that registered as "Anoop" and later incorporated, or
+ * got its GSTIN a month after signing up, carried the wrong name on every payslip and a
+ * permanent dash where the GSTIN goes. They are edited where they are read, like the
+ * address beside them.
+ *
+ * PARTIAL BY KEY, the same contract as `CompanyAddressRequest`: a key that is absent
+ * leaves its column alone. Only the GSTIN can be CLEARED — an empty string or `null`
+ * stores NULL — because it is the only one of the three a company can legitimately not
+ * have. A company with no name, or of no people, is not a state the rest of the product
+ * can draw.
+ *
+ * WHAT IS DELIBERATELY NOT HERE.
+ *
+ *   The COMPANY CODE and, with it, the prefix on every employee ID. Staff sign in with
+ *   it, and renaming the company must not change what they type at the gate.
+ *
+ *   The TIME ZONE. It decides which calendar day every punch belongs to (§6.4). Changing
+ *   it on a company with history would move the boundary under a month of attendance
+ *   that was judged against the old one — that is a migration, not a text box.
+ */
+export const CompanyDetailsRequest = z.object({
+  // The same bounds the signup wizard holds the name to.
+  name: z.string().trim().min(2, 'A company name needs at least two characters.').max(200).optional(),
+  gstin: z
+    .string()
+    .trim()
+    .toUpperCase()
+    // Fifteen characters or nothing — mirrors the CHECK on companies.gstin, plus the
+    // empty string, which is how a text box says "cleared".
+    .regex(/^([0-9A-Z]{15})?$/, 'A GSTIN is 15 letters and digits.')
+    .nullable()
+    .optional(),
+  organizationSize: z.coerce
+    .number({ message: 'Enter how many people work here, as a number.' })
+    .int('Enter a whole number of people.')
+    .positive('A company has at least one person.')
+    .max(100_000)
+    .optional(),
+});
+
 export type AttendanceMode = z.infer<typeof AttendanceMode>;
 export type AttendanceRules = z.infer<typeof AttendanceRules>;
 export type CompanyAddressRequest = z.infer<typeof CompanyAddressRequest>;
+export type CompanyDetailsRequest = z.infer<typeof CompanyDetailsRequest>;
 export type CompanyLogoRequest = z.infer<typeof CompanyLogoRequest>;
 export type RulesUpdateRequest = z.infer<typeof RulesUpdateRequest>;
 export type OvernightRules = z.infer<typeof OvernightRules>;

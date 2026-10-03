@@ -89,6 +89,28 @@ export function delegateSignInMessage(
   };
 }
 
+/**
+ * "Your sign-in email was changed" — sent to the OLD address, after the fact.
+ *
+ * The change itself is proved by the password and by a code at the NEW address; neither
+ * of those tells the person who owns the old mailbox that anything happened. If the
+ * change was theirs this is a receipt. If it was not, it is the only notice they will
+ * ever get, and it arrives at the one address the attacker does not control.
+ *
+ * The new address is named in full: the reader is the account holder, and "changed to
+ * something" is no help to somebody deciding whether they did it.
+ */
+export function emailChangedMessage(newEmail: string, appName = 'LiveAttendance') {
+  return {
+    subject: `Your ${appName} sign-in email was changed`,
+    text:
+      `The email address you sign in to ${appName} with was changed to ${newEmail}.\n\n` +
+      `From now on, sign-in codes are sent there and not to this address.\n\n` +
+      `If you made this change, there is nothing to do. If you did not, somebody else ` +
+      `has your password: contact support straight away.`,
+  };
+}
+
 export function approvalRequestMessage(employeeName: string, companyName: string, appName: string) {
   return {
     subject: `${employeeName} has asked to join ${companyName}`,

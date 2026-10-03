@@ -3,6 +3,8 @@ import type { Pool, PoolClient } from 'pg';
 import {
   ACCESS_TOKEN_TTL_SECONDS,
   ChangePasswordRequest,
+  EmailChangeRequest,
+  EmailChangeVerifyRequest,
   DelegateLoginRequest,
   DelegateLoginVerifyRequest,
   EmployeeLoginRequest,
@@ -25,8 +27,10 @@ import {
   verifyPassword,
 } from '../services/crypto.service.js';
 import { issueOtp, verifyOtp } from '../services/otp.service.js';
+import { writeAudit } from '../services/audit.service.js';
 import {
   delegateSignInMessage,
+  emailChangedMessage,
   otpMessage,
   type Mailer,
 } from '../services/mail.service.js';
@@ -1458,6 +1462,233 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       });
 
       return { ok: true, message: 'Password changed. Your other devices have been signed out.' };
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Changing the address an owner signs in with.
+  //
+  // TWO STEPS, AND NOTHING CHANGES UNTIL THE SECOND. Step one checks the password and
+  // sends a code to the NEW address; step two checks the password again, takes the code,
+  // and only then moves the account. An address that cannot receive the code is never
+  // saved — which is the whole point, because this address is where every later sign-in
+  // code and every password reset goes. See `EmailChangeRequest`.
+  //
+  // OWNER ONLY, for now. A member of staff's address is part of the record their
+  // employer approved, and nothing lets them change it; that is a decision for the day it
+  // is asked for, not one to make by leaving this open.
+  // -------------------------------------------------------------------------
+
+  /**
+   * The account behind the session, with the password checked.
+   *
+   * SHARED BY BOTH STEPS, so neither can drift into trusting the other to have done it.
+   * 403 and not 401: the session is perfectly valid — a 401 here would send the console
+   * off to refresh a token that was never the problem.
+   */
+  async function ownerWithPassword(req: FastifyRequest, password: string) {
+    const tenant = req.tenant;
+    if (!tenant) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+    if (tenant.role !== 'owner') {
+      throw new AppError(
+        403,
+        'OWNER_ONLY',
+        'Only the owner can change their sign-in email here. Ask your employer to update yours.',
+      );
+    }
+
+    const account = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ name: string; email: string; password_hash: string }>(
+        `SELECT name, email, password_hash FROM users WHERE id = $1`,
+        [tenant.userId],
+      );
+      return rows[0] ?? null;
+    });
+    if (!account) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
+
+    if (!(await verifyPassword(account.password_hash, password))) {
+      throw new AppError(
+        403,
+        'WRONG_PASSWORD',
+        'That is not your current password. Check it and try again.',
+      );
+    }
+
+    return { tenant, name: account.name, email: String(account.email) };
+  }
+
+  /** Refuses an address somebody already signs in with — the wizard's own check. */
+  async function assertEmailFree(email: string): Promise<void> {
+    const { rows } = await pool.query(`SELECT 1 FROM user_directory WHERE email = $1`, [email]);
+    if (rows.length > 0) {
+      throw new AppError(
+        409,
+        'EMAIL_TAKEN',
+        'That email address is already registered. Use a different one.',
+      );
+    }
+  }
+
+  fastify.post(
+    '/auth/email/change',
+    { preHandler: fastify.requireAuth, config: { rateLimit: LOGIN_LIMIT } },
+    async (req) => {
+      const body = EmailChangeRequest.parse(req.body);
+      const account = await ownerWithPassword(req, body.password);
+
+      if (body.newEmail === account.email.toLowerCase()) {
+        throw new AppError(400, 'SAME_EMAIL', 'That is already your sign-in email.');
+      }
+      // Said now rather than discovered at step two, after a code has been fetched from
+      // a mailbox for nothing.
+      await assertEmailFree(body.newEmail);
+
+      const result = await issueOtp(pool, env.OTP_PEPPER, body.newEmail, 'email_change');
+      if (!result.ok) {
+        throw new AppError(
+          429,
+          result.reason === 'cooldown' ? 'RESEND_TOO_SOON' : 'TOO_MANY_CODES',
+          result.reason === 'cooldown'
+            ? `Wait ${result.retryAfterSeconds} seconds before asking for another code.`
+            : 'Too many codes requested. Try again in about 15 minutes.',
+        );
+      }
+
+      try {
+        await mailer.send({
+          to: body.newEmail,
+          ...otpMessage(result.code, 'email_change', 'LiveAttendance'),
+        });
+      } catch (err) {
+        // The same release as /auth/otp/request: a challenge nobody can answer must not
+        // hold the resend cooldown against the retry.
+        await pool
+          .query(
+            `UPDATE otp_challenges SET consumed_at = now()
+              WHERE email = $1 AND purpose = 'email_change' AND consumed_at IS NULL`,
+            [body.newEmail],
+          )
+          .catch(() => {});
+
+        req.log.error({ err }, 'could not send the email-change code');
+        throw new AppError(
+          502,
+          'EMAIL_SEND_FAILED',
+          'We could not send a code to that address just now. Check it and try again.',
+        );
+      }
+
+      return { ok: true, expiresIn: result.expiresIn, resendAfter: result.resendAfter };
+    },
+  );
+
+  fastify.post(
+    '/auth/email/change/verify',
+    { preHandler: fastify.requireAuth, config: { rateLimit: LOGIN_LIMIT } },
+    async (req) => {
+      const body = EmailChangeVerifyRequest.parse(req.body);
+      // AGAIN, and before the code is looked at — see `EmailChangeVerifyRequest` for the
+      // attack this closes. A wrong password must not cost the challenge an attempt.
+      const account = await ownerWithPassword(req, body.password);
+      const { tenant } = account;
+
+      const result = await verifyOtp(
+        pool,
+        env.OTP_PEPPER,
+        body.newEmail,
+        'email_change',
+        body.code,
+      );
+      if (!result.ok) {
+        throw new AppError(
+          result.reason === 'exhausted' ? 429 : 400,
+          result.reason === 'exhausted' ? 'OTP_ATTEMPTS_EXHAUSTED' : 'OTP_INCORRECT',
+          result.reason === 'exhausted'
+            ? 'Too many incorrect codes. Request another and try again.'
+            : `That code is not correct. ${result.attemptsLeft} attempt${result.attemptsLeft === 1 ? '' : 's'} left.`,
+        );
+      }
+
+      // Which session to spare — the same reading of the refresh cookie the password
+      // change makes, and the same safe direction when it will not verify.
+      let keep: string | null = null;
+      const cookie = req.cookies[REFRESH_COOKIE_NAME];
+      if (cookie) {
+        try {
+          keep = verifyRefreshToken(env.JWT_SECRET, cookie).jti;
+        } catch {
+          keep = null;
+        }
+      }
+
+      try {
+        await fastify.withTenant(tenant, async (client) => {
+          /*
+           * `email_verified` is set because it now IS: a code has just come back from
+           * this address. The two directory tables follow by trigger (0004, 0024) — the
+           * application never writes to either — and the second of them is what raises
+           * the unique violation caught below.
+           */
+          await client.query(
+            `UPDATE users SET email = $1, email_verified = true, updated_at = now() WHERE id = $2`,
+            [body.newEmail, tenant.userId],
+          );
+
+          await writeAudit(client, tenant.companyId, {
+            actorId: tenant.userId,
+            actorName: account.name,
+            actorRole: 'owner',
+            action: 'owner.email.change',
+            entity: 'users',
+            entityId: tenant.userId,
+            before: { email: account.email },
+            after: { email: body.newEmail },
+            ip: req.ip,
+            userAgent: (req.headers['user-agent'] as string | undefined) ?? null,
+          });
+
+          /*
+           * EVERY OTHER DEVICE IS SIGNED OUT, as on a password change and for the same
+           * reason: the address is half of how this account is entered, and a session
+           * opened under the old one should not outlive it. This screen keeps working.
+           */
+          await client.query(
+            `UPDATE refresh_sessions SET revoked_at = now()
+              WHERE user_id = $1 AND revoked_at IS NULL
+                AND ($2::uuid IS NULL OR jti <> $2::uuid)`,
+            [tenant.userId, keep],
+          );
+        });
+      } catch (err) {
+        /*
+         * Somebody registered the address between step one and step two. Rare, and it
+         * must not be a 500: the code was right, the address is simply no longer free.
+         */
+        if ((err as { code?: string }).code === '23505') {
+          throw new AppError(
+            409,
+            'EMAIL_TAKEN',
+            'That email address is already registered. Use a different one.',
+          );
+        }
+        throw err;
+      }
+
+      // To the OLD address, after the commit, and never allowed to fail the request —
+      // the change has happened whether or not the receipt can be delivered.
+      void mailer
+        .send({ to: account.email, ...emailChangedMessage(body.newEmail) })
+        .catch((err: unknown) => {
+          req.log.warn({ err }, 'could not notify the old address of an email change');
+        });
+
+      return {
+        ok: true,
+        email: body.newEmail,
+        message:
+          'Your sign-in email has been changed. Use it the next time you sign in — ' +
+          'your other devices have been signed out.',
+      };
     },
   );
 

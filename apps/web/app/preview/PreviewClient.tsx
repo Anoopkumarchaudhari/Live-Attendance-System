@@ -31,6 +31,10 @@ import {
   Skeleton,
   StatusChip,
 } from "../../components/ui/primitives";
+import { LetterDesignGallery } from "../../components/letters/LetterDesignGallery";
+import { LetterDocument } from "../../components/letters/LetterDocument";
+import { ScaledLetter } from "../../components/letters/ScaledLetter";
+import { defaultPages, fillPages, previewValue } from "../../lib/letters";
 
 /**
  * DESIGN_PROMPT.md §8 — every component, every state, before anything is wired to
@@ -289,6 +293,51 @@ const CALENDAR: CalendarDay[] = Array.from({ length: 28 }, (_, i) => {
   };
 });
 
+/**
+ * A letter for the ten designs to be drawn with.
+ *
+ * THE SIGNATURE AND THE STAMP ARE INLINE SVG, not files. This route runs with no session
+ * and no storage, and the thing most worth seeing here is where those two land on the
+ * page — the stamp across the signature and the rule under it — which a preview with
+ * neither would not show at all. There is deliberately no logo: half the designs have a
+ * fallback for a company that has not uploaded one, and this is where it gets looked at.
+ */
+const svg = (markup: string) => `data:image/svg+xml;utf8,${encodeURIComponent(markup)}`;
+
+const SAMPLE_SIGNATURE = svg(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 80"><path d="M8 58c18-34 30-44 36-30s-14 34-4 32 22-40 32-36-6 30 4 28 16-26 26-24-2 22 8 20 20-18 30-18 6 14 18 12 26-10 54-12" fill="none" stroke="#1d3fa3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+);
+
+const SAMPLE_STAMP = svg(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><g fill="none" stroke="#b3202c" stroke-width="3"><circle cx="60" cy="60" r="54"/><circle cx="60" cy="60" r="38"/></g><text x="60" y="56" text-anchor="middle" font-family="Arial" font-size="13" font-weight="700" fill="#b3202c">NORTHWIND</text><text x="60" y="74" text-anchor="middle" font-family="Arial" font-size="10" fill="#b3202c">BENGALURU</text></svg>',
+);
+
+const SAMPLE_LETTERHEAD = {
+  companyName: "Northwind Fabrication",
+  address: "14 Residency Road\nBengaluru, Karnataka 560025",
+  phone: "+91 80 1234 5678",
+  email: "hr@northwind.example",
+  website: "northwind.example",
+  registration: "GSTIN 29ABCDE1234F1Z5",
+};
+
+const SAMPLE_LETTER = {
+  letterhead: SAMPLE_LETTERHEAD,
+  logoUrl: null,
+  pages: fillPages(
+    defaultPages("offer"),
+    { company_name: SAMPLE_LETTERHEAD.companyName, signatory_name: "Ravi Sharma" },
+    previewValue,
+  ),
+  owner: {
+    signatureUrl: SAMPLE_SIGNATURE,
+    stampUrl: SAMPLE_STAMP,
+    name: "Ravi Sharma",
+    title: "Director",
+  },
+  employee: { name: previewValue("employee_name"), signatureUrl: null },
+};
+
 export function PreviewClient() {
   return (
     <AlertProvider>
@@ -303,6 +352,7 @@ function Gallery() {
   const [drawer, setDrawer] = useState(false);
   const [range, setRange] = useState<"today" | "week" | "month">("week");
   const [evidence, setEvidence] = useState<DayEvidence | null>(null);
+  const [letterDesign, setLetterDesign] = useState(1);
   const toast = useToast();
 
   return (
@@ -730,6 +780,24 @@ function Gallery() {
           The hatch means the week-off survives greyscale printing, which is how
           most of these calendars end up being read.
         </p>
+      </Section>
+
+      <Section title="Letters — the ten designs">
+        <p className="mb-4 text-body text-ink2">
+          One letter, drawn ten ways. The designs are fixed; everything in them — the
+          name, the address, the wording, the signature and the stamp — is the
+          company&rsquo;s own. Pick one to see both of its pages at full width.
+        </p>
+        <LetterDesignGallery
+          letter={SAMPLE_LETTER}
+          selected={letterDesign}
+          onSelect={setLetterDesign}
+        />
+        <div className="mx-auto mt-6 max-w-3xl overflow-hidden rounded-card border border-line bg-raised p-3 sm:p-5">
+          <ScaledLetter>
+            <LetterDocument {...SAMPLE_LETTER} design={letterDesign} />
+          </ScaledLetter>
+        </div>
       </Section>
     </main>
   );

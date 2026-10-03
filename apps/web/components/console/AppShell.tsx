@@ -86,6 +86,7 @@ export function AppShell({
   showSync = true,
   loginHref,
   primary,
+  settingsNav = [],
   banner,
   children,
 }: {
@@ -130,6 +131,16 @@ export function AppShell({
    */
   primary?: NavItem;
   /**
+   * Screens that are reached from SETTINGS rather than from the navigation — the owner's
+   * Profile and Permissions.
+   *
+   * NOT IN `nav`, and that is the whole of what this prop means: they are left out of
+   * the rail and out of the phone's tab bar, and listed instead at the top of the
+   * Settings sheet on a desktop and in the account block of the More sheet on a phone.
+   * Every screen is still exactly one tap further than a nav item, on both.
+   */
+  settingsNav?: readonly NavItem[];
+  /**
    * The strip above the page — the notice banner, or nothing.
    *
    * PASSED AS A NODE rather than fetched here, and that is what keeps this component
@@ -171,7 +182,12 @@ export function AppShell({
   const overflow = rest.slice(inline);
   // "More" lights up when the page you are on lives inside it, or the bar would say
   // nothing is selected while you are clearly somewhere.
-  const overflowActive = overflow.some((item) => item.href === pathname);
+  //
+  // A SETTINGS SCREEN COUNTS TOO. On a phone Profile and Permissions are opened from
+  // this same sheet, so being on one of them is being somewhere inside More.
+  const overflowActive = [...overflow, ...settingsNav].some(
+    (item) => item.href === pathname,
+  );
 
   /**
    * THE BELL ON THE PHONE BAND — the notices item, promoted out of the navigation.
@@ -746,7 +762,13 @@ export function AppShell({
                * is no nav at all — see the fallbacks up there. Neither of those folds:
                * a sheet a person opened deliberately is already the fold.
                */}
-              <RailSettings collapsed={collapsed} showSync={showSync} loginHref={loginHref} />
+              <RailSettings
+                collapsed={collapsed}
+                showSync={showSync}
+                loginHref={loginHref}
+                links={settingsNav}
+                pathname={pathname}
+              />
             </div>
           </nav>
         )}
@@ -1097,6 +1119,37 @@ export function AppShell({
                 overflow.length === 0 ? "" : "mt-1 border-t border-line pt-1"
               }
             >
+              {/*
+               * THE SETTINGS SCREENS — Profile and Permissions — at the head of the
+               * account block, which is where the desktop's Settings sheet puts them.
+               *
+               * The same row recipe as the destinations above, because they ARE
+               * destinations: each navigates and closes the sheet behind it. What
+               * separates them from that list is the rule over this block, not a
+               * different look.
+               */}
+              {settingsNav.map((item) => {
+                const Icon = NAV_ICONS[item.icon];
+                const active = pathname === item.href;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMoreOpen(false)}
+                    aria-current={active ? "page" : undefined}
+                    className={`flex min-h-[52px] items-center gap-3 px-1 text-body ${
+                      active ? "font-medium text-brand-ink" : "text-ink"
+                    }`}
+                  >
+                    <Icon
+                      className={`h-5 w-5 shrink-0 ${
+                        active ? "text-brand-ink" : "text-ink3"
+                      }`}
+                    />
+                    {item.label}
+                  </Link>
+                );
+              })}
               <ChangePasswordButton sheet />
               {/*
                * THE PHONE IS THE DEVICE THIS ONE IS ACTUALLY FOR. The desktop rail

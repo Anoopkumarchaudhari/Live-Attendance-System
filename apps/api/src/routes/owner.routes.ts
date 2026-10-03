@@ -14,6 +14,7 @@ import {
   CheckoutClaimDecision,
   CORRECTION_WINDOW_DAYS,
   CompanyAddressRequest,
+  CompanyDetailsRequest,
   CompanyLogoRequest,
   CompensationCreateRequest,
   EmployeeDepartmentRequest,
@@ -22,6 +23,11 @@ import {
   IsoDate,
   RejectEmployeeRequest,
   LeaveDecisionRequest,
+  LetterDesignRequest,
+  LetterKind,
+  LetterSigningRequest,
+  LetterTemplateRequest,
+  OwnerProfileRequest,
   PhotoChangeDecisionRequest,
   RulesUpdateRequest,
   Uuid,
@@ -78,6 +84,15 @@ import {
   fetchPhotoChangeRequests,
 } from '../db/queries/photoRequest.queries.js';
 import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
+import {
+  fetchLetterRecipient,
+  fetchLetterSigning,
+  fetchLetterTemplate,
+  saveLetterSigning,
+  saveLetterTemplate,
+  setLetterDesign,
+  type LetterSigning,
+} from '../db/queries/letters.queries.js';
 import {
   announcementPush,
   checkoutAskedPush,
@@ -3606,6 +3621,72 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   });
 
   /**
+   * The owner's own name and phone.
+   *
+   * THE THIRD FORM ON THIS SCREEN, and built like the other two: partial by key, audited
+   * field by field, silent when nothing changed.
+   *
+   * NOT `/me/profile`, though the owner is a user and that route would reach their row.
+   * It does not accept a name — a member of staff's is set by their employer — and
+   * widening it to take one would hand every employee the ability to rename themselves
+   * on the roster and on their own payslips. The owner is the one person with nobody
+   * above them to do it, so the exception lives on the owner's side of the API.
+   *
+   * THE EMAIL IS NOT ACCEPTED HERE. It is the sign-in address and is changed through
+   * /auth/email/change, which proves the new mailbox first.
+   */
+  fastify.patch('/owner/profile', owner, async (req) => {
+    const { tenant } = context(req);
+    const body = OwnerProfileRequest.parse(req.body);
+
+    const COLUMNS = { name: 'name', phone: 'phone' } as const;
+    const sent = (Object.keys(COLUMNS) as (keyof typeof COLUMNS)[]).filter(
+      (key) => key in body,
+    );
+    if (sent.length === 0) {
+      throw new AppError(400, 'NOTHING_TO_UPDATE', 'No details were sent.');
+    }
+
+    // Read BEFORE the write, so the history says who made the change under the name
+    // they had when they made it.
+    const who = await actor(req);
+
+    await fastify.withTenant(tenant, async (client) => {
+      const SNAPSHOT = `SELECT name, phone FROM users WHERE id = $1`;
+      const { rows: before } = await client.query(SNAPSHOT, [tenant.userId]);
+      if (!before[0]) throw new AppError(404, 'NOT_FOUND', 'Account not found.');
+
+      // $1 is the user id, so the value placeholders start at $2.
+      const assignments = sent.map((key, i) => `${COLUMNS[key]} = $${i + 2}`);
+      await client.query(
+        `UPDATE users SET ${assignments.join(', ')}, updated_at = now() WHERE id = $1`,
+        // A blank phone is stored as NULL; the schema has already refused a blank name.
+        [tenant.userId, ...sent.map((key) => body[key] || null)],
+      );
+
+      const { rows: after } = await client.query(SNAPSHOT, [tenant.userId]);
+
+      const changes = diff(before[0], after[0] ?? {});
+      if (Object.keys(changes.after).length > 0) {
+        await writeAudit(client, tenant.companyId, {
+          actorId: who.id,
+          actorName: who.name,
+          actorRole: 'owner',
+          action: 'owner.profile.update',
+          entity: 'users',
+          entityId: tenant.userId,
+          before: changes.before,
+          after: changes.after,
+          ip: who.ip,
+          userAgent: who.userAgent,
+        });
+      }
+    });
+
+    return { ok: true };
+  });
+
+  /**
    * The company address, edited here rather than at signup.
    *
    * WHY THIS ENDPOINT EXISTS AT ALL: the address was collected on step 1 of owner
@@ -3685,6 +3766,84 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         });
       }
     });
+
+    return { ok: true };
+  });
+
+  /**
+   * The company's name, GSTIN and size — the three facts on the profile that were typed
+   * at signup and could never be corrected afterwards.
+   *
+   * THE SAME SHAPE AS THE ADDRESS ROUTE ABOVE, deliberately: partial by key, audited
+   * field by field, and silent in the history when nothing actually changed. They are two
+   * forms on one screen writing to one row, and an owner should not have to learn that
+   * one of them behaves differently.
+   *
+   * THE NAME IS CACHED, which the address is not. `CompanyContext` carries it, and
+   * /auth/me — which both console headers are drawn from — reads it from there. Without
+   * the invalidation at the end, the profile would show the new name while the header
+   * above it went on showing the old one for the LRU's five minutes.
+   *
+   * WHAT A RENAME DOES NOT TOUCH: the company code, and the prefix on every employee ID.
+   * Both were derived from the name once and are identifiers now — staff sign in with
+   * the code — so they stay exactly as they are.
+   */
+  fastify.patch('/owner/company/details', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const body = CompanyDetailsRequest.parse(req.body);
+    const who = await actor(req);
+
+    const COLUMNS = {
+      name: 'name',
+      gstin: 'gstin',
+      organizationSize: 'organization_size',
+    } as const;
+
+    const sent = (Object.keys(COLUMNS) as (keyof typeof COLUMNS)[]).filter(
+      (key) => key in body,
+    );
+    if (sent.length === 0) {
+      throw new AppError(400, 'NOTHING_TO_UPDATE', 'No company details were sent.');
+    }
+
+    await fastify.withTenant(tenant, async (client) => {
+      const SNAPSHOT = `SELECT name, gstin, organization_size FROM companies WHERE id = $1`;
+      const { rows: before } = await client.query(SNAPSHOT, [company.id]);
+      if (!before[0]) throw new AppError(404, 'NOT_FOUND', 'Company not found.');
+
+      // $1 is the company id, so the value placeholders start at $2.
+      const assignments = sent.map((key, i) => `${COLUMNS[key]} = $${i + 2}`);
+      await client.query(
+        `UPDATE companies SET ${assignments.join(', ')}, updated_at = now() WHERE id = $1`,
+        [
+          company.id,
+          // Only the GSTIN can arrive empty — the schema refuses a blank name or a size
+          // of zero — and an empty one is stored as NULL, so the profile's em dash means
+          // "not set" rather than sometimes meaning a GSTIN that exists and is blank.
+          ...sent.map((key) => (key === 'gstin' ? body.gstin || null : body[key])),
+        ],
+      );
+
+      const { rows: after } = await client.query(SNAPSHOT, [company.id]);
+
+      const changes = diff(before[0], after[0] ?? {});
+      if (Object.keys(changes.after).length > 0) {
+        await writeAudit(client, tenant.companyId, {
+          actorId: who.id,
+          actorName: who.name,
+          actorRole: 'owner',
+          action: 'company.details.update',
+          entity: 'companies',
+          entityId: company.id,
+          before: changes.before,
+          after: changes.after,
+          ip: who.ip,
+          userAgent: who.userAgent,
+        });
+      }
+    });
+
+    invalidateCompany(companyCache, company.id, cacheBus);
 
     return { ok: true };
   });
@@ -3815,6 +3974,248 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     invalidateCompany(companyCache, company.id, cacheBus);
 
     return { logoUrl: null };
+  });
+
+  // -------------------------------------------------------------------------
+  // Offer letters and leaving letters (0029).
+  //
+  // The owner writes the wording once and picks one of ten fixed designs; a letter is
+  // then made for one employee by the browser, which prints it the way it prints a
+  // payslip. So everything below is about the TEMPLATE and the things printed on it —
+  // there is no route that produces a letter, because nothing on this server does.
+  //
+  // OWNER ONLY, AND NOT GRANTABLE. `letters` is deliberately absent from DELEGATE_AREAS,
+  // so the guard refuses a delegate here before any of this runs, and the policies on
+  // both tables name `app_is_owner()` underneath it.
+  // -------------------------------------------------------------------------
+
+  /** Signs the two images a letter prints. A link that cannot be signed is just absent. */
+  async function signedSigning(req: FastifyRequest, signing: LetterSigning) {
+    const [signatureUrl, stampUrl] = await Promise.all([
+      signing.signatureKey ? signPhoto(req, signing.signatureKey) : null,
+      signing.stampKey ? signPhoto(req, signing.stampKey) : null,
+    ]);
+    return {
+      signatureUrl,
+      stampUrl,
+      signatoryName: signing.signatoryName,
+      signatoryTitle: signing.signatoryTitle,
+    };
+  }
+
+  /**
+   * The owner's signature, the company stamp, and the name printed under them.
+   *
+   * ONE ROW FOR BOTH KINDS OF LETTER, which is why this is not under `:kind`. The person
+   * who signs an offer is the person who signs a relieving letter, and asking for the same
+   * stamp twice would only produce two that drift apart.
+   *
+   * PARTIAL BY KEY, like the company address above: a key that was not sent leaves its
+   * column alone, and `null` — or a blank name — clears it.
+   *
+   * It sits beside `/owner/letters/:kind` without colliding: the router prefers a static
+   * segment to a parameter, whatever order the two are registered in.
+   */
+  fastify.put('/owner/letters/signing', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const body = LetterSigningRequest.parse(req.body);
+
+    const KEYS = ['signatureKey', 'stampKey', 'signatoryName', 'signatoryTitle'] as const;
+    const sent = KEYS.filter((key) => key in body);
+    if (sent.length === 0) {
+      throw new AppError(400, 'NOTHING_TO_UPDATE', 'No signature details were sent.');
+    }
+
+    /*
+     * THE KEYS ARE VERIFIED, NOT TRUSTED — the same check the logo gets, against the
+     * `letter` kind. Without it an owner could print another company's stamp on their own
+     * letters by sending its key, and the kind is what stops an employee's profile photo
+     * being saved as a signature.
+     */
+    try {
+      for (const key of ['signatureKey', 'stampKey'] as const) {
+        const value = body[key];
+        if (value) assertKeyBelongsToCompany(value, company.id, 'letter');
+      }
+    } catch (err) {
+      if (err instanceof PhotoKeyError) {
+        throw new AppError(400, 'BAD_PHOTO_KEY', err.message);
+      }
+      throw err;
+    }
+
+    const who = await actor(req);
+
+    const { next, replaced } = await fastify.withTenant(tenant, async (client) => {
+      const before = await fetchLetterSigning(client);
+      const next: LetterSigning = { ...before };
+      for (const key of sent) {
+        // A blank name is how a text box says "cleared". Stored as NULL, so "not set"
+        // means one thing rather than sometimes meaning an empty string.
+        next[key] = body[key] || null;
+      }
+
+      await saveLetterSigning(client, tenant.companyId, next);
+
+      const changes = diff({ ...before }, { ...next });
+      if (Object.keys(changes.after).length > 0) {
+        await writeAudit(client, tenant.companyId, {
+          actorId: who.id,
+          actorName: who.name,
+          actorRole: 'owner',
+          action: 'letter.signing.update',
+          entity: 'letter_signing',
+          entityId: company.id,
+          before: changes.before,
+          after: changes.after,
+          ip: who.ip,
+          userAgent: who.userAgent,
+        });
+      }
+
+      // The objects nothing points at any more — read before the write, deleted after it.
+      const kept = new Set([next.signatureKey, next.stampKey]);
+      const replaced = [before.signatureKey, before.stampKey].filter(
+        (key): key is string => key !== null && !kept.has(key),
+      );
+      return { next, replaced };
+    });
+
+    /*
+     * After the commit, and never allowed to fail the request — the same order as the
+     * logo. An orphaned object costs a few kilobytes; deleting first and then failing to
+     * save would leave every letter pointing at a signature that no longer exists.
+     */
+    if (replaced.length > 0) {
+      await storage.deleteObjects(replaced).catch((err: unknown) => {
+        req.log.warn({ err }, 'could not delete a replaced letter image');
+        return [];
+      });
+    }
+
+    return { signing: await signedSigning(req, next) };
+  });
+
+  /**
+   * One person's record, for the letter being made for them.
+   *
+   * A SEPARATE READ FROM THE ROSTER because it carries what the roster does not — the
+   * address, and the pay in force today — and because it is asked for one person at the
+   * moment they are chosen rather than for everybody on the off chance.
+   */
+  fastify.get('/owner/letters/recipients/:id', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const id = Uuid.parse((req.params as { id: string }).id);
+
+    const recipient = await fastify.withTenant(tenant, (client) =>
+      fetchLetterRecipient(client, id, localDateFor(company.timezone)),
+    );
+    if (!recipient) {
+      throw new AppError(404, 'NOT_FOUND', 'That employee is not on your roster.');
+    }
+    return { recipient };
+  });
+
+  /** The saved wording for one kind of letter — null until it has been designed. */
+  fastify.get('/owner/letters/:kind', owner, async (req) => {
+    const { tenant } = context(req);
+    const kind = LetterKind.parse((req.params as { kind: string }).kind);
+
+    const { template, signing } = await fastify.withTenant(tenant, async (client) => ({
+      template: await fetchLetterTemplate(client, kind),
+      signing: await fetchLetterSigning(client),
+    }));
+
+    return { template, signing: await signedSigning(req, signing) };
+  });
+
+  /**
+   * Saves the wording — the letterhead details, the pages, and the chosen design.
+   *
+   * THE WHOLE TEMPLATE, EVERY TIME. It is one document the owner edits on one screen, and
+   * a partial update would have to describe "page three, second field" in a request body.
+   * Replacing it is what the form already holds.
+   */
+  fastify.put('/owner/letters/:kind', owner, async (req) => {
+    const { tenant } = context(req);
+    const kind = LetterKind.parse((req.params as { kind: string }).kind);
+    const body = LetterTemplateRequest.parse(req.body);
+    const who = await actor(req);
+
+    const template = await fastify.withTenant(tenant, async (client) => {
+      const { created } = await saveLetterTemplate(client, {
+        companyId: tenant.companyId,
+        kind,
+        userId: tenant.userId,
+        body,
+      });
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: created ? 'letter.template.create' : 'letter.template.update',
+        entity: 'letter_templates',
+        entityId: null,
+        /*
+         * A SUMMARY, not the wording. The audit log is append-only and shown on the
+         * profile's change history; a six-thousand-character page pasted into it on every
+         * save would bury the entries around it and could never be removed.
+         */
+        after: { kind, design: body.design, pages: body.pages.length },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return fetchLetterTemplate(client, kind);
+    });
+
+    return { template };
+  });
+
+  /**
+   * Chooses one of the ten designs for a letter that already has its wording.
+   *
+   * ITS OWN ROUTE, so the design gallery can change the look without holding — or
+   * resending — the wording it is drawn over.
+   */
+  fastify.put('/owner/letters/:kind/design', owner, async (req) => {
+    const { tenant } = context(req);
+    const kind = LetterKind.parse((req.params as { kind: string }).kind);
+    const body = LetterDesignRequest.parse(req.body);
+    const who = await actor(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const changed = await setLetterDesign(client, {
+        kind,
+        design: body.design,
+        userId: tenant.userId,
+      });
+      if (!changed) {
+        throw new AppError(
+          409,
+          'LETTER_NOT_DESIGNED',
+          'Write the letter first, then choose a design for it.',
+        );
+      }
+
+      if (changed.previous !== body.design) {
+        await writeAudit(client, tenant.companyId, {
+          actorId: who.id,
+          actorName: who.name,
+          actorRole: 'owner',
+          action: 'letter.design.set',
+          entity: 'letter_templates',
+          entityId: null,
+          before: { kind, design: changed.previous },
+          after: { kind, design: body.design },
+          ip: who.ip,
+          userAgent: who.userAgent,
+        });
+      }
+
+      return { design: body.design };
+    });
   });
 
   /** §8.2 — reverse-chronological change history. Append-only, so this is the record. */

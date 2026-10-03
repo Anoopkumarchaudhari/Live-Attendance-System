@@ -26,6 +26,8 @@ export type NavIconName =
   | 'announcements'
   | 'permissions'
   | 'leaderboard'
+  | 'offerLetter'
+  | 'leavingLetter'
   | 'profile';
 
 const SHARED = {
@@ -199,6 +201,41 @@ function LeaderboardIcon({ className }: { className?: string }) {
 }
 
 /**
+ * A sheet of paper with a tick — a letter that says yes. The offer letter.
+ *
+ * The folded corner is what makes it a DOCUMENT rather than a box: at 20px a plain
+ * rectangle with lines in it is the dashboard's own tile, three rows up.
+ */
+function OfferLetterIcon({ className }: { className?: string }) {
+  return (
+    <svg {...SHARED} className={className}>
+      <path d="M5 2.5h6.5l3.5 3.5v11.5H5z" />
+      <path d="M11.5 2.5V6H15" />
+      <path d="M7.5 12.2l1.8 1.8 3.4-3.6" />
+    </svg>
+  );
+}
+
+/**
+ * The same sheet with an arrow leaving it — the leaving letter.
+ *
+ * DELIBERATELY THE OFFER LETTER'S SHEET, which is the opposite of the choice made for
+ * Holidays and Attendance. Those two are unrelated screens that happened to share a
+ * calendar; these two are a pair, sit next to each other, and should read as one. What
+ * tells them apart is the mark inside, and a tick and an arrow do not blur at this size.
+ */
+function LeavingLetterIcon({ className }: { className?: string }) {
+  return (
+    <svg {...SHARED} className={className}>
+      <path d="M5 2.5h6.5l3.5 3.5v11.5H5z" />
+      <path d="M11.5 2.5V6H15" />
+      <path d="M7.5 12.5h5" />
+      <path d="M10.6 10.4l2.1 2.1-2.1 2.1" />
+    </svg>
+  );
+}
+
+/**
  * Settings — an eight-tooth gear.
  *
  * THIS FILE USED TO ARGUE AGAINST ONE, and the argument was half right. It said a cog's
@@ -260,5 +297,7 @@ export const NAV_ICONS: Record<
   announcements: AnnouncementsIcon,
   permissions: PermissionsIcon,
   leaderboard: LeaderboardIcon,
+  offerLetter: OfferLetterIcon,
+  leavingLetter: LeavingLetterIcon,
   profile: ProfileIcon,
 };
