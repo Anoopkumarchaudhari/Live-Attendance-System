@@ -335,74 +335,69 @@ describe('the letter an owner starts from', () => {
   });
 
   /**
-   * The appointment letter is four pages, and only the last is signed — by both sides,
-   * which is what "kindly sign and return a copy" asks for.
+   * The offer is signed by the company on the page that makes it, and accepted by the
+   * employee on the page that ends it. The terms between them are signed by neither.
    */
-  it('signs the appointment letter once, at the end, by both sides', () => {
-    expect(defaultPages('offer').map((p) => p.signer)).toEqual([
-      'none',
-      'none',
-      'none',
-      'both',
-    ]);
+  it('has the company sign the offer and the employee sign the acceptance', () => {
+    expect(defaultPages('offer').map((p) => p.signer)).toEqual(['owner', 'none', 'employee']);
+  });
+
+  /** WHICH PAGE HOLDS WHAT is the format: the offer, the terms, the undertaking. */
+  it('divides the offer letter into its three headed pages', () => {
+    const [offer, terms, undertaking] = defaultPages('offer');
+    expect(defaultPages('offer')).toHaveLength(3);
+
+    expect(offer?.heading).toBe('Offer of Employment');
+    expect(offer?.body).toContain('Dear {{employee_name}},');
+
+    expect(terms?.heading).toBe('Terms of Employment');
+    expect(terms?.body.startsWith('1. Compensation')).toBe(true);
+    expect(terms?.body).toContain('7. Salary Appraisal');
+
+    expect(undertaking?.heading).toBe('Confidentiality and Non-Disclosure');
+    // Named by the blanks, not by any one company or person: this is what EVERY company
+    // starts from, and it is issued to women as well as men.
+    expect(undertaking?.body).toContain('{{employee_name}} agrees');
+    expect(undertaking?.body).toContain('{{company_name}}');
+    expect(undertaking?.body).not.toMatch(/\b(he|him|his)\b/i);
+    expect(undertaking?.body).toContain('accept this offer of employment');
   });
 
   /**
-   * WHICH PAGE HOLDS WHAT is the format, not an accident of length: the appointment and
-   * the job, then pay through appraisal, then confidentiality alone, then the close.
+   * The particulars are a table of fields on the offer page — and RESPONSIBILITY is one
+   * of them, beside the designation it explains.
    */
-  it('divides the appointment letter into its four pages', () => {
-    const [first, second, third, fourth] = defaultPages('offer');
-
-    expect(first?.heading).toBe('Appointment Letter');
-    expect(first?.body).toContain('1. Job Responsibilities');
-    expect(first?.body).not.toContain('2. Compensation');
-
-    expect(second?.body.startsWith('2. Compensation')).toBe(true);
-    expect(second?.body).toContain('6. Official Holiday List');
-    expect(second?.body).toContain('8. Salary Appraisal');
-    expect(second?.body).not.toContain('9. Documents Required');
-
-    expect(third?.heading).toBe('Confidentiality and Non-Disclosure');
-    // Named by the blank, not by any one company: this is what EVERY company starts from.
-    expect(third?.body).toContain('{{employee_name}} agrees');
-    expect(third?.body).toContain('{{company_name}}');
-
-    expect(fourth?.body.startsWith('9. Documents Required')).toBe(true);
-    expect(fourth?.body).toContain('10. Acceptance by Employee');
+  it('lists the particulars of the appointment as fields, responsibility among them', () => {
+    expect(defaultPages('offer')[0]?.fields).toEqual([
+      { label: 'Designation', value: '{{designation}}' },
+      { label: 'Responsibility', value: '{{responsibility}}' },
+      { label: 'Department', value: '{{department}}' },
+      { label: 'Date of joining', value: '{{joining_date}}' },
+      { label: 'Monthly salary', value: '{{monthly_salary}}' },
+    ]);
   });
 
-  it('carries every numbered section of the appointment letter, in order', () => {
-    const text = defaultPages('offer')
-      .map((p) => p.body)
-      .join('\n\n');
-    const titles = [...text.matchAll(/^(\d{1,2})\. ([A-Z][^\n]*)$/gm)]
-      // The leave policy's own two sub-points restart at 1; the sections do not.
-      .filter(
-        (match) => !['Weekly Off', 'Casual Leave and Company Rules'].includes(match[2] ?? ''),
-      )
-      .map((match) => `${match[1]}. ${match[2]}`);
+  it('numbers the terms from 1 to 7, in order', () => {
+    const terms = defaultPages('offer')[1]?.body ?? '';
+    const titles = [...terms.matchAll(/^(\d)\. ([A-Z][^\n]*)$/gm)].map(
+      (match) => `${match[1]}. ${match[2]}`,
+    );
     expect(titles).toEqual([
-      '1. Job Responsibilities',
-      '2. Compensation',
-      '3. Working Hours',
-      '4. Probation Period',
-      '5. Terms & Conditions',
-      '6. Official Holiday List',
-      '7. Leave & Holiday Policy',
-      '8. Salary Appraisal',
-      '9. Documents Required',
-      '10. Acceptance by Employee',
+      '1. Compensation',
+      '2. Working Hours',
+      '3. Probation Period',
+      '4. Terms & Conditions',
+      '5. Official Holiday List',
+      '6. Leave & Holiday Policy',
+      '7. Salary Appraisal',
     ]);
   });
 
   it('asks only for what a record cannot know', () => {
-    // Name, address, joining date and salary come from the record. These do not.
+    // Name, department, joining date and salary come from the record. These do not.
     expect(blanksToAsk(defaultPages('offer'))).toEqual([
       'designation',
-      'job_responsibilities',
-      'technical_skills',
-      'skills',
+      'responsibility',
       'work_start_time',
       'work_end_time',
       'working_days',
@@ -457,16 +452,13 @@ describe('fitting a page onto one sheet', () => {
 
   /**
    * The standard letters must fit as written — they are what an owner who has changed
-   * nothing prints. The second page of the appointment letter is the full one.
+   * nothing prints.
    */
   it('fits every page of the standard letters on its sheet', () => {
     for (const kind of ['offer', 'leaving'] as const) {
       const fits = fillPages(defaultPages(kind), {}, previewValue).map(pageFit);
       expect(fits, kind).not.toContain('overflow');
     }
-    const offer = fillPages(defaultPages('offer'), {}, previewValue).map(pageFit);
-    expect(offer[0]).toBe('normal');
-    expect(offer[1]).not.toBe('normal');
   });
 });
 
@@ -514,16 +506,20 @@ describe('the line of a paragraph set in bold', () => {
     expect(leadLine(long)).toBeNull();
   });
 
-  it('bolds every section title of the standard appointment letter', () => {
+  it('bolds the seven section titles of the standard terms, and nothing else', () => {
     const bold = fillPages(defaultPages('offer'), {})
       .flatMap((p) => p.paragraphs)
       .map((paragraph) => leadLine(paragraph)?.title)
       .filter((title): title is string => title !== undefined);
-    expect(bold).toContain('1. Job Responsibilities');
-    expect(bold).toContain('6. Official Holiday List');
-    expect(bold).toContain('10. Acceptance by Employee');
-    expect(bold.some((title) => title.startsWith('Subject:'))).toBe(true);
-    expect(bold).toHaveLength(13);
+    expect(bold).toEqual([
+      '1. Compensation',
+      '2. Working Hours',
+      '3. Probation Period',
+      '4. Terms & Conditions',
+      '5. Official Holiday List',
+      '6. Leave & Holiday Policy',
+      '7. Salary Appraisal',
+    ]);
   });
 });
 

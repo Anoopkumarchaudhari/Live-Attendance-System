@@ -442,98 +442,103 @@ export function letterheadFromProfile(profile: LetterProfile): LetterLetterhead 
  * point is a letter they could issue as it stands, written with the blanks already in it,
  * which they then change to say what their company actually says.
  *
- * THE OFFER LETTER IS AN APPOINTMENT LETTER, in the form a company here actually issues
- * one: dated, addressed to the person, with a subject line, and then numbered sections —
- * responsibilities, pay, hours, probation, terms, the holiday list, the leave policy, the
- * appraisal, the documents to bring — closing with the company's signature and the
- * employee's acceptance. It replaced a short generic "we are pleased to offer" letter
- * that every owner would have had to rewrite into this shape anyway.
+ * THE OFFER LETTER IS THREE PAGES, each a different kind of thing and each headed for
+ * what it is:
  *
- * FOUR PAGES, DIVIDED THE WAY THE COMPANY THAT WROTE IT DIVIDES IT. The appointment and
- * what the job is; then everything about pay, hours, holidays and leave; then the
- * confidentiality undertaking on a page of its own, where it reads as the separate
- * promise it is; then what to bring and the signatures. Only the last is signed — by both
- * sides, which is what "kindly sign and return a copy" asks for.
+ *   Offer of Employment          the letter itself — a short offer, then the particulars
+ *                                of the appointment as a table of fields, signed by the
+ *                                company.
+ *   Terms of Employment          seven numbered sections: pay, hours, probation, terms,
+ *                                the holiday list, the leave policy, the appraisal.
+ *   Confidentiality and          the undertaking, on a page of its own where it reads as
+ *   Non-Disclosure               the separate promise it is — and under it the
+ *                                acceptance, signed by the employee.
  *
- * THE SECOND PAGE IS LONG ON PURPOSE — seven sections on one sheet — and fits because a
- * full page is set in tighter type (see `pageFit`). Splitting it would put the leave
- * policy on a different sheet from the holiday list it belongs with.
- *
- * THE CONFIDENTIALITY PAGE NAMES THE COMPANY BY ITS BLANK, not by name. This is what every
- * company starts from, so it says "{{company_name}}, its group companies and any other
- * associated entity"; an owner whose undertaking has to list particular ventures by name
- * types them into that sentence on the Design screen.
+ * THE PARTICULARS ARE FIELDS, NOT SENTENCES. Designation, responsibility, department,
+ * joining date and salary are what a reader looks the letter up for a year later, and a
+ * table is where they are found without reading a paragraph. RESPONSIBILITY is its own
+ * field beside the designation: "Web Developer" says what somebody is called and not
+ * what they are answerable for, and that second thing is what a dispute turns on.
  *
  * A SECTION'S TITLE AND ITS TEXT SHARE A PARAGRAPH — one line break between them, not a
- * blank line. That is what makes `leadLine` set the title in bold, and it keeps the
- * numbered heading from being stranded at the foot of a page away from what it heads.
+ * blank line. That is what makes `leadLine` set the title in bold.
+ *
+ * THE HOLIDAY LIST IS ONE LINE, bulleted along it rather than down the page. Eight
+ * holidays one under another took a third of the sheet and pushed the leave policy they
+ * belong with on to the next one.
  *
  * THE HOLIDAY LIST AND THE LEAVE RULES ARE WORDING, NOT DATA. They are not read from the
  * Holidays screen or the Rules screen: a letter is what was promised to one person on one
  * day, and it must not change under them because a rule was edited afterwards. The owner
  * edits the list here to match what their company observes.
+ *
+ * THE CONFIDENTIALITY PAGE NAMES NO PARTICULAR COMPANY OR PERSON. This is what EVERY
+ * company starts from, so it says "{{company_name}}, its group companies and any other
+ * associated entity" and "the employee"; an owner whose undertaking has to list
+ * particular ventures by name types them into that sentence on the Design screen.
  */
 export function defaultPages(kind: LetterKind): LetterPage[] {
   if (kind === 'offer') {
     return [
       {
-        heading: 'Appointment Letter',
+        heading: 'Offer of Employment',
         body:
           'Date: {{issue_date}}\n\n' +
-          'To,\n{{employee_name}}\n{{employee_address}}\n\n' +
-          'Subject: Appointment for the Position of {{designation}}\n\n' +
           'Dear {{employee_name}},\n\n' +
-          'We are pleased to offer you an appointment as {{designation}} at ' +
-          '{{company_name}}, effective from {{joining_date}}.\n\n' +
-          '1. Job Responsibilities\n' +
-          'You will be responsible for: {{job_responsibilities}}\n' +
-          'Technical Skills:\n' +
-          '{{technical_skills}}\n' +
-          'Skills: {{skills}}',
-        signer: 'none',
-        fields: [],
+          'We are pleased to offer you the position of {{designation}} at ' +
+          '{{company_name}}. We were impressed with your background and believe you ' +
+          'will be a valuable member of our team.\n\n' +
+          'Your employment will begin on {{joining_date}}. Your monthly salary will be ' +
+          '{{monthly_salary}}, payable at the end of each month, subject to the ' +
+          'deductions required by law.\n\n' +
+          'The details of your appointment are set out below. Please read the terms on ' +
+          'the next page, and sign and return a copy of this letter to confirm that you ' +
+          'accept.\n\n' +
+          'We look forward to welcoming you.',
+        signer: 'owner',
+        fields: [
+          { label: 'Designation', value: '{{designation}}' },
+          { label: 'Responsibility', value: '{{responsibility}}' },
+          { label: 'Department', value: '{{department}}' },
+          { label: 'Date of joining', value: '{{joining_date}}' },
+          { label: 'Monthly salary', value: '{{monthly_salary}}' },
+        ],
       },
       {
-        heading: '',
+        heading: 'Terms of Employment',
         body:
-          '2. Compensation\n' +
+          '1. Compensation\n' +
           'Your salary will be {{monthly_salary}} per month, along with applicable ' +
           'benefits as per company policy.\n\n' +
-          '3. Working Hours\n' +
+          '2. Working Hours\n' +
           'Your working hours will be from {{work_start_time}} to {{work_end_time}}, ' +
           '{{working_days}} days a week.\n\n' +
-          '4. Probation Period\n' +
+          '3. Probation Period\n' +
           'You will be on probation for a period of {{probation_period}}, during which ' +
           'your performance will be evaluated.\n\n' +
-          '5. Terms & Conditions\n' +
+          '4. Terms & Conditions\n' +
           '• You are required to follow all company rules and regulations.\n' +
           '• Either party may terminate this employment by giving {{notice_period}} ' +
           'notice.\n' +
           '• Any confidential information must not be disclosed to external parties.\n\n' +
-          '6. Official Holiday List\n' +
+          '5. Official Holiday List\n' +
           'This is to inform all employees that the company shall observe holidays ' +
           'only on the following days during the year:\n' +
-          '• Republic Day\n' +
-          '• Independence Day\n' +
-          '• Gandhi Jayanti\n' +
-          '• Holi\n' +
-          '• Raksha Bandhan\n' +
-          '• Diwali (half day)\n' +
-          '• Christmas\n' +
-          '• New Year\n\n' +
-          '7. Leave & Holiday Policy\n' +
+          '• Republic Day • Independence Day • Gandhi Jayanti • Holi • Raksha Bandhan ' +
+          '• Diwali (half day) • Christmas • New Year\n\n' +
+          '6. Leave & Holiday Policy\n' +
           'This is to inform all employees regarding the company’s leave and holiday ' +
-          'policy:\n\n' +
-          '1. Weekly Off\n' +
-          'Employees will be allowed one weekly day off only (Sunday).\n\n' +
-          '2. Casual Leave and Company Rules\n' +
+          'policy:\n' +
+          'a. Weekly Off\n' +
+          'Employees will be allowed one weekly day off only (Sunday).\n' +
+          'b. Casual Leave and Company Rules\n' +
           'Casual leave must be approved in advance by the management.\n' +
           'Unused casual leave will not be carried forward to the next month, but will ' +
           'be paid extra in salary.\n' +
           'If any health checkup or planned leave is required, it must be informed in ' +
           'the group at least one day in advance; otherwise, any unannounced leave will ' +
           'result in a deduction of two days’ salary.\n\n' +
-          '8. Salary Appraisal\n' +
+          '7. Salary Appraisal\n' +
           'The employee will be eligible for an annual performance appraisal, with a ' +
           'salary increment of up to 10% based on performance and company policy.',
         signer: 'none',
@@ -559,30 +564,10 @@ export function defaultPages(kind: LetterKind): LetterPage[] {
           'disclosure or misuse of confidential information shall constitute a ' +
           'material breach of this Agreement and shall entitle the concerned parties to ' +
           'take appropriate legal action and seek damages, injunctions and any other ' +
-          'remedies available under applicable law.',
-        signer: 'none',
-        fields: [],
-      },
-      {
-        heading: '',
-        body:
-          '9. Documents Required\n' +
-          'Please submit the following documents at the time of joining:\n' +
-          '• Identity Proof\n' +
-          '• Address Proof\n' +
-          '• Educational Certificates\n' +
-          '• Passport-size photographs\n\n' +
-          'Kindly sign and return a copy of this letter as a token of your ' +
-          'acceptance.\n\n' +
-          'We look forward to having you on our team and wish you a successful career ' +
-          'with us.\n\n' +
-          // No "Sincerely, <name>" here: the signature block at the foot of the page
-          // prints the signatory's name, designation and company under the signature,
-          // and writing them in the text as well would put the same lines on the page
-          // twice.
-          '10. Acceptance by Employee\n' +
-          'I, {{employee_name}}, accept the above terms and conditions.',
-        signer: 'both',
+          'remedies available under applicable law.\n\n' +
+          'I, {{employee_name}}, have read and understood the terms above and accept ' +
+          'this offer of employment.',
+        signer: 'employee',
         fields: [],
       },
     ];
