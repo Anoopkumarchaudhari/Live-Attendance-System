@@ -119,9 +119,27 @@ beforeAll(async () => {
       WHERE company_id = $1`,
     [alpha.companyId],
   );
+  /*
+   * BETA WORKS EVERY DAY OF THE WEEK — `week_off_days = '{}'`.
+   *
+   * The late-reason tests further down punch beta's owner in TODAY and assert the day is
+   * a 'half_day'. A new company's default week-off is Saturday and Sunday, and on a
+   * week-off the day is 'weekend' whatever time anybody arrives — so those tests passed
+   * Monday to Friday and failed on every weekend run, which is exactly how CI found
+   * them: a push on a Saturday, a red build, and nothing wrong with the code.
+   *
+   * An empty week-off rather than a fixed past weekday for the punch: the punch has to
+   * be TODAY to clear the clock-skew check and for the "editable today" assertion to
+   * mean anything, so it is the calendar that is pinned and not the date.
+   *
+   * Set HERE, before any request, because the API caches a company's rules on first use
+   * — an UPDATE made later in the file would be invisible to the punch it was for.
+   * Nothing else in this file reads beta's week-off: markAbsent passes its own.
+   */
   await h.superuser.query(
     `UPDATE attendance_rules SET half_day_after = '10:45', absent_after = '15:30',
-            geofence_lat = 28.6139, geofence_lng = 77.2090, geofence_radius_m = 200
+            geofence_lat = 28.6139, geofence_lng = 77.2090, geofence_radius_m = 200,
+            week_off_days = '{}'
       WHERE company_id = $1`,
     [beta.companyId],
   );
