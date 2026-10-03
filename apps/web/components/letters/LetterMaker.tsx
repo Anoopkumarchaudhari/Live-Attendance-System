@@ -1,9 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { formatMoney, useApi } from '../../lib/useApi';
+import { authedFetch, formatMoney, invalidate, useApi } from '../../lib/useApi';
 import { formatDate } from '../../lib/dates';
-import { whenLogoReady } from '../../lib/print';
 import {
   KNOWN_BLANKS,
   LETTER_LABEL,
@@ -29,6 +28,7 @@ import { LetterPrintPage } from './LetterPrintPage';
 import { ScaledLetter } from './ScaledLetter';
 import { SigningImage } from './SigningImage';
 import { letterImagePng } from './letterImage';
+import { printLetter } from './printLetter';
 
 /**
  * "Make offer letter" — the saved wording, filled in for one person, and printed.
@@ -110,6 +110,7 @@ export function LetterMaker({
   const [employeeSignature, setEmployeeSignature] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   // An object URL holds the image in memory until it is revoked or the tab closes.
   useEffect(
@@ -220,33 +221,61 @@ export function LetterMaker({
 
   async function download() {
     setPreparing(true);
-    /*
-     * WAIT FOR EVERY IMAGE THE LETTER PRINTS. A browser asked to print while a signed
-     * link is still in flight prints the gap where the image should be — and on a letter
-     * that gap is the signature. `whenLogoReady` never rejects and gives up after three
-     * seconds, so a missing image costs the letter that image and never the download.
-     */
-    await Promise.all(
-      [letter.logoUrl, signing.signatureUrl, signing.stampUrl, employeeSignature].map(
-        whenLogoReady,
-      ),
-    );
-
-    /*
-     * THE TAB'S TITLE IS THE PDF'S FILE NAME. "Save as PDF" offers whatever the document
-     * is called, and thirty letters all saved as the console's page title is thirty
-     * files nobody can tell apart. Put back as soon as the dialog closes.
-     */
-    const title = document.title;
-    document.title = `${label.title} - ${values.employee_name ?? ''}`.trim();
-    const restore = () => {
-      document.title = title;
-      window.removeEventListener('afterprint', restore);
-    };
-    window.addEventListener('afterprint', restore);
-
-    window.print();
+    await printLetter(`${label.title} - ${values.employee_name ?? ''}`.trim(), [
+      letter.logoUrl,
+      signing.signatureUrl,
+      signing.stampUrl,
+      employeeSignature,
+    ]);
     setPreparing(false);
+  }
+
+  /**
+   * Keeps this letter — as it is on screen right now — under "Saved".
+   *
+   * WHAT IS SENT IS THE FINISHED LETTER: the pages with their blanks already filled, the
+   * letterhead and the design. Not the template and the values for the server to combine
+   * again; the owner is looking at the result, and the result is what has to be kept.
+   *
+   * A SEPARATE BUTTON FROM DOWNLOAD, on purpose. Downloading is how a draft is checked —
+   * print it, read it, fix the designation, print it again — and saving every one of
+   * those would fill the list with letters nobody issued. Saving is the owner saying
+   * "this is the one".
+   *
+   * THE EMPLOYEE'S SIGNATURE IS NOT SAVED, by the same rule as before: it is used for the
+   * printout in hand and stored nowhere. The success message says so, so that nobody
+   * opens the saved copy later and wonders where it went.
+   */
+  async function saveLetter() {
+    if (!recipient) return;
+    setSaving(true);
+    await alert.run(async () => {
+      await authedFetch(`/owner/letters/${kind}/saved`, {
+        method: 'POST',
+        body: {
+          employeeId: recipient.id,
+          design: letter.design,
+          letterhead: letter.letterhead,
+          pages: letter.pages,
+          signatoryName: letter.owner.name,
+          signatoryTitle: letter.owner.title,
+        },
+      });
+      // The Saved list is a cached read; without this it would open on the list as it
+      // was before this letter existed.
+      invalidate(`/owner/letters/${kind}/saved`);
+      alert.show({
+        tone: 'success',
+        title: `${label.title} saved`,
+        message:
+          `The ${label.lower} for ${recipient.name} is under “Saved ${label.lower}”, ` +
+          'exactly as it is here.' +
+          (employeeSignature
+            ? ' The employee’s signature is not kept — download this copy now if you need it signed.'
+            : ''),
+      });
+    });
+    setSaving(false);
   }
 
   const options = (roster.data?.employees ?? []).map((employee) => ({
@@ -425,17 +454,28 @@ export function LetterMaker({
                 : 'Every blank is filled in. This is the letter as it will print.'
               : 'Choose an employee to fill in the letter.'}
           </p>
-          <button
-            type="button"
-            disabled={!recipient || preparing}
-            // §4.6: a disabled button never renders without a reason — it is the
-            // sentence to its left, as well as the tooltip.
-            title={recipient ? undefined : 'Choose an employee first.'}
-            onClick={() => void download()}
-            className="btn btn-primary"
-          >
-            {preparing ? 'Preparing…' : `Download ${label.lower}`}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={!recipient || saving}
+              title={recipient ? undefined : 'Choose an employee first.'}
+              onClick={() => void saveLetter()}
+              className="btn btn-secondary"
+            >
+              {saving ? 'Saving…' : `Save ${label.lower}`}
+            </button>
+            <button
+              type="button"
+              disabled={!recipient || preparing}
+              // §4.6: a disabled button never renders without a reason — it is the
+              // sentence to its left, as well as the tooltip.
+              title={recipient ? undefined : 'Choose an employee first.'}
+              onClick={() => void download()}
+              className="btn btn-primary"
+            >
+              {preparing ? 'Preparing…' : `Download ${label.lower}`}
+            </button>
+          </div>
         </div>
 
         <div className="overflow-hidden rounded-card border border-line bg-raised p-3 sm:p-5">

@@ -30,6 +30,8 @@ import {
   OwnerProfileRequest,
   PhotoChangeDecisionRequest,
   RulesUpdateRequest,
+  SavedLetterEditRequest,
+  SavedLetterRequest,
   Uuid,
 } from '@liveattendance/shared';
 
@@ -85,12 +87,17 @@ import {
 } from '../db/queries/photoRequest.queries.js';
 import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
 import {
+  deleteSavedLetter,
   fetchLetterRecipient,
   fetchLetterSigning,
   fetchLetterTemplate,
+  fetchSavedLetter,
+  fetchSavedLetters,
+  insertSavedLetter,
   saveLetterSigning,
   saveLetterTemplate,
   setLetterDesign,
+  updateSavedLetter,
   type LetterSigning,
 } from '../db/queries/letters.queries.js';
 import {
@@ -4216,6 +4223,179 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
 
       return { design: body.design };
     });
+  });
+
+  // -------------------------------------------------------------------------
+  // Saved letters (0030) — the letters a company has actually issued.
+  //
+  // A SAVED LETTER IS A COPY, NOT A REFERENCE. It holds the pages with every blank
+  // already filled, so opening it a year later shows what was written then and not what
+  // the template and the employee's record would produce now.
+  // -------------------------------------------------------------------------
+
+  /** The list for one kind, newest first — names and dates, without the pages. */
+  fastify.get('/owner/letters/:kind/saved', owner, async (req) => {
+    const { tenant } = context(req);
+    const kind = LetterKind.parse((req.params as { kind: string }).kind);
+
+    const letters = await fastify.withTenant(tenant, (client) =>
+      fetchSavedLetters(client, kind),
+    );
+    return { letters };
+  });
+
+  /**
+   * Saves a letter that has been made for one employee.
+   *
+   * THE BODY IS THE FINISHED LETTER — see `SavedLetterRequest` for why the server does
+   * not rebuild it. What IS checked here is the one thing that cannot be taken from a
+   * request: that the employee belongs to this company. The lookup runs under RLS, so a
+   * person from another tenant is simply not found, and the name stored with the letter
+   * is the one on that row.
+   *
+   * EVERY SAVE IS A NEW ROW. Saving a second letter for the same person does not replace
+   * the first: a revised offer and the offer it revised are two letters, and the earlier
+   * one is exactly what somebody will ask to see.
+   */
+  fastify.post('/owner/letters/:kind/saved', owner, async (req, reply) => {
+    const { tenant, company } = context(req);
+    const kind = LetterKind.parse((req.params as { kind: string }).kind);
+    const body = SavedLetterRequest.parse(req.body);
+    const who = await actor(req);
+
+    const letter = await fastify.withTenant(tenant, async (client) => {
+      const employee = await fetchLetterRecipient(
+        client,
+        body.employeeId,
+        localDateFor(company.timezone),
+      );
+      if (!employee) {
+        throw new AppError(404, 'NOT_FOUND', 'That employee is not on your roster.');
+      }
+
+      const saved = await insertSavedLetter(client, {
+        companyId: tenant.companyId,
+        kind,
+        createdBy: tenant.userId,
+        employee: { id: employee.id, name: employee.name, employeeCode: employee.employeeCode },
+        body,
+      });
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'letter.saved.create',
+        entity: 'saved_letters',
+        entityId: saved.id,
+        // WHO AND WHICH KIND — never the letter. It is a person's pay and address, the
+        // log is shown on the profile and can never be edited, and the letter itself is
+        // one click away for anybody entitled to read it.
+        after: { kind, employee: employee.name, pages: body.pages.length },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return saved;
+    });
+
+    return reply.status(201).send({ letter });
+  });
+
+  /** One saved letter in full, to be drawn again exactly as it was. */
+  fastify.get('/owner/letters/:kind/saved/:id', owner, async (req) => {
+    const { tenant } = context(req);
+    const params = req.params as { kind: string; id: string };
+    const kind = LetterKind.parse(params.kind);
+    const id = Uuid.parse(params.id);
+
+    const letter = await fastify.withTenant(tenant, (client) =>
+      fetchSavedLetter(client, kind, id),
+    );
+    if (!letter) throw new AppError(404, 'NOT_FOUND', 'That saved letter was not found.');
+    return { letter };
+  });
+
+  /**
+   * Corrects a saved letter — its wording, its fields, who signs each page (0031).
+   *
+   * A SAVED LETTER IS STILL A COPY. Nothing here rebuilds it from the template or the
+   * employee's record; the owner sends the pages as they should now read, and those are
+   * stored. What this adds is that the copy's own owner can fix it, where before the only
+   * way to change one word was to delete the letter and make it again.
+   *
+   * IT IS STAMPED AS EDITED, and the change history names who did it. A record that can
+   * be rewritten has to show that it was, or a letter corrected today would sit in the
+   * list under the date it was first saved as though it had always said this.
+   *
+   * WHO IT IS FOR, ITS LETTERHEAD AND ITS DESIGN CANNOT BE CHANGED HERE — the schema does
+   * not carry them and the query does not set them. A letter for somebody else, or in
+   * another design, is another letter.
+   */
+  fastify.put('/owner/letters/:kind/saved/:id', owner, async (req) => {
+    const { tenant } = context(req);
+    const params = req.params as { kind: string; id: string };
+    const kind = LetterKind.parse(params.kind);
+    const id = Uuid.parse(params.id);
+    const body = SavedLetterEditRequest.parse(req.body);
+    const who = await actor(req);
+
+    const letter = await fastify.withTenant(tenant, async (client) => {
+      const updated = await updateSavedLetter(client, { kind, id, userId: tenant.userId, body });
+      if (!updated) throw new AppError(404, 'NOT_FOUND', 'That saved letter was not found.');
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'letter.saved.update',
+        entity: 'saved_letters',
+        entityId: updated.id,
+        // That it was edited and whose it is — not the old or the new wording, for the
+        // reason given on the save route: this log is permanent and widely shown.
+        after: { kind, employee: updated.employeeName, pages: body.pages.length },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return fetchSavedLetter(client, kind, id);
+    });
+
+    return { letter };
+  });
+
+  /**
+   * Removes a saved letter — for the one saved by mistake, or for the wrong person.
+   *
+   * IT IS A REAL DELETE, and the change history is what remembers that it happened: who
+   * removed whose letter, and when. A saved letter is the company's own copy of a
+   * document it also holds on paper, not a ledger entry, so it is theirs to discard.
+   */
+  fastify.delete('/owner/letters/:kind/saved/:id', owner, async (req) => {
+    const { tenant } = context(req);
+    const params = req.params as { kind: string; id: string };
+    const kind = LetterKind.parse(params.kind);
+    const id = Uuid.parse(params.id);
+    const who = await actor(req);
+
+    await fastify.withTenant(tenant, async (client) => {
+      const removed = await deleteSavedLetter(client, kind, id);
+      if (!removed) throw new AppError(404, 'NOT_FOUND', 'That saved letter was not found.');
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'letter.saved.delete',
+        entity: 'saved_letters',
+        entityId: removed.id,
+        before: { kind, employee: removed.employeeName, savedAt: removed.savedAt },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+    });
+
+    return { ok: true };
   });
 
   /** §8.2 — reverse-chronological change history. Append-only, so this is the record. */

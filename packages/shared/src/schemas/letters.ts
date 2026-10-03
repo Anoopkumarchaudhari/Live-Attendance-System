@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Uuid } from './common.js';
 
 /**
  * Letters the company issues to its own staff — an offer letter when somebody joins, a
@@ -107,6 +108,81 @@ export const LetterSigningRequest = z.object({
   signatoryTitle: z.string().trim().max(80).nullable().optional(),
 });
 
+/**
+ * One page of a letter WITH ITS BLANKS FILLED — what is saved, as opposed to `LetterPage`,
+ * which is what is designed.
+ *
+ * The difference is the whole of what saving means. A designed page says "Dear
+ * {{employee_name}}"; a saved one says "Dear Rohit Kumar", and goes on saying it whatever
+ * happens to the template or to Rohit's record afterwards. The text arrives already
+ * divided into paragraphs, because that is the form the document is drawn from and a
+ * saved letter is redrawn exactly as it was.
+ */
+export const SavedLetterPage = z.object({
+  heading: z
+    .string()
+    .trim()
+    .max(LETTER_LIMITS.heading + 300),
+  paragraphs: z.array(z.string().max(LETTER_LIMITS.body * 2)).max(400),
+  fields: z
+    .array(
+      z.object({
+        label: z.string().trim().min(1).max(LETTER_LIMITS.fieldLabel),
+        // Wider than a designed value: this one has had its blanks replaced, and a
+        // responsibility or an address is longer than the `{{blank}}` that stood for it.
+        value: z.string().trim().max(2000),
+      }),
+    )
+    .max(LETTER_LIMITS.fieldsPerPage + 20),
+  signer: LetterSigner,
+});
+
+/**
+ * Saving a letter that has been made for one employee.
+ *
+ * THE BROWSER SENDS THE FINISHED LETTER, not the ingredients. The blanks were filled on
+ * the owner's screen — from the record, and from what they typed over it for this person —
+ * and the owner approved what they saw. Sending the template and the values for the server
+ * to combine again would be a second implementation of the filling, and the one thing a
+ * saved letter must never do is differ from the one that was printed.
+ *
+ * What the server does NOT take on trust is who it is for: `employeeId` is checked against
+ * this company's roster, and the name stored beside the letter is read from that row
+ * rather than from the request.
+ */
+export const SavedLetterRequest = z.object({
+  employeeId: Uuid,
+  design: LetterDesign,
+  letterhead: LetterLetterhead,
+  pages: z
+    .array(SavedLetterPage)
+    .min(1, 'A letter needs at least one page.')
+    // The designed limit, plus the fields a letter can gain while it is being made.
+    .max(LETTER_LIMITS.pages),
+  signatoryName: z.string().trim().max(80),
+  signatoryTitle: z.string().trim().max(80),
+});
+
+/**
+ * Correcting a letter that has already been saved.
+ *
+ * ONLY WHAT THE LETTER SAYS: its pages and the name under the owner's signature. Not who
+ * it is for, not its letterhead, not its design — changing any of those makes it a
+ * different letter, and a different letter is made on the Make screen and saved as its
+ * own row, leaving this one as the record of what was first written.
+ */
+export const SavedLetterEditRequest = z.object({
+  pages: z
+    .array(SavedLetterPage)
+    .min(1, 'A letter needs at least one page.')
+    .max(LETTER_LIMITS.pages),
+  signatoryName: z.string().trim().max(80),
+  signatoryTitle: z.string().trim().max(80),
+});
+
+export type SavedLetterEditRequest = z.infer<typeof SavedLetterEditRequest>;
+export type SavedLetterPage = z.infer<typeof SavedLetterPage>;
+export type SavedLetterRequest = z.infer<typeof SavedLetterRequest>;
 export type LetterKind = z.infer<typeof LetterKind>;
 export type LetterSigner = z.infer<typeof LetterSigner>;
 export type LetterField = z.infer<typeof LetterField>;

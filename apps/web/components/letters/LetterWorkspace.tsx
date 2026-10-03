@@ -19,6 +19,7 @@ import { LetterDesigner } from './LetterDesigner';
 import { LetterDesignGallery } from './LetterDesignGallery';
 import { LetterDocument, LETTER_DESIGNS } from './LetterDocument';
 import { LetterMaker } from './LetterMaker';
+import { SavedLetters } from './SavedLetters';
 import { ScaledLetter } from './ScaledLetter';
 
 /**
@@ -29,21 +30,23 @@ import { ScaledLetter } from './ScaledLetter';
  * What differs is the starting wording and the label on every button, and both come from
  * `kind`.
  *
- * THREE BUTTONS, AND WHICH ARE OFFERED DEPENDS ON ONE FACT — whether the letter has been
+ * FOUR BUTTONS, AND WHICH ARE OFFERED DEPENDS ON ONE FACT — whether the letter has been
  * designed yet.
  *
  *   Not yet   "Design offer letter", and nothing else. There is no design to show and no
- *             letter to make, and two buttons that lead to an explanation of why they do
+ *             letter to make, and buttons that lead to an explanation of why they do
  *             nothing are worse than their absence.
  *   Designed  "Design offer letter" to change the wording, "Show offer letter design" to
- *             see and change the look, "Make offer letter" to produce one.
+ *             see and change the look, "Make offer letter" to produce one for an
+ *             employee, and "Saved offer letter" for the ones that were kept — each as
+ *             it was on the day it was saved, to open and print again.
  *
  * THE VIEW IS STATE, NOT A ROUTE. The rail highlights a destination by exact path, so a
  * sub-route per button would leave nothing selected in the navigation while the owner was
  * plainly still on this screen.
  */
 
-type View = 'design' | 'designs' | 'make';
+type View = 'design' | 'designs' | 'make' | 'saved';
 
 /** What this screen reads from /owner/profile — the letter's share of it, plus the zone. */
 type Profile = LetterProfile & { company: { timezone: string } };
@@ -173,6 +176,7 @@ export function LetterWorkspace({ kind }: { kind: LetterKind }) {
         {tab('design', `Design ${label.lower}`)}
         {designed && tab('designs', `Show ${label.lower} design`)}
         {designed && tab('make', `Make ${label.lower}`)}
+        {designed && tab('saved', `Saved ${label.lower}`)}
       </EnterItem>
 
       {/*
@@ -280,6 +284,17 @@ export function LetterWorkspace({ kind }: { kind: LetterKind }) {
             </Card>
           </div>
         </>
+      )}
+
+      {active === 'saved' && (
+        <div>
+          <SavedLetters
+            kind={kind}
+            logoUrl={profile.data.company.logoUrl}
+            signing={signing}
+            timezone={profile.data.company.timezone}
+          />
+        </div>
       )}
 
       {active === 'make' && template && (

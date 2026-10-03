@@ -13,9 +13,11 @@ import {
   leadLine,
   letterheadFromProfile,
   pageFit,
+  paragraphsOf,
   previewValue,
   previewValues,
   recipientValues,
+  textOf,
   type LetterPage,
   type LetterProfile,
   type LetterRecipient,
@@ -254,6 +256,33 @@ describe('the letterhead taken from the profile', () => {
     });
     expect(letterhead.address).toBe('');
     expect(letterhead.registration).toBe('');
+  });
+});
+
+/**
+ * A saved letter is edited as plain text in a box and stored as paragraphs. The two
+ * conversions have to undo each other exactly, or opening a letter and saving it again
+ * without touching it would move its lines.
+ */
+describe('a page as text to edit, and back', () => {
+  it('starts a paragraph at a blank line and keeps single line breaks inside one', () => {
+    expect(paragraphsOf('Dear Rohit,\n\n1. Compensation\nYour salary is 18,000.')).toEqual([
+      'Dear Rohit,',
+      '1. Compensation\nYour salary is 18,000.',
+    ]);
+  });
+
+  it('ignores the stray blank lines and spaces a text box collects', () => {
+    expect(paragraphsOf('\n\n  One  \n   \n\n\nTwo\n\n')).toEqual(['One', 'Two']);
+    expect(paragraphsOf('   ')).toEqual([]);
+  });
+
+  it('round-trips: text made from paragraphs divides back into the same paragraphs', () => {
+    for (const kind of ['offer', 'leaving'] as const) {
+      for (const filled of fillPages(defaultPages(kind), {}, previewValue)) {
+        expect(paragraphsOf(textOf(filled.paragraphs))).toEqual(filled.paragraphs);
+      }
+    }
   });
 });
 

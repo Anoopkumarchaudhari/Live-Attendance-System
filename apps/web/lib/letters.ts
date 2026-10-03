@@ -152,6 +152,31 @@ export function fillText(
   });
 }
 
+/**
+ * A page's text, divided into the paragraphs it is drawn as.
+ *
+ * A BLANK LINE starts a new paragraph; a single line break stays inside one — that is
+ * how a section title sits directly over its text, and how an address keeps its lines.
+ * Lines of only spaces count as blank, and empty paragraphs are dropped, so the stray
+ * blank lines somebody leaves at the end of a box do not become gaps on the page.
+ */
+export function paragraphsOf(text: string): string[] {
+  return text
+    .split(/\n\s*\n/)
+    .map((paragraph) => paragraph.trim())
+    .filter((paragraph) => paragraph !== '');
+}
+
+/**
+ * The opposite of `paragraphsOf`: a page's paragraphs as one piece of text to edit.
+ *
+ * The two ROUND-TRIP — `paragraphsOf(textOf(p))` is `p` — which is what lets a saved
+ * letter be opened in a text box and saved again untouched without a single line moving.
+ */
+export function textOf(paragraphs: readonly string[]): string {
+  return paragraphs.join('\n\n');
+}
+
 /** A page with nothing left to fill in — what the document component draws. */
 export interface FilledPage {
   heading: string;
@@ -176,10 +201,7 @@ export function fillPages(
 ): FilledPage[] {
   return pages.map((page) => ({
     heading: fillText(page.heading, values, missing),
-    paragraphs: fillText(page.body, values, missing)
-      .split(/\n\s*\n/)
-      .map((paragraph) => paragraph.trim())
-      .filter((paragraph) => paragraph !== ''),
+    paragraphs: paragraphsOf(fillText(page.body, values, missing)),
     fields: page.fields
       .filter((field) => field.value.trim() !== '')
       .map((field) => ({
@@ -625,4 +647,30 @@ export interface LetterPayload {
   /** Null until the owner has designed this kind of letter. */
   template: LetterTemplate | null;
   signing: LetterSigning;
+}
+
+/** One row of the saved-letters list — the shape of GET /owner/letters/:kind/saved. */
+export interface SavedLetterSummary {
+  id: string;
+  employeeId: string;
+  /** As it was when the letter was saved — the list must go on saying who it was for. */
+  employeeName: string;
+  employeeCode: string | null;
+  design: number;
+  savedAt: string;
+  /** When it was last corrected, or null for a letter that is exactly as it was saved. */
+  editedAt: string | null;
+}
+
+/**
+ * A saved letter in full: its pages ALREADY FILLED, exactly as they were printed.
+ *
+ * `FilledPage`, not `LetterPage` — there are no blanks left in a saved letter to fill, and
+ * nothing here is looked up again when it is opened.
+ */
+export interface SavedLetter extends SavedLetterSummary {
+  letterhead: LetterLetterhead;
+  pages: FilledPage[];
+  signatoryName: string;
+  signatoryTitle: string;
 }
