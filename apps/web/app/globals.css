@@ -897,27 +897,25 @@
   }
 
   /**
-   * THE RIM RUNS THE BUTTON'S BORDER ON HOVER, in the same five colours the panels use.
+   * THE RIM RUNS THE BUTTON'S BORDER ON HOVER, in five colours. BUTTONS ONLY — the cards
+   * used to wear the same line and no longer do.
    *
-   * `:focus-visible` as well as `:hover`, for the reason the cards do it: a keyboard user
-   * gets the same "you are on this one" cue a pointer gets. Not bare `:focus` — every
-   * button clicked with a mouse would keep sweeping after the click.
+   * `:focus-visible` as well as `:hover`, so a keyboard user gets the same "you are on
+   * this one" cue a pointer gets. Not bare `:focus` — every button clicked with a mouse
+   * would keep sweeping after the click.
    */
   .btn:hover:not(:disabled),
   .btn:focus-visible:not(:disabled) {
     /*
-     * The same five colours the panels run, so a button and the card holding it are
-     * plainly the same system.
-     *
      * IT NO LONGER STARTS AND ENDS ON THE BUTTON'S OWN RING. That version kept a red
      * destroy button ringing red while only a short segment carried colour — quieter, and
      * quiet was the problem. The variant is still readable from its FILL, which is the
      * part that never moves.
      */
     /*
-     * Inline for the reason spelled out on `.rim-run::after`: a gradient reading
-     * `--rim-angle` has to be declared on the element that animates it, and `--btn-rim-layer`
-     * IS declared here, on the button.
+     * Inline for the reason spelled out beside the five rim colours on `:root`: a gradient
+     * reading `--rim-angle` has to be declared on the element that animates it, and
+     * `--btn-rim-layer` IS declared here, on the button.
      */
     --btn-rim-layer: conic-gradient(
       from var(--rim-angle),
@@ -2362,7 +2360,7 @@
 }
 
 /* ---------------------------------------------------------------------------
- * TONED CARDS — a colour per panel, and a line that runs the border on hover.
+ * TONED CARDS — a colour per panel — and the rim that runs a BUTTON's border on hover.
  *
  * WHAT THIS IS FOR. The Rules screen is nine panels of settings that all look alike,
  * and an owner hunting for "where do I set the geofence" reads nine identical titles
@@ -2370,21 +2368,21 @@
  * "the green one" — which is a real navigational aid on a screen people return to
  * rather than read once.
  *
- * ONE VARIABLE DRIVES ALL OF IT. `--rim` holds a token's RGB CHANNELS, so the tint,
- * the border and the travelling line are the same colour by construction rather than
- * by three call sites agreeing. It also means dark mode is free: the channels swap
- * with the theme, so a tint that is 7% of a mid blue on white becomes 7% of a light
- * blue on near-black without a single `dark:` variant.
+ * ONE VARIABLE DRIVES THE PANEL'S COLOUR. `--rim` holds a token's RGB CHANNELS, so the
+ * tint and the border are the same colour by construction rather than by two call sites
+ * agreeing. It also means dark mode is free: the channels swap with the theme, so a tint
+ * that is 7% of a mid blue on white becomes 7% of a light blue on near-black without a
+ * single `dark:` variant.
  *
- * THE RIM IS ON EVERY CARD, IN BOTH CONSOLES. It began opt-in, on the reasoning that an
- * effect everywhere stops meaning anything; the answer to that turned out to be VARIETY
- * rather than scarcity — a card with no tone of its own derives one from its title, so a
- * screen of panels is a screen of different lines rather than one blue one repeated.
+ * NO BOX ANIMATES ITS BORDER. Every card used to run the five-colour line round its edge
+ * on hover and focus-within; that was removed, and the travelling rim is a BUTTON effect
+ * only now (`.btn:hover` above). The angle, the glow and the five colours stay in this
+ * section because the button reads them.
  *
- * The QUIET half — the tinted heading band and the coloured hairline — stays opt-in, and
- * that split is deliberate. Those two are a navigational aid for a screen of many similar
- * panels found by memory, which is Rules; applied everywhere they would repaint every
- * heading in the product to no purpose. See the `tone` prop.
+ * The tinted heading band and the coloured hairline are opt-in, and deliberately so. They
+ * are a navigational aid for a screen of many similar panels found by memory, which is
+ * Rules; applied everywhere they would repaint every heading in the product to no
+ * purpose. See the `tone` prop.
  * ------------------------------------------------------------------------ */
 
 /**
@@ -2417,8 +2415,7 @@
  *
  * The blink lives here rather than on `opacity` because the flare is a BACKGROUND LAYER
  * on the button — one of five — and CSS cannot animate the opacity of a single layer.
- * Animating the alpha the layer is drawn with does the same job and works identically on
- * the panels, so both wear one mechanism.
+ * Animating the alpha the layer is drawn with does the same job.
  */
 @property --rim-glow {
   syntax: '<number>';
@@ -2437,11 +2434,7 @@
 }
 
 /**
- * THE DEFAULT PAIR, so anything can wear a rim without being told what colour to use.
- *
- * `--rim` is set per card and INHERITS, which is what lets a button inside a green panel
- * sweep green without a single call site knowing about it. These two are the fallback
- * for everything outside a toned card — the buttons on a login form, a dialog's actions.
+ * THE RIM'S COLOURS, and the default for a toned card's `--rim`.
  *
  * Channels, not finished colours, because every consumer needs an alpha of its own.
  */
@@ -2450,10 +2443,10 @@
    * THE FIVE COLOURS THE RIM RUNS THROUGH — red, blue, orange, green, pink, and back to
    * red so the ring closes on itself with no seam.
    *
-   * ONE SEQUENCE FOR EVERY PANEL AND EVERY BUTTON. It was a pair derived from whatever
-   * the card's own tone happened to be, which meant a blue panel's buttons swept blue on
-   * blue and the effect disappeared exactly where it was least wanted. A fixed sequence
-   * cannot collide with what it is drawn on, because it is never only one colour.
+   * ONE SEQUENCE FOR EVERY BUTTON. It was a pair derived from whatever the card's own
+   * tone happened to be, which meant a blue panel's buttons swept blue on blue and the
+   * effect disappeared exactly where it was least wanted. A fixed sequence cannot collide
+   * with what it is drawn on, because it is never only one colour.
    *
    * DEEPENED FROM THE OBVIOUS VALUES, and that is the only liberty taken with the brief:
    * these have to read on BOTH surfaces, a near-black card and a pale one, from a single
@@ -2469,10 +2462,15 @@
 
   /*
    * THE GRADIENTS THEMSELVES ARE NOT DECLARED HERE, and that is a rule rather than a
-   * preference — see the note above `.rim-run::after`. A conic gradient that reads
-   * `var(--rim-angle)` has to be declared ON THE ELEMENT THAT ANIMATES IT. Written on
-   * `:root` it is substituted once, against the root's own angle, and every element
-   * inherits a gradient frozen at zero degrees: it renders perfectly and never moves.
+   * preference. A conic gradient that reads `var(--rim-angle)` has to be declared ON THE
+   * ELEMENT THAT ANIMATES IT. A custom property is SUBSTITUTED WHERE IT IS DECLARED, so
+   * written on `:root` it is resolved once, against the root's own angle, and every
+   * element inherits a gradient frozen at zero degrees: it renders perfectly and never
+   * moves.
+   *
+   * That is not a theory. It was written that way, three frames across one lap came back
+   * byte-identical, and it is exactly the "gradient rim does not move" this was reported
+   * as.
    *
    * Only the five colours live up here. They depend on nothing.
    */
@@ -2480,7 +2478,7 @@
   /**
    * THE FLARE — a short, bright line that runs ahead of the colours.
    *
-   * Declared at the use sites for the same reason the sweep is; what follows is the
+   * Declared on the button for the same reason the sweep is; what follows is the
    * reasoning behind it rather than the value.
    *
    * THE COLOUR RING ALONE READ AS STATIONARY, which is the whole reason this exists. Five
@@ -2507,10 +2505,9 @@
   );
 
   /*
-   * STILL PER PANEL, and no longer part of the sweep. `--rim` is what tints a card's
-   * heading and colours its hairline on the Rules screen — the quiet, per-panel half of
-   * the system. The travelling line is the loud, shared half, and the two are independent
-   * now.
+   * STILL PER PANEL, and not part of the sweep. `--rim` is what tints a card's heading
+   * and colours its hairline on the Rules screen. The travelling line belongs to buttons
+   * alone, and the two are independent.
    */
   --rim: var(--gold);
 }
@@ -2554,133 +2551,6 @@
   border-top-right-radius: 13px;
 }
 
-/**
- * THE LINE THAT RUNS THE BORDER ON HOVER.
- *
- * A conic gradient — one bright arc in the panel's own colour, the rest transparent —
- * spun by the registered angle above, and MASKED TO THE BORDER ITSELF so only that
- * ring is ever painted. The mask is two copies of the same solid fill, one clipped to
- * the content box and one to the border box, composited so they cancel everywhere
- * except the 1.5px band between them. That band follows `border-radius` exactly,
- * which is what a border-image or a rotated square behind the card cannot do.
- *
- * WHY NOT THE OBVIOUS WAY. The usual version of this effect is a big rotating square
- * behind the card with `overflow: hidden` and an opaque inner panel covering the
- * middle. It works, and it costs: the card can no longer overflow (dropdowns, the
- * geofence map's controls, a focus ring) and its background has to be repainted by a
- * pseudo-element, which means every child needs a stacking context. Masking paints
- * only the ring and leaves the card's own box completely alone.
- *
- * `pointer-events: none` because this sits on top of the panel: without it the ring
- * would eat clicks along every edge, including the first 1.5px of any field flush to
- * the padding.
- */
-.rim-run {
-  position: relative;
-}
-
-.rim-run::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  /*
-   * 2px, up from 1.5. The ring sits ON the card's own 1px border, so at 1.5 the line was
-   * half a pixel of colour either side of an existing hairline — visible on a retina
-   * display and invisible on the 1x screens most of this runs on.
-   */
-  padding: 2px;
-  /*
-   * THE FIVE COLOURS, all of them, all the way round.
-   *
-   * It used to be one colour fading in and out of transparency, which drew a comet rather
-   * than a border and left three quarters of the edge unpainted at any moment. A full
-   * ring reads as the panel being outlined; the rotation is what makes it travel.
-   */
-  /*
-   * DECLARED HERE, INLINE, AND IT CANNOT BE SHARED WITH THE BUTTON'S COPY.
-   *
-   * The obvious tidy-up is a `--rim-sweep` on `:root` that both read. It renders
-   * identically and it does not animate, which is a genuinely nasty way to be wrong: a
-   * custom property is SUBSTITUTED WHERE IT IS DECLARED, so `var(--rim-angle)` inside a
-   * gradient declared on `:root` resolves against the root's angle — 0deg, for ever —
-   * and every element inherits that finished string. The animation runs on the element
-   * and changes nothing anybody can see.
-   *
-   * That is not a theory. It was written that way, three frames across one lap came back
-   * byte-identical, and it is exactly the "gradient rim does not move" this was reported
-   * as. Two copies of six colour stops is the price of the thing working.
-   */
-  background:
-    conic-gradient(
-      from var(--rim-angle),
-      rgb(255 255 255 / 0) 0deg,
-      rgb(255 255 255 / 0) 318deg,
-      rgb(255 255 255 / calc(0.55 * var(--rim-glow))) 340deg,
-      rgb(255 255 255 / calc(0.95 * var(--rim-glow))) 352deg,
-      rgb(255 255 255 / 0) 360deg
-    ),
-    conic-gradient(
-      from var(--rim-angle),
-      rgb(var(--rim-red)) 0deg,
-      rgb(var(--rim-blue)) 72deg,
-      rgb(var(--rim-orange)) 144deg,
-      rgb(var(--rim-green)) 216deg,
-      rgb(var(--rim-pink)) 288deg,
-      rgb(var(--rim-red)) 360deg
-    );
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 200ms ease-out;
-}
-
-/*
- * ON HOVER AND ON FOCUS-WITHIN, and the second half is not decoration: these panels
- * are full of inputs, and somebody tabbing through the form with a keyboard gets the
- * same "you are in this one" cue a mouse gives. Without it the effect is invisible to
- * anyone not using a pointer.
- */
-.rim-run:hover::after,
-.rim-run:focus-within::after {
-  opacity: 1;
-  /*
-   * TWO ANIMATIONS, and they are deliberately out of step: the flare goes round every
-   * 1.6s and pulses every 0.9s, so it never blinks at the same point on the border twice
-   * running. In phase it would look like a light on a timer; out of phase it looks alive.
-   *
-   * 1.6s rather than the 2.6s this started at. Slower than that and a border long enough
-   * to be a card takes so long to cross that the flare reads as drifting rather than
-   * travelling.
-   */
-  animation:
-    rim-run 1.6s linear infinite,
-    rim-blink 0.9s ease-in-out infinite;
-}
-
-/**
- * SOMEBODY WHO ASKED FOR LESS MOTION GETS THE COLOUR AND NOT THE MOVEMENT.
- *
- * The global reduced-motion block clamps every animation to one 100ms iteration,
- * which for this one would be a single flick round the border — the most distracting
- * possible version of it. So the sweep is removed and the rim simply lights up: the
- * panel still answers "am I hovering this", which is the information the effect
- * carries, without the part that was being objected to.
- */
-@media (prefers-reduced-motion: reduce) {
-  .rim-run:hover::after,
-  .rim-run:focus-within::after {
-    animation: none;
-    background: var(--rim-sweep-still);
-  }
-}
 /* §4.7 — the sync-pending dot. One of only two elements permitted to loop. */
 @keyframes pulse-dot {
   0%,
