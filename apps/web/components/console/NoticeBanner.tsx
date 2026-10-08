@@ -31,6 +31,21 @@ import { formatDate, weekdayName } from "../../lib/dates";
  * to perform, but everybody clears a banner in their way.
  */
 
+/**
+ * Fired on `window` by a screen that has just changed what the BELL counts — today, the
+ * owner marking an alert read on the Notifications screen.
+ *
+ * An event rather than a prop for the reason SESSION_CHANGED_EVENT is one: the page is
+ * rendered through the shell's `children` and has no handle on it. Without this the
+ * list would empty at once and the number on the bell would sit there for up to a
+ * minute, until the shell's own poll — two parts of one screen disagreeing about
+ * whether there is anything left to read.
+ *
+ * Declared here because this file is the one thing both the shell and that screen
+ * already import for what is waiting.
+ */
+export const NOTICES_CHANGED_EVENT = "liveattendance:notices-changed";
+
 export interface Notices {
   today: string;
   timezone: string;

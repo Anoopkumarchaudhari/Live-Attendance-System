@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { formatTime, useApi } from '../../../lib/useApi';
+import { useLiveReload } from '../../../lib/live';
 import { CheckoutClaimPrompt } from '../../../components/attendance/CheckoutClaimPrompt';
 import {
   formatDate,
@@ -213,6 +214,9 @@ export default function EmployeeAttendancePage() {
   const { data, error, loading, reload } = useApi<Payload>(
     query === null ? null : `/me/attendance${query}`,
   );
+
+  // "What time did you leave?" is asked on this screen, and so is its outcome shown.
+  useLiveReload(reload, ['attendance']);
 
   const counts = useMemo(() => tallyByStatus(data?.rows ?? []), [data]);
   /** Counted before its own filter and after every other — see the owner's copy. */

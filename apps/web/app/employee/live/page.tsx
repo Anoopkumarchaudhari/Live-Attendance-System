@@ -10,6 +10,7 @@ import { useFaceGate } from "../../../components/attendance/useFaceGate";
 import { useAlert } from "../../../components/ui/AlertDialog";
 import { usePermission } from "../../../components/ui/PermissionDialog";
 import { authedFetch, currentUserId, useApi } from "../../../lib/useApi";
+import { useLiveReload } from "../../../lib/live";
 import { uploadPunchPhoto } from "../../../lib/punchPhoto";
 import { currentPosition } from "../../../lib/geolocate";
 import { isOfflineError } from "../../../lib/api";
@@ -129,6 +130,10 @@ function asDayStatus(v: string | undefined): DayStatusish {
 export default function EmployeeLivePage() {
   const { data, error, reload } = useApi<Attendance>("/me/attendance");
   const live = useApi<Rules>("/me/rules");
+
+  // A leave decision lands here, which is where its notification says to look.
+  useLiveReload(reload, ["leave", "attendance"]);
+
   const [leaveOpen, setLeaveOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 

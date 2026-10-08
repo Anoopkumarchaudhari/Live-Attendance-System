@@ -20,6 +20,18 @@ export function setAccessToken(token: string | null): void {
 }
 
 /**
+ * The token, for the one caller that cannot go through `authedFetch`.
+ *
+ * `authedFetch` reads a response to its end and parses it; the live stream (lib/live.ts)
+ * is a response that never ends, so it has to make its own request and needs this to
+ * sign it. Reading the token out of this module puts it nowhere new — it is still only
+ * in memory, and still sent only in an Authorization header.
+ */
+export function currentAccessToken(): string | null {
+  return accessToken;
+}
+
+/**
  * WHO IS SIGNED IN — the user id, held beside the token and dropped with it.
  *
  * THIS IS NOT CONVENIENCE, IT IS THE GUARD ON THE PUNCH QUEUE. Queued punches outlive a

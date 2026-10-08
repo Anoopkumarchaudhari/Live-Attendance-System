@@ -1,6 +1,7 @@
 'use client';
 
 import { useApi } from '../../../lib/useApi';
+import { useLiveReload } from '../../../lib/live';
 import { formatDate } from '../../../lib/dates';
 
 /**
@@ -34,7 +35,15 @@ const BADGE: Record<string, { label: string; className: string }> = {
 };
 
 export default function PendingPage() {
-  const { data, error, loading } = useApi<Status>('/me/status');
+  const { data, error, loading, reload } = useApi<Status>('/me/status');
+
+  /**
+   * THE ANSWER ARRIVES ON THIS SCREEN. It used to say "check back here, or sign in again
+   * later", because nothing ever re-read the status. The shell moves an approved person
+   * on to their console; this is what shows a refusal, and its reason, to the one who
+   * stays.
+   */
+  useLiveReload(reload, ['account']);
 
   if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
   if (error) return <p className="text-body text-leave">{error}</p>;
@@ -67,7 +76,8 @@ export default function PendingPage() {
         {data.status === 'pending' && (
           <p className="mt-5 text-body leading-relaxed text-ink3">
             Your employer has been notified. You cannot record attendance until they
-            approve you — check back here, or sign in again later.
+            approve you. This screen updates by itself when they decide — if it has
+            not, sign in again later.
           </p>
         )}
 

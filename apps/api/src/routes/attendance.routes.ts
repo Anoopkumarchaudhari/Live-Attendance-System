@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { PunchRequest, UploadUrlRequest } from '@liveattendance/shared';
 
@@ -16,6 +16,7 @@ import {
 import type { WriteRouter } from '../offline/writeRouter.js';
 import type { PunchRecordPayload } from '../offline/intents.js';
 import type { Env } from '../env.js';
+import type { Devices } from '../services/device.service.js';
 import {
   LIVENESS_FLOOR,
   descriptorHash,
@@ -29,10 +30,12 @@ interface Options {
   rulesCache: RulesCache;
   storage: Storage;
   env: Env;
+  /** Which browser a punch came from — see device.service.ts and migration 0032. */
+  devices: Devices;
 }
 
 export async function attendanceRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { writeRouter, rulesCache, storage, env } = opts;
+  const { writeRouter, rulesCache, storage, env, devices } = opts;
 
   /**
    * PER USER, never per IP (§11, §12.2).
@@ -140,7 +143,7 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
   // -------------------------------------------------------------------------
   // Step 3: the punch itself, ~400 bytes.
   // -------------------------------------------------------------------------
-  async function handlePunch(req: FastifyRequest, punchType: 'in' | 'out') {
+  async function handlePunch(req: FastifyRequest, reply: FastifyReply, punchType: 'in' | 'out') {
     const { tenant, company } = requireContext(req);
     const body = PunchRequest.parse(req.body);
 
@@ -586,7 +589,21 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
       flagged: verdict.flagged,
       photoKey: body.photoKey,
       photoExpiresAt,
-      deviceHash: body.deviceHash ?? null,
+      /**
+       * WHICH PHONE — from the signed cookie, never from the request body.
+       *
+       * `body.deviceHash` is still accepted by the schema and is deliberately not read:
+       * it is whatever the client chose to say, and the one use this value has (0032 —
+       * noticing one handset recording attendance for several accounts) is defeated by
+       * a client that can pick a new one per sign-in. The cookie is minted and signed
+       * here, is unreadable to script, and survives signing out.
+       *
+       * READ AT THE LAST MOMENT, after every refusal above, so a punch that was turned
+       * away does not mint an identifier for a browser that recorded nothing. It needs
+       * no database, so it works for a punch headed to the outbox during an outage —
+       * and a punch queued on the phone carries the cookie whenever it finally sends.
+       */
+      deviceHash: devices.identify(req, reply),
       // The SERVER's measurement when it made one — see 0013. The client's number is
       // only stored when the template could not be read.
       faceSimilarity,
@@ -643,13 +660,13 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
   fastify.post(
     '/attendance/check-in',
     { preHandler: fastify.requireApproved, config: { rateLimit: PUNCH_LIMIT } },
-    async (req, reply) => reply.status(201).send(await handlePunch(req, 'in')),
+    async (req, reply) => reply.status(201).send(await handlePunch(req, reply, 'in')),
   );
 
   fastify.post(
     '/attendance/check-out',
     { preHandler: fastify.requireApproved, config: { rateLimit: PUNCH_LIMIT } },
-    async (req, reply) => reply.status(201).send(await handlePunch(req, 'out')),
+    async (req, reply) => reply.status(201).send(await handlePunch(req, reply, 'out')),
   );
 
   fastify.get('/attendance/event-id', { preHandler: fastify.requireApproved }, async () => ({

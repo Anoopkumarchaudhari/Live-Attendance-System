@@ -12,4 +12,5 @@ export * from './schemas/payroll.js';
 export * from './schemas/employee.js';
 export * from './schemas/dashboard.js';
 export * from './schemas/push.js';
+export * from './schemas/live.js';
 export * from './schemas/letters.js';

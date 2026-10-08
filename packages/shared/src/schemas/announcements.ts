@@ -20,12 +20,12 @@ export const AnnouncementUpsertRequest = z
     title: z
       .string()
       .trim()
-      .min(3, 'Give the notice a title — it is the only part some people will read.')
+      .min(3, 'Give the notification a title — it is the only part some people will read.')
       .max(120),
     body: z
       .string()
       .trim()
-      .min(3, 'Say what the notice is about.')
+      .min(3, 'Say what the notification is about.')
       .max(4000),
 
     /**
@@ -63,7 +63,7 @@ export const AnnouncementUpsertRequest = z
    * control — this is the sentence a person reads.
    */
   .refine((value) => !value.startsOn || !value.endsOn || value.endsOn >= value.startsOn, {
-    message: 'The notice cannot stop before it starts.',
+    message: 'The notification cannot stop before it starts.',
     path: ['endsOn'],
   })
   .refine((value) => value.audience !== 'chosen' || value.recipientIds.length > 0, {

@@ -19,7 +19,7 @@ const NAV = [
   { href: '/owner/leaderboard', label: 'Leaderboard' },
   { href: '/owner/rules', label: 'Rules' },
   { href: '/owner/holidays', label: 'Holidays' },
-  { href: '/owner/announcements', label: 'Notices' },
+  { href: '/owner/announcements', label: 'Notifications' },
   { href: '/owner/offer-letter', label: 'Offer letter' },
   { href: '/owner/leaving-letter', label: 'Leaving letter' },
 ] as const;
@@ -45,7 +45,7 @@ describe('areaOf', () => {
   });
 
   it('reads the HREF, never the label', () => {
-    // "Notices" is labelled nothing like its area. A hand-written label->area map is
+    // "Notifications" is labelled nothing like its area. A hand-written label->area map is
     // exactly the drift this avoids.
     expect(areaOf('/owner/announcements')).toBe('announcements');
   });

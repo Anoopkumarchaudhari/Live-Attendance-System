@@ -282,16 +282,42 @@ const CALENDAR: CalendarDay[] = Array.from({ length: 28 }, (_, i) => {
       isWeekOff: true,
       holidayName: null,
     };
+  /*
+   * Forty people, with the absences varied enough that all three bands appear: most
+   * days nearly everybody is in, a few lose a handful, and two lose a quarter or more.
+   * The 24th is "today" (see CALENDAR_TODAY) — half the floor has checked in so far —
+   * and everything after it is still to come and carries no numbers at all.
+   */
+  if (day > 24)
+    return { date, present: 0, halfDay: 0, absent: 0, leave: 0, isWeekOff: false, holidayName: null };
+  if (day === 24)
+    return {
+      date,
+      present: 0,
+      halfDay: 0,
+      absent: 39,
+      leave: 1,
+      checkedIn: 21,
+      isWeekOff: false,
+      holidayName: null,
+    };
+
+  const absent = day === 10 ? 14 : day === 17 ? 9 : day % 5 === 0 ? 6 : day % 3;
+  const leave = day % 4 === 0 ? 2 : 0;
+  const halfDay = day % 3 === 0 ? 2 : 0;
   return {
     date,
-    present: 40 - (day % 5),
-    halfDay: day % 3 === 0 ? 2 : 0,
-    absent: day % 7 === 0 ? 3 : 0,
-    leave: day % 4 === 0 ? 1 : 0,
+    present: 40 - absent - leave - halfDay,
+    halfDay,
+    absent,
+    leave,
     isWeekOff: false,
     holidayName: null,
   };
 });
+
+/** The gallery's fixed "today", so the calendar shows one and three days still to come. */
+const CALENDAR_TODAY = "2026-03-24";
 
 /**
  * A letter for the ten designs to be drawn with.
@@ -736,6 +762,7 @@ function Gallery() {
           <MonthCalendar
             days={CALENDAR}
             timezone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+            today={CALENDAR_TODAY}
           />
         </div>
       </Section>

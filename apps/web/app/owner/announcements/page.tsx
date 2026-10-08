@@ -5,8 +5,10 @@ import type { AnnouncementAudience } from '@liveattendance/shared';
 import { Drawer } from '../../../components/ui/Drawer';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { Button } from '../../../components/ui/primitives';
+import { DeviceAlerts } from '../../../components/console/DeviceAlerts';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, useApi } from '../../../lib/useApi';
+import { useLiveReload } from '../../../lib/live';
 import { formatDate, formatDateTime } from '../../../lib/dates';
 
 /**
@@ -62,6 +64,10 @@ export default function AnnouncementsPage() {
   /** The roster, for the recipient picker. Silent: a filter list, not the page. */
   const roster = useApi<{ employees: Employee[] }>('/owner/employees', { silent: true });
 
+  // The board, kept in step with a second tab or a second device editing it. The form
+  // and the readers drawer hold their own state, so a re-read does not disturb either.
+  useLiveReload(reload, ['notices']);
+
   /** null = closed, 'new' = writing a fresh one, otherwise the notice being edited. */
   const [editing, setEditing] = useState<Announcement | 'new' | null>(null);
   /** Which notice's readers are open. Separate state from the list — see ReadersDrawer. */
@@ -82,19 +88,27 @@ export default function AnnouncementsPage() {
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-            Announcements
+            Notifications
           </h1>
           <p className="mt-1 max-w-2xl text-body text-ink2">
-            What you have told your staff, and who has read it. A notice runs for the days
+            What you have told your staff, and who has read it. A notification runs for the days
             you give it and then comes off the board on its own.
           </p>
         </div>
-        <Button onClick={() => setEditing('new')}>Write a notice</Button>
+        <Button onClick={() => setEditing('new')}>Write a notification</Button>
       </header>
+
+      {/*
+        ABOVE THE BOARD, because the two are different kinds of thing and this is the one
+        that is waiting on the owner: what the system noticed (one phone used for several
+        accounts — 0032), as opposed to what the owner wrote. Renders nothing when there
+        is nothing to show, which is nearly always.
+      */}
+      <DeviceAlerts />
 
       {announcements.length === 0 ? (
         <p className="rounded-card border border-line bg-surface px-4 py-6 text-body text-ink3">
-          Nothing posted yet. A notice appears on every screen your staff open — and an
+          Nothing posted yet. A notification appears on every screen your staff open — and an
           urgent one takes the strip across the top until each person marks it read.
         </p>
       ) : (
@@ -364,7 +378,7 @@ function NoticeDrawer({
             // Said out loud, because it destroyed evidence the owner was relying on.
             alert.show({
               tone: 'success',
-              title: 'Notice updated',
+              title: 'Notification updated',
               message: `The wording changed, so ${result.receiptsCleared} read ${
                 result.receiptsCleared === 1 ? 'receipt was' : 'receipts were'
               } cleared. Everyone will see it again.`,
@@ -404,7 +418,7 @@ function NoticeDrawer({
     <Drawer
       open={notice !== null}
       onClose={onClose}
-      title={existing ? 'Edit notice' : 'Write a notice'}
+      title={existing ? 'Edit notification' : 'Write a notification'}
       footer={
         <div className="flex gap-2">
           {existing ? (
@@ -426,7 +440,7 @@ function NoticeDrawer({
             form="notice-form"
             className="flex-1"
             disabled={saving || title.trim().length < 3 || body.trim().length < 3}
-            disabledReason={saving ? 'Saving…' : 'A notice needs a title and a message.'}
+            disabledReason={saving ? 'Saving…' : 'A notification needs a title and a message.'}
           >
             {saving ? 'Saving…' : existing ? 'Save' : 'Post it'}
           </Button>
@@ -470,7 +484,7 @@ function NoticeDrawer({
           {rewritten && (
             <p role="status" className="text-label text-warn">
               You have changed the wording, so the {existing.seenCount} read{' '}
-              {existing.seenCount === 1 ? 'receipt' : 'receipts'} on this notice will be
+              {existing.seenCount === 1 ? 'receipt' : 'receipts'} on this notification will be
               cleared and everyone will see it again. A receipt records that somebody saw
               a particular sentence — keeping it against a different one would be untrue.
             </p>
@@ -535,7 +549,7 @@ function NoticeDrawer({
             <span className="mt-1 block text-label text-ink3">
               {audience === 'everyone'
                 ? 'Everyone approved on the roster, including people who join later.'
-                : `${chosen.size} chosen. Only these people can see the notice at all.`}
+                : `${chosen.size} chosen. Only these people can see the notification at all.`}
             </span>
           </fieldset>
 
@@ -578,7 +592,7 @@ function NoticeDrawer({
             </label>
           </div>
           <span className="block text-label text-ink3">
-            Leave these empty for today through a week today. A notice always ends —
+            Leave these empty for today through a week today. A notification always ends —
             otherwise the board fills with things nobody has taken down.
           </span>
         </form>
@@ -586,9 +600,9 @@ function NoticeDrawer({
       <ConfirmDialog
         open={confirmRemove}
         destructive
-        title="Delete this notice?"
+        title="Delete this notification?"
         message={
-          "It disappears from every employee's Notices page, including for anyone who " +
+          "It disappears from every employee's Notifications page, including for anyone who " +
           'has already read it.\n\nThe record of who read it goes with it, so there ' +
           'will be nothing afterwards to show it was posted.'
         }

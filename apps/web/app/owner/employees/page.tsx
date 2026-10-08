@@ -8,6 +8,7 @@ import { Avatar } from '../../../components/console/Avatar';
 import { Drawer } from '../../../components/ui/Drawer';
 import { Button, Field } from '../../../components/ui/primitives';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
+import { useLiveReload } from '../../../lib/live';
 
 /**
  * §8.4 — the roster and compensation.
@@ -96,6 +97,15 @@ export default function EmployeesPage() {
   const roster = useApi<{ employees: Employee[] }>(
     showRemoved ? '/owner/employees?includeRemoved=true' : '/owner/employees',
   );
+  /**
+   * People waiting to join appear here as they ask, and leave the list — and join the
+   * roster under it — when they are approved from another screen or another device.
+   */
+  useLiveReload(() => {
+    pending.reload();
+    roster.reload();
+  }, ['requests']);
+
   const [salaryFor, setSalaryFor] = useState<Employee | null>(null);
   const [viewing, setViewing] = useState<Employee | null>(null);
 

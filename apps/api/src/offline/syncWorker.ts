@@ -10,7 +10,9 @@ import {
   recordSyncSuccess,
   type OutboxRow,
 } from './sqlite.js';
-import { PermanentIntentError, applyIntent } from './intents.js';
+import { PermanentIntentError, applyIntent, type IntentOutcome } from './intents.js';
+import { createPush, type PushMessage } from '../services/push.service.js';
+import { createLivePublisher, withLive } from '../services/live.service.js';
 
 /**
  * The drain worker (§4.3).
@@ -92,6 +94,39 @@ export interface DrainDeps {
   pool: Pool;
   now?: () => number;
   log?: (message: string, meta?: Record<string, unknown>) => void;
+  /**
+   * Sends the owner a push a drained punch asked for — the shared-device alert (0032).
+   *
+   * Needed HERE as well as in the API, because the punches this worker drains are the
+   * ones the API could not flush: everything recorded during an outage. That backlog is
+   * exactly when one phone punching for three accounts would otherwise go unannounced.
+   * Called only after a company's transaction has committed, and never awaited.
+   */
+  notifyOwner?: (companyId: string, message: PushMessage) => void;
+}
+
+/**
+ * Acts on what a committed intent handed back. After COMMIT, always: a warning about a
+ * rolled-back batch would be about work that never happened, and a push about one would
+ * be worse.
+ */
+function settle(
+  deps: Pick<DrainDeps, 'log' | 'notifyOwner'>,
+  companyId: string,
+  outcomes: IntentOutcome[],
+): void {
+  for (const outcome of outcomes) {
+    try {
+      if (outcome.warning) deps.log?.(outcome.warning, { companyId });
+      if (outcome.ownerAlert) deps.notifyOwner?.(companyId, outcome.ownerAlert);
+    } catch {
+      /*
+       * Swallowed, and it has to be. The caller's rows are already committed and marked
+       * synced; an exception escaping from here would land in its catch block and be
+       * handled as a failed batch — backing off punches that had in fact been stored.
+       */
+    }
+  }
 }
 
 /**
@@ -155,14 +190,16 @@ export async function drainOnce(deps: DrainDeps): Promise<DrainResult> {
         [companyId],
       );
 
+      const outcomes: IntentOutcome[] = [];
       for (const row of batch) {
-        await applyIntent(client, row.intent, row.payload);
+        outcomes.push(await applyIntent(client, row.intent, row.payload));
       }
 
       await client.query('COMMIT');
       const at = now();
       for (const row of batch) markSynced.run(at, row.id);
       result.synced += batch.length;
+      settle(deps, companyId, outcomes);
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
 
@@ -179,6 +216,7 @@ export async function drainOnce(deps: DrainDeps): Promise<DrainResult> {
           markFailed,
           backoff,
           now,
+          settle: (outcome) => settle(deps, companyId, [outcome]),
         });
         result.synced += isolated.synced;
         result.failed += isolated.failed;
@@ -208,6 +246,8 @@ interface IsolationDeps {
   markFailed: { run: (error: string, id: number) => unknown };
   backoff: (row: OutboxRow, message: string) => void;
   now: () => number;
+  /** Called once per row, after that row's own transaction has committed. */
+  settle: (outcome: IntentOutcome) => void;
 }
 
 /**
@@ -236,10 +276,11 @@ async function drainOneByOne(
                 set_config('app.role', 'system', true)`,
         [row.company_id],
       );
-      await applyIntent(client, row.intent, row.payload);
+      const outcome = await applyIntent(client, row.intent, row.payload);
       await client.query('COMMIT');
       deps.markSynced.run(deps.now(), row.id);
       synced += 1;
+      deps.settle(outcome);
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       const code = (err as { code?: string }).code;
@@ -271,6 +312,48 @@ async function main(): Promise<void> {
     process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), message, ...meta })}\n`);
   };
 
+  /**
+   * This process's own push sender, for the alerts a drained punch raises (0032).
+   *
+   * The API has one too, built on Fastify's `withCompany`. This file must not import
+   * the Fastify app — see the note at the top — so the same 'system' transaction is
+   * written out here against the worker's own pool. It is the three statements
+   * `withCompany` runs, and the context the drain below already sets for itself.
+   *
+   * With no VAPID keypair configured this is the inert sender that logs and returns,
+   * exactly as in the API.
+   */
+  const sender = createPush(env, {
+    async withCompany(companyId, fn) {
+      const client = await pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `SELECT set_config('app.company_id', $1, true),
+                  set_config('app.role', 'system', true)`,
+          [companyId],
+        );
+        const out = await fn(client);
+        await client.query('COMMIT');
+        return out;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    },
+    log,
+  });
+
+  /**
+   * And the live channel, publishing half only. No browser is connected to this process,
+   * so there is nothing here to deliver to — but an alert raised by a punch that drained
+   * after an outage should still reach the owner's open console, and `pg_notify` is how
+   * this process tells the API that is holding that stream.
+   */
+  const push = withLive(sender, createLivePublisher(pool, log));
+
   let stopping = false;
   const stop = () => {
     stopping = true;
@@ -282,7 +365,13 @@ async function main(): Promise<void> {
 
   while (!stopping) {
     try {
-      const result = await drainOnce({ db, pool, log });
+      const result = await drainOnce({
+        db,
+        pool,
+        log,
+        // `notifyOwner` never rejects (push.service.ts), so there is nothing to catch.
+        notifyOwner: (companyId, message) => void push.notifyOwner(companyId, message),
+      });
       if (result.attempted > 0) log('drain pass', { ...result });
       if (result.failed > 0) {
         // §11 operations: alert on this. A failed row is one a person has to look at,

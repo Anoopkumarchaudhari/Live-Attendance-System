@@ -17,6 +17,7 @@ import {
 } from '../services/devConsole.service.js';
 import { invalidateCompany, type CompanyCache } from '../services/company.service.js';
 import { writeAudit } from '../services/audit.service.js';
+import { deviceLabel } from '../services/device.service.js';
 import type { CacheBus } from '../services/cacheBus.js';
 import type { Metrics } from '../services/metrics.service.js';
 import { failedCount, pendingCount, readSyncState } from '../offline/sqlite.js';
@@ -46,7 +47,9 @@ import { failedCount, pendingCount, readSyncState } from '../offline/sqlite.js';
  * the console architecturally COULD NOT read tenant records. It can now. The guarantee
  * is access control rather than architecture — so the privacy policy has to describe
  * what this can actually see, and what it can see is: company names, owner names and
- * emails, headcounts, daily punch COUNTS, and a change log with pay redacted.
+ * emails, headcounts, daily punch COUNTS, a change log with pay redacted — and, since
+ * 0032, which employees had a punch FLAGGED as suspicious and on which day. That last
+ * one names people, which nothing else here does; see the two routes that read it.
  */
 
 interface Options {
@@ -118,6 +121,14 @@ const CONSOLE_LOGIN_LIMIT = byIp(10, 15 * 60 * 1000);
 /** How many days of activity the graph shows by default. */
 const DEFAULT_ACTIVITY_DAYS = 30;
 const MAX_ACTIVITY_DAYS = 180;
+
+/** The `?days=` window — shared by the activity graph and the suspicious-punch report. */
+function windowDays(raw: string | undefined): number {
+  return Math.min(
+    MAX_ACTIVITY_DAYS,
+    Math.max(1, /^\d+$/.test(raw ?? '') ? Number(raw) : DEFAULT_ACTIVITY_DAYS),
+  );
+}
 
 export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
   const { consolePool, pool, outbox, redis, metrics, companyCache, env, cacheBus } = opts;
@@ -671,11 +682,7 @@ export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options):
    * that admits it.
    */
   fastify.get(`${base}/activity`, guarded, async (req) => {
-    const { days } = req.query as { days?: string };
-    const window = Math.min(
-      MAX_ACTIVITY_DAYS,
-      Math.max(1, /^\d+$/.test(days ?? '') ? Number(days) : DEFAULT_ACTIVITY_DAYS),
-    );
+    const window = windowDays((req.query as { days?: string }).days);
 
     const { rows } = await consolePool.query(
       `SELECT a.day::text AS day,
@@ -741,6 +748,184 @@ export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options):
         ip: row.ip,
         at: new Date(row.at).toISOString(),
       })),
+    };
+  });
+
+  /**
+   * SUSPICIOUS PUNCHES — which companies have them, and how many.
+   *
+   * A punch is flagged when the phone it came from also recorded attendance for a
+   * different account on the same working day (0032). This is the top of that report:
+   * one row per company that has any, most first. A company with none is absent rather
+   * than listed with a zero — the question this answers is "where should I look".
+   *
+   * READ FROM `suspicious_punches`, NOT FROM `punches`. This role still has no grant on
+   * the punch log and this route does not need one: the flag table was built to be
+   * opened to the console column by column, and the columns it was given hold no time
+   * of day and no location.
+   *
+   * Four numbers per company, because the count alone misleads. Forty flagged punches
+   * from two people on one phone is a shared handset; forty from fifteen people across
+   * six phones is something an owner should be rung about.
+   */
+  fastify.get(`${base}/suspicious`, guarded, async (req) => {
+    const days = windowDays((req.query as { days?: string }).days);
+
+    const { rows } = await consolePool.query(
+      `SELECT c.id, c.name, c.company_code, c.status,
+              count(*)                       AS punches,
+              count(DISTINCT s.user_id)      AS employees,
+              count(DISTINCT s.device_hash)  AS devices,
+              max(s.work_date)::text         AS last_date
+         FROM suspicious_punches s
+         JOIN companies c ON c.id = s.company_id
+        WHERE s.work_date > (CURRENT_DATE - $1::int)
+        GROUP BY c.id, c.name, c.company_code, c.status
+        ORDER BY count(*) DESC, c.name`,
+      [days],
+    );
+
+    const companies = rows.map((row) => ({
+      id: row.id as string,
+      name: row.name as string,
+      companyCode: row.company_code as string,
+      status: row.status as string,
+      suspiciousPunches: Number(row.punches),
+      employees: Number(row.employees),
+      devices: Number(row.devices),
+      lastDate: row.last_date as string,
+    }));
+
+    return {
+      days,
+      total: companies.reduce((sum, company) => sum + company.suspiciousPunches, 0),
+      companies,
+    };
+  });
+
+  /**
+   * ONE COMPANY'S SUSPICIOUS PUNCHES — who, how often, and with whom.
+   *
+   * THE ONE PLACE THIS CONSOLE NAMES A PERSON IN CONNECTION WITH THEIR ATTENDANCE, and
+   * it is worth being exact about what crosses. For each employee: how many of their
+   * punches were flagged, across how many days and phones, and whose accounts shared
+   * those phones. NOT when in the day they punched and NOT where — `punched_at` is not
+   * in the column grant, so a query asking for it fails with 42501 rather than answering.
+   *
+   * SCOPED BY THE HANDLER, like the company detail above: this role sees every tenant,
+   * so `WHERE company_id = $1` is the whole of the scoping.
+   *
+   * `incidents` IS THE SAME ROWS GROUPED THE OTHER WAY — by day and phone — because the
+   * per-employee table cannot show the thing that makes a case: that the same three
+   * names turn up on the same handset every morning.
+   */
+  fastify.get(`${base}/suspicious/:id`, guarded, async (req) => {
+    const { id } = req.params as { id: string };
+    if (!z.string().uuid().safeParse(id).success) {
+      throw new AppError(404, 'NOT_FOUND', 'No such company.');
+    }
+    const days = windowDays((req.query as { days?: string }).days);
+
+    const { rows: found } = await consolePool.query(
+      `SELECT id, name, company_code, status, timezone FROM companies WHERE id = $1`,
+      [id],
+    );
+    const company = found[0];
+    if (!company) throw new AppError(404, 'NOT_FOUND', 'No such company.');
+
+    const { rows: people } = await consolePool.query(
+      `SELECT u.id, u.name, u.email, u.employee_code, u.role, u.status,
+              count(*)                      AS punches,
+              count(DISTINCT s.work_date)   AS days,
+              count(DISTINCT s.device_hash) AS devices,
+              max(s.work_date)::text        AS last_date
+         FROM suspicious_punches s
+         JOIN users u ON u.id = s.user_id
+        WHERE s.company_id = $1 AND s.work_date > (CURRENT_DATE - $2::int)
+        GROUP BY u.id, u.name, u.email, u.employee_code, u.role, u.status
+        ORDER BY count(*) DESC, u.name`,
+      [id, days],
+    );
+
+    /*
+     * Bounded, because it is a list of days and a busy shared kiosk could fill a screen
+     * nobody reads to the end of. The per-employee totals above are computed over the
+     * whole window regardless — the cap trims the detail, never the counts.
+     */
+    const { rows: grouped } = await consolePool.query(
+      `SELECT s.work_date::text AS work_date, s.device_hash, s.user_id,
+              u.name, u.employee_code, count(*) AS punches
+         FROM suspicious_punches s
+         JOIN users u ON u.id = s.user_id
+        WHERE s.company_id = $1 AND s.work_date > (CURRENT_DATE - $2::int)
+        GROUP BY s.work_date, s.device_hash, s.user_id, u.name, u.employee_code
+        ORDER BY s.work_date DESC, s.device_hash, u.name
+        LIMIT 1000`,
+      [id, days],
+    );
+
+    interface Incident {
+      workDate: string;
+      device: string;
+      people: { userId: string; name: string; employeeCode: string | null; punches: number }[];
+    }
+    const incidents = new Map<string, Incident>();
+    for (const row of grouped) {
+      const key = `${row.work_date}:${row.device_hash}`;
+      const incident = incidents.get(key) ?? {
+        workDate: row.work_date as string,
+        // The short tag, never the stored hash: enough to tell two phones apart on a
+        // screen, and nothing that could be matched against anything else.
+        device: deviceLabel(row.device_hash as string),
+        people: [],
+      };
+      incident.people.push({
+        userId: row.user_id as string,
+        name: row.name as string,
+        employeeCode: row.employee_code as string | null,
+        punches: Number(row.punches),
+      });
+      incidents.set(key, incident);
+    }
+
+    // Who each person shared a phone with, across every incident in the window.
+    const sharedWith = new Map<string, Set<string>>();
+    for (const incident of incidents.values()) {
+      for (const person of incident.people) {
+        const names = sharedWith.get(person.userId) ?? new Set<string>();
+        for (const other of incident.people) {
+          if (other.userId !== person.userId) names.add(other.name);
+        }
+        sharedWith.set(person.userId, names);
+      }
+    }
+
+    const employees = people.map((row) => ({
+      id: row.id as string,
+      name: row.name as string,
+      email: row.email as string,
+      employeeCode: row.employee_code as string | null,
+      role: row.role as string,
+      status: row.status as string,
+      suspiciousPunches: Number(row.punches),
+      days: Number(row.days),
+      devices: Number(row.devices),
+      lastDate: row.last_date as string,
+      sharedWith: [...(sharedWith.get(row.id as string) ?? [])].sort(),
+    }));
+
+    return {
+      days,
+      company: {
+        id: company.id as string,
+        name: company.name as string,
+        companyCode: company.company_code as string,
+        status: company.status as string,
+        timezone: company.timezone as string,
+      },
+      total: employees.reduce((sum, person) => sum + person.suspiciousPunches, 0),
+      employees,
+      incidents: [...incidents.values()],
     };
   });
 

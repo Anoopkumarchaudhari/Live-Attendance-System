@@ -1,5 +1,6 @@
 import webpush, { WebPushError } from 'web-push';
 import type { PoolClient } from 'pg';
+import type { LiveTopic } from '@liveattendance/shared';
 import type { Env } from '../env.js';
 
 /**
@@ -45,6 +46,15 @@ export interface PushMessage {
    * either way. Tags are therefore per-KIND, not per-event.
    */
   tag: string;
+  /**
+   * Which part of an OPEN console this makes stale — see live.service.ts.
+   *
+   * Never sent to the device: `deliver` below writes the payload out field by field, so
+   * this stays on the server. It is here, on the message, because the two facts are
+   * decided together — whoever writes "Priya asked for leave" is the one who knows that
+   * it is the Requests queue that just changed.
+   */
+  topic: LiveTopic;
 }
 
 export interface Push {
@@ -271,6 +281,7 @@ export function stillCheckedInPush(hours: string): PushMessage {
     body: `You have been checked in for ${hours}. If you have left, check out now so your day is recorded correctly.`,
     url: '/employee/live',
     tag: 'checkout-reminder',
+    topic: 'attendance',
   };
 }
 
@@ -288,6 +299,7 @@ export function daysNeedReviewPush(count: number): PushMessage {
     body: 'Open Attendance to say whether they left at the usual time or worked on.',
     url: '/owner/attendance',
     tag: 'owner-attendance-review',
+    topic: 'attendance',
   };
 }
 
@@ -303,6 +315,7 @@ export function checkoutAskedPush(workDate: string): PushMessage {
     body: `Your ${workDate} has no check-out. Open the app and say when you finished.`,
     url: '/employee/attendance',
     tag: 'my-checkout-claim',
+    topic: 'attendance',
   };
 }
 
@@ -319,6 +332,7 @@ export function checkoutClaimDecidedPush(
     body: `${workDate}. Open the app to see the day as it now stands.`,
     url: '/employee/attendance',
     tag: 'my-checkout-claim',
+    topic: 'attendance',
   };
 }
 
@@ -329,6 +343,7 @@ export function checkoutClaimAnsweredPush(employeeName: string, workDate: string
     body: `${workDate}. Open Attendance to accept or reject it.`,
     url: '/owner/attendance',
     tag: 'owner-attendance-review',
+    topic: 'attendance',
   };
 }
 
@@ -346,6 +361,7 @@ export function leaveRequestedPush(
     // Shared with the join and photo requests below: all three land on the same screen,
     // and an owner with one of each waiting wants one line about their queue, not three.
     tag: 'owner-requests',
+    topic: 'requests',
   };
 }
 
@@ -363,6 +379,7 @@ export function leaveDecidedPush(
     body: `${when}. Open Live to see the details.`,
     url: '/employee/live',
     tag: 'my-leave',
+    topic: 'leave',
   };
 }
 
@@ -373,6 +390,7 @@ export function joinRequestedPush(employeeName: string, companyName: string): Pu
     body: 'They cannot record attendance until you approve it.',
     url: '/owner/requests',
     tag: 'owner-requests',
+    topic: 'requests',
   };
 }
 
@@ -384,12 +402,14 @@ export function joinDecidedPush(companyName: string, approved: boolean): PushMes
         body: 'Your account is approved. You can record attendance from today.',
         url: '/employee/dashboard',
         tag: 'my-account',
+        topic: 'account',
       }
     : {
         title: `Your request to join ${companyName} was not approved`,
         body: 'Open the app to see what to do next.',
         url: '/employee/pending',
         tag: 'my-account',
+        topic: 'account',
       };
 }
 
@@ -400,6 +420,7 @@ export function photoRequestedPush(employeeName: string): PushMessage {
     body: 'Open Requests to approve or reject it.',
     url: '/owner/requests',
     tag: 'owner-requests',
+    topic: 'requests',
   };
 }
 
@@ -410,13 +431,49 @@ export function photoDecidedPush(status: 'approved' | 'rejected'): PushMessage {
         body: 'Open your profile and take a new one. The window closes once you use it.',
         url: '/employee/profile',
         tag: 'my-photo',
+        topic: 'profile',
       }
     : {
         title: 'Your photo change was not approved',
         body: 'The photo on file stays as it is. Open your profile for details.',
         url: '/employee/profile',
         tag: 'my-photo',
+        topic: 'profile',
       };
+}
+
+/**
+ * ONE PHONE, SEVERAL ACCOUNTS — attendance recorded. To the owner. See 0032.
+ *
+ * A COUNT AND NO NAMES, for the reason `daysNeedReviewPush` gives and more strongly
+ * here: naming two people on a lock screen beside the word "attendance" reads as an
+ * accusation, and half the time they are a worker with no smartphone and the colleague
+ * who lent them one. The names are on the screen this opens, where they sit next to the
+ * times and the owner can judge.
+ *
+ * Shares its tag with the sign-in alert below. Both land on the same screen, and in the
+ * usual sequence one follows the other by a minute — an owner wants one line that says
+ * something is waiting, not two stacked rows about the same phone.
+ */
+export function sharedDevicePunchPush(people: number): PushMessage {
+  return {
+    title: `One phone recorded attendance for ${people} people`,
+    body: 'Open Notifications to see who and when.',
+    url: '/owner/announcements',
+    tag: 'owner-device-alerts',
+    topic: 'notices',
+  };
+}
+
+/** One phone, several accounts — signed in one after another. To the owner. */
+export function sharedDeviceLoginPush(accounts: number): PushMessage {
+  return {
+    title: `One phone signed in to ${accounts} accounts`,
+    body: 'Open Notifications to see which accounts.',
+    url: '/owner/announcements',
+    tag: 'owner-device-alerts',
+    topic: 'notices',
+  };
 }
 
 /**
@@ -435,5 +492,6 @@ export function announcementPush(title: string, body: string, writtenBy: string)
     // Per-notice rather than shared: two urgent notices are two different things to know,
     // and collapsing the second over the first would hide it.
     tag: `announcement:${title}`,
+    topic: 'notices',
   };
 }

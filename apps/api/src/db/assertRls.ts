@@ -39,6 +39,15 @@ export const TENANT_TABLES = [
    * all of it, and only the app's own access would have quietly widened.
    */
   'activity_daily',
+  /*
+   * The two tables behind the shared-device alert (0032). `notifications` names
+   * employees in its `data` and is readable only by its recipient; `suspicious_punches`
+   * is the one table holding a named person's flagged attendance that the developer
+   * console is also allowed to read — so, like activity_daily above, it is where the
+   * app's own access widening would be least likely to be noticed.
+   */
+  'suspicious_punches',
+  'notifications',
 ] as const;
 
 export interface RlsCheckResult {

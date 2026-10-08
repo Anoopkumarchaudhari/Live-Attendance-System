@@ -33,6 +33,7 @@ import type { DayStatus } from "@liveattendance/shared";
 import { Button, DAY_STATUS_LABEL } from "../../../components/ui/primitives";
 import { useAlert } from "../../../components/ui/AlertDialog";
 import { authedFetch, formatTime, useApi } from "../../../lib/useApi";
+import { useLiveReload } from "../../../lib/live";
 import { downloadCsv } from "../../../lib/csv";
 import {
   attendanceCsv,
@@ -104,6 +105,9 @@ export default function AttendancePage() {
   const { data, error, loading, reload } = useApi<Payload>(
     query === null ? null : `/owner/attendance${query}`,
   );
+
+  // The review queue on this screen: an employee's answer, and the night job's findings.
+  useLiveReload(reload, ["attendance"]);
 
   /**
    * The two narrowing filters, applied over rows the period has ALREADY fetched.

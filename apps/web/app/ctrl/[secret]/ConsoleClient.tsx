@@ -956,7 +956,8 @@ function CompanyDetailPanel({
             */}
             <p className="mt-3 text-label text-ink3">
               Roster only. Attendance, punches and pay are not readable from this console —
-              the database role has no grant on those tables.
+              the database role has no grant on those tables. Punches flagged as
+              suspicious are listed separately, under Suspicious punches.
             </p>
           </Card>
         </>
@@ -964,6 +965,337 @@ function CompanyDetailPanel({
     </div>
   );
 }
+// ---------------------------------------------------------------------------
+// Suspicious punches
+// ---------------------------------------------------------------------------
+
+interface SuspiciousCompany {
+  id: string;
+  name: string;
+  companyCode: string;
+  status: string;
+  suspiciousPunches: number;
+  employees: number;
+  devices: number;
+  lastDate: string;
+}
+
+interface SuspiciousDetail {
+  days: number;
+  company: { id: string; name: string; companyCode: string; status: string; timezone: string };
+  total: number;
+  employees: {
+    id: string;
+    name: string;
+    email: string;
+    employeeCode: string | null;
+    role: string;
+    status: string;
+    suspiciousPunches: number;
+    days: number;
+    devices: number;
+    lastDate: string;
+    sharedWith: string[];
+  }[];
+  incidents: {
+    workDate: string;
+    device: string;
+    people: { userId: string; name: string; employeeCode: string | null; punches: number }[];
+  }[];
+}
+
+/** The windows on offer. Short enough to be this week, long enough to show a habit. */
+const SUSPICIOUS_WINDOWS = [7, 30, 90] as const;
+
+/**
+ * §10.6 — punches flagged because one phone recorded attendance for several accounts.
+ *
+ * TWO LEVELS, and they are the two questions in order. First: WHICH COMPANIES, and how
+ * many — a table with one row per company that has any. Then, on a company's name: WHO,
+ * how often, and with whom.
+ *
+ * A FLAG IS NOT A FINDING, and the screen says so rather than leaving it to be assumed.
+ * Two people sharing a handset produce exactly these rows. What this is for is spotting
+ * the company where it happens every morning across a dozen people, which is a
+ * conversation to have with that owner — who has already been told, by a notification
+ * of their own, every time one of these was raised.
+ *
+ * WHAT IT CANNOT SHOW: the time of day of any punch, or where it was. Those columns are
+ * not in this console's grant (0032), so the request for them fails rather than
+ * returning less.
+ */
+function SuspiciousPanel({ base, onSignedOut }: { base: string; onSignedOut: () => void }) {
+  const [days, setDays] = useState<number>(30);
+  const [companies, setCompanies] = useState<SuspiciousCompany[] | null>(null);
+  /** The company whose employees are open, or null for the list. */
+  const [selected, setSelected] = useState<SuspiciousCompany | null>(null);
+  const [detail, setDetail] = useState<SuspiciousDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCompanies(null);
+    void (async () => {
+      try {
+        const result = await apiFetch<{ companies: SuspiciousCompany[] }>(
+          `${base}/suspicious?days=${days}`,
+        );
+        if (!cancelled) {
+          setCompanies(result.companies);
+          setError(null);
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) return onSignedOut();
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not read it.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [base, days, onSignedOut]);
+
+  const selectedId = selected?.id ?? null;
+  useEffect(() => {
+    if (!selectedId) {
+      setDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setDetail(null);
+    void (async () => {
+      try {
+        const result = await apiFetch<SuspiciousDetail>(
+          `${base}/suspicious/${selectedId}?days=${days}`,
+        );
+        if (!cancelled) {
+          setDetail(result);
+          setError(null);
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) return onSignedOut();
+        if (!cancelled) setError(err instanceof Error ? err.message : "Could not read it.");
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [base, selectedId, days, onSignedOut]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="font-display text-lg font-semibold text-brand-ink">
+            {selected ? selected.name : "Suspicious punches"}
+          </h2>
+          <p className="mt-0.5 max-w-2xl text-label text-ink3">
+            {selected
+              ? `${selected.companyCode} · flagged in the last ${days} days`
+              : "Punches from a phone that also recorded attendance for a different " +
+                "account on the same day. A flag, not a finding — two people sharing a " +
+                "handset look the same."}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* `aria-pressed` on each: three mutually exclusive toggles, and a screen
+              reader should say which window the numbers below belong to. */}
+          {SUSPICIOUS_WINDOWS.map((option) => (
+            <button
+              key={option}
+              type="button"
+              aria-pressed={days === option}
+              onClick={() => setDays(option)}
+              className={`btn btn-sm ${days === option ? "btn-primary" : "btn-ghost"}`}
+            >
+              {option} days
+            </button>
+          ))}
+          {selected && (
+            <button
+              type="button"
+              onClick={() => setSelected(null)}
+              className="btn btn-secondary btn-sm"
+            >
+              All companies
+            </button>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <p role="alert" className="rounded-card border border-leave/40 bg-surface p-3 text-body text-leave">
+          {error}
+        </p>
+      )}
+
+      {!selected ? (
+        <Card title="Companies" {...(companies ? { meta: String(companies.length) } : {})}>
+          {!companies ? (
+            <p className="text-body text-ink3">Reading…</p>
+          ) : companies.length === 0 ? (
+            <p className="text-body text-ink3">
+              Nothing has been flagged in the last {days} days.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[40rem] text-body">
+                <thead>
+                  <tr className="border-b border-line text-left text-label uppercase tracking-wide text-ink3">
+                    <th scope="col" className="py-2 pr-3 font-medium">Company</th>
+                    <th scope="col" className="py-2 pr-3 text-right font-medium">Suspicious punches</th>
+                    <th scope="col" className="py-2 pr-3 text-right font-medium">Employees</th>
+                    <th scope="col" className="py-2 pr-3 text-right font-medium">Phones</th>
+                    <th scope="col" className="py-2 font-medium">Last flagged</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {companies.map((company) => (
+                    <tr key={company.id} className="border-b border-line/60 last:border-0">
+                      <td className="py-3 pr-3">
+                        {/* The name is the control, as on the tenant table — a button
+                            rather than a link because the console has one URL. */}
+                        <button
+                          type="button"
+                          onClick={() => setSelected(company)}
+                          className="block text-left font-medium text-brand-ink underline-offset-2 hover:underline"
+                        >
+                          {company.name}
+                        </button>
+                        <span className="tnum block font-mono text-label text-ink3">
+                          {company.companyCode}
+                          {company.status !== "active" ? ` · ${company.status}` : ""}
+                        </span>
+                      </td>
+                      <td className="tnum py-3 pr-3 text-right font-semibold text-leave">
+                        {company.suspiciousPunches}
+                      </td>
+                      <td className="tnum py-3 pr-3 text-right text-ink2">{company.employees}</td>
+                      <td className="tnum py-3 pr-3 text-right text-ink2">{company.devices}</td>
+                      <td className="tnum py-3 text-ink3">{company.lastDate}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card>
+      ) : !detail ? (
+        <p className="text-body text-ink3">Reading…</p>
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <Stat
+              label="Suspicious punches"
+              value={String(detail.total)}
+              tone={detail.total > 0 ? "bad" : "good"}
+            />
+            <Stat label="Employees" value={String(detail.employees.length)} />
+            <Stat
+              label="Incidents"
+              value={String(detail.incidents.length)}
+              hint="one phone on one day"
+            />
+          </div>
+
+          <Card title="Employees" meta={String(detail.employees.length)}>
+            {detail.employees.length === 0 ? (
+              <p className="text-body text-ink3">
+                Nobody in this company was flagged in the last {days} days.
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[52rem] text-body">
+                  <thead className="bg-raised text-left text-label uppercase tracking-[0.04em] text-ink3">
+                    <tr>
+                      <th scope="col" className="px-3 py-2 font-medium">Code</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Name</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Email</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Status</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">Punches</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">Days</th>
+                      <th scope="col" className="px-3 py-2 text-right font-medium">Phones</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Last flagged</th>
+                      <th scope="col" className="px-3 py-2 font-medium">Shared a phone with</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-line">
+                    {detail.employees.map((person) => (
+                      <tr key={person.id}>
+                        <td className="px-3 py-2 font-mono text-mono text-ink3">
+                          {person.employeeCode ?? "—"}
+                        </td>
+                        <td className="px-3 py-2 text-ink">
+                          {person.name}
+                          {person.role === "owner" && (
+                            <span className="ml-2 text-label text-ink3">owner</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-ink2">{person.email}</td>
+                        <td className="px-3 py-2">
+                          <span className={person.status === "approved" ? "text-present" : "text-ink3"}>
+                            {person.status}
+                          </span>
+                        </td>
+                        <td className="tnum px-3 py-2 text-right font-semibold text-leave">
+                          {person.suspiciousPunches}
+                        </td>
+                        <td className="tnum px-3 py-2 text-right text-ink2">{person.days}</td>
+                        <td className="tnum px-3 py-2 text-right text-ink2">{person.devices}</td>
+                        <td className="tnum px-3 py-2 text-ink3">{person.lastDate}</td>
+                        <td className="px-3 py-2 text-ink2">
+                          {person.sharedWith.length > 0 ? person.sharedWith.join(", ") : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+
+          <Card title="By day and phone" meta={String(detail.incidents.length)}>
+            {detail.incidents.length === 0 ? (
+              <p className="text-body text-ink3">Nothing to list.</p>
+            ) : (
+              <ul className="divide-y divide-line/60">
+                {detail.incidents.map((incident) => (
+                  <li
+                    key={`${incident.workDate}:${incident.device}`}
+                    className="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-2"
+                  >
+                    <span className="tnum shrink-0 text-body text-ink">{incident.workDate}</span>
+                    <span className="shrink-0 font-mono text-label text-ink3">
+                      phone {incident.device}
+                    </span>
+                    <span className="text-body text-ink2">
+                      {incident.people
+                        .map(
+                          (person) =>
+                            `${person.name}${person.employeeCode ? ` (${person.employeeCode})` : ""}`,
+                        )
+                        .join(" · ")}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {/*
+              SAID ON THE SCREEN, like the note under the roster. Somebody reading a list
+              of names and days is one thought away from asking what time and where, and
+              the honest answer is that this console cannot say.
+            */}
+            <p className="mt-3 text-label text-ink3">
+              Who and which day only. The time of each punch, its location and its
+              photograph are not readable from this console — the company&apos;s owner
+              sees those, and was notified when each of these was flagged.
+            </p>
+          </Card>
+        </>
+      )}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------------------
 
 function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => void }) {
@@ -980,9 +1312,23 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
    * a two-in-the-morning one — so they are a switch rather than two more panels stacked on
    * a page somebody opened to check a signup.
    */
-  const [view, setView] = useState<"tenants" | "monitoring">("tenants");
+  const [view, setView] = useState<"tenants" | "monitoring" | "suspicious">("tenants");
   /** The company whose detail is open, or null for the list. */
   const [selected, setSelected] = useState<Company | null>(null);
+  /**
+   * How many punches are flagged across every company, for the number on the button.
+   *
+   * Read on its own and allowed to fail quietly, rather than added to the three reads in
+   * `load`: those are all-or-nothing, and a report that could not be counted must not
+   * blank the tenant table somebody opened the console to look at. Null draws no number.
+   */
+  const [flagged, setFlagged] = useState<number | null>(null);
+
+  useEffect(() => {
+    apiFetch<{ total: number }>(`${base}/suspicious`)
+      .then((result) => setFlagged(result.total))
+      .catch(() => setFlagged(null));
+  }, [base, view]);
 
   const load = useCallback(async () => {
     try {
@@ -1036,10 +1382,36 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
            */}
           <p className="mt-0.5 text-label text-ink3">
             Every company on this deployment. No attendance, punches or pay — the
-            database role cannot read them.
+            database role cannot read them. The one exception is the suspicious-punch
+            report: who was flagged and on which day, never the time or the place.
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {/*
+            THE SAME RULE AS THE MONITORING BUTTON BELOW IT: the label says where the
+            button GOES. From the report it reads "Companies", so the way back is the
+            control that brought you here.
+
+            The count is on the button because nobody opens a report to find out whether
+            it is empty. A number here is the whole reason to press it; no number means
+            nothing has been flagged in the last thirty days.
+          */}
+          <button
+            type="button"
+            aria-pressed={view === "suspicious"}
+            onClick={() => {
+              setSelected(null);
+              setView(view === "suspicious" ? "tenants" : "suspicious");
+            }}
+            className="btn btn-secondary btn-sm"
+          >
+            {view === "suspicious" ? "Companies" : "Suspicious punches"}
+            {view !== "suspicious" && flagged !== null && flagged > 0 && (
+              <span className="tnum ml-2 rounded-pill bg-leave-soft/20 px-1.5 text-label font-semibold text-leave">
+                {flagged}
+              </span>
+            )}
+          </button>
           {/*
             ONE BUTTON, AND IT SAYS WHERE IT GOES rather than what it is. "Monitoring" from
             the tenant view, "Companies" from the monitoring one — a toggle labelled with
@@ -1077,6 +1449,8 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
 
       {view === "monitoring" ? (
         <MonitoringPanel base={base} onSignedOut={onSignedOut} />
+      ) : view === "suspicious" ? (
+        <SuspiciousPanel base={base} onSignedOut={onSignedOut} />
       ) : selected ? (
         <CompanyDetailPanel
           base={base}

@@ -9,6 +9,7 @@ import {
   LateReasonRequest,
   LeaveRequestCreate,
   PhotoChangeRequestCreate,
+  Uuid,
 } from '@liveattendance/shared';
 
 import { AppError } from '../plugins/errorHandler.plugin.js';
@@ -19,10 +20,9 @@ import {
   type Storage,
 } from '../services/storage.service.js';
 import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
-import { endOfMonth, localDayOfWeek } from '../services/attendance.service.js';
+import { endOfMonth, localDayOfWeek, unrecordedDay } from '../services/attendance.service.js';
 import { localDateFor } from '../services/company.service.js';
 import { loadRules, type RulesCache } from '../services/rules.service.js';
-import { daysInMonth } from '../services/payroll.service.js';
 import { computeSalary, resolveSalaryRange } from '../services/salary.service.js';
 import { createLeaveRequest, fetchLeaveRequests } from '../db/queries/leave.queries.js';
 import {
@@ -688,10 +688,14 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
     const query = req.query as Record<string, string | undefined>;
 
     const today = localDateFor(company.timezone);
-    const period = query.period ?? today.slice(0, 7);
-    const from = `${period}-01`;
-    const to = `${period}-${String(daysInMonth(period)).padStart(2, '0')}`;
-    IsoDate.parse(from);
+    /*
+     * ANY SPAN, NOT ONLY A MONTH. The dashboard now carries the same Today / Month /
+     * Year / Custom filter as the salary screen beside it, so it resolves its range with
+     * the same function — "this month" cannot then mean one thing here and another one
+     * click away. `?period=YYYY-MM` still works, and no query at all is still the
+     * current month in the company's zone.
+     */
+    const { from, to } = resolveSalaryRange(query, today);
 
     return fastify.withTenant(tenant, async (client) => {
       const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
@@ -739,16 +743,26 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
        * and the owner's weekOffDays RULE for the week-off. RLS scopes both joins to the
        * company; the user_id predicate is inside the join so a day with no row of this
        * employee's still produces a cell.
+       *
+       * THE JOINING DATE AND APPROVED LEAVE travel with every day, for the days that
+       * have no row: they are what tells an absence from a day before this person was
+       * on the roster. See `unrecordedDay`. The leave check is an EXISTS rather than a
+       * join so an overlap between two requests cannot produce a second cell for a day.
        */
       const { rows: calendar } = await client.query(
         `SELECT d.day::text AS work_date,
                 a.day_status, a.first_in, a.last_out,
-                h.name AS holiday_name
+                h.name AS holiday_name,
+                u.joining_date::text AS joining_date,
+                EXISTS (SELECT 1 FROM leave_requests l
+                         WHERE l.user_id = $3 AND l.status = 'approved'
+                           AND d.day BETWEEN l.from_date AND l.to_date) AS on_leave
            FROM (
              SELECT generate_series($1::date, $2::date, interval '1 day')::date AS day
            ) d
            LEFT JOIN attendance a ON a.work_date = d.day AND a.user_id = $3
            LEFT JOIN holidays   h ON h.holiday_date = d.day
+           LEFT JOIN users      u ON u.id = $3
           ORDER BY d.day`,
         [from, to, tenant.userId],
       );
@@ -760,7 +774,12 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       return {
         today,
         timezone: company.timezone,
-        period,
+        // The span everything below describes. The console's filter comes up showing
+        // whichever mode this pair IS, rather than guessing at the default.
+        from,
+        to,
+        /** The month the span starts in. Kept for callers that predate `from`/`to`. */
+        period: from.slice(0, 7),
         todayStatus: todayRows[0]
           ? {
               dayStatus: todayRows[0].day_status,
@@ -787,22 +806,44 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         },
         calendar: calendar.map((row) => {
           const date = row.work_date as string;
+          const dayStatus = (row.day_status as string | null) ?? null;
+          const isWeekOff = weekOffDays.has(localDayOfWeek(date));
+          const holidayName = (row.holiday_name as string | null) ?? null;
           return {
             date,
             /*
-             * NULL where nothing was recorded — a day still to come, or one the job has
-             * not classified yet. Distinct from 'absent', and the screen renders it as a
-             * blank cell rather than inventing a status for it.
+             * What was RECORDED, and null where nothing was. It stays exactly that — the
+             * row or its absence — so nothing reading this field is handed a status the
+             * table does not hold.
              */
-            dayStatus: (row.day_status as string | null) ?? null,
+            dayStatus,
+            /**
+             * What a day with no row IS — see `unrecordedDay`. Null when there is a row.
+             *
+             * A second field rather than a value written into `dayStatus`, so the two
+             * are never confused: one is the record, and this is what its absence means.
+             * The console draws 'absent' and 'leave' as those statuses, and says "before
+             * joining" for the days that are neither absence nor attendance.
+             */
+            unrecorded:
+              dayStatus === null
+                ? unrecordedDay({
+                    date,
+                    today,
+                    joiningDate: (row.joining_date as string | null) ?? null,
+                    isWeekOff,
+                    isHoliday: holidayName !== null,
+                    onLeave: row.on_leave === true,
+                  })
+                : null,
             /*
              * Both carried alongside the status rather than folded into it, because a
              * week-off and a festival are facts about the DAY that hold whether or not
              * this person has a row on it — including for days in the future, which have
              * no attendance at all.
              */
-            isWeekOff: weekOffDays.has(localDayOfWeek(date)),
-            holidayName: (row.holiday_name as string | null) ?? null,
+            isWeekOff,
+            holidayName,
             firstIn: row.first_in ? new Date(row.first_in).toISOString() : null,
             lastOut: row.last_out ? new Date(row.last_out).toISOString() : null,
           };
@@ -1490,12 +1531,28 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
        * an employee has nobody to decide about.
        */
       let answeredForOwner = 0;
+      /**
+       * UNREAD ALERTS — the stored notifications of 0032, counted for the bell.
+       *
+       * IN THE SAME STATEMENT as the count above rather than a query of its own, because
+       * this is the hottest read in the app and an owner is the only person either
+       * number exists for. Two scalar subqueries, one round trip; the second is answered
+       * from `notifications_unread`, a partial index holding a handful of rows.
+       *
+       * `user_id = $1` is named although `recipient_or_sender` already narrows to it —
+       * the same habit as the rest of this file, and the predicate the index is built on.
+       */
+      let alertsForOwner = 0;
       if (tenant.role === 'owner') {
-        const { rows: answers } = await client.query<{ count: string }>(
-          `SELECT count(*)::text AS count FROM checkout_claims
-            WHERE status = 'pending' AND claimed_out IS NOT NULL`,
+        const { rows: answers } = await client.query<{ count: string; alerts: string }>(
+          `SELECT (SELECT count(*) FROM checkout_claims
+                    WHERE status = 'pending' AND claimed_out IS NOT NULL)::text AS count,
+                  (SELECT count(*) FROM notifications
+                    WHERE user_id = $1 AND read_at IS NULL)::text AS alerts`,
+          [tenant.userId],
         );
         answeredForOwner = Number(answers[0]?.count ?? 0);
+        alertsForOwner = Number(answers[0]?.alerts ?? 0);
       }
 
       /*
@@ -1509,8 +1566,14 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       return {
         today,
         timezone: company.timezone,
-        /** What the bell in the navigation shows. 0 draws no badge at all. */
-        unread: Number(top?.unread_total ?? 0),
+        /**
+         * What the bell in the navigation shows. 0 draws no badge at all.
+         *
+         * Alerts ARE folded in, unlike `checkoutAsk` below, and for the mirror image of
+         * the reason given there: the bell opens Notifications, and Notifications is
+         * exactly where an alert is read. A badge has to lead to the thing it counts.
+         */
+        unread: Number(top?.unread_total ?? 0) + alertsForOwner,
         /*
          * Non-null when the strip belongs to a notice. The client does not choose
          * between the two fields — it renders `announcement` if it is there and the
@@ -1549,6 +1612,103 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         checkoutAnswers: answeredForOwner,
       };
     });
+  });
+
+  /**
+   * STORED NOTIFICATIONS — the things the system noticed and told this person about.
+   *
+   * Different in kind from the announcements above, which is why it is its own route:
+   * an announcement is something a PERSON wrote for the company, and one of these is
+   * something the SERVER worked out for one recipient. Today the only kinds are the two
+   * shared-device alerts of 0032, and the only recipient is the owner — but the table is
+   * per-recipient and so is this, so it reads "my notifications" for whoever asks.
+   *
+   * Unread first, then newest. Fifty is far more than the screen shows without
+   * scrolling, and an alert is at most one row per phone per day.
+   *
+   * THE COMPANY'S TIMEZONE TRAVELS WITH IT. The rows carry punch times as instants, and
+   * a screen formatting them in the browser's zone would show an owner travelling
+   * abroad that their staff checked in at three in the morning.
+   */
+  fastify.get('/me/notifications', approved, async (req) => {
+    const { tenant, company } = context(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query(
+        `SELECT id, kind, title, body, url, data, read_at, created_at, updated_at
+           FROM notifications
+          WHERE user_id = $1
+          ORDER BY (read_at IS NULL) DESC, updated_at DESC
+          LIMIT 50`,
+        [tenant.userId],
+      );
+
+      return {
+        timezone: company.timezone,
+        notifications: rows.map((row) => ({
+          id: row.id as string,
+          kind: row.kind as string,
+          title: row.title as string,
+          body: row.body as string,
+          url: row.url as string,
+          data: row.data as unknown,
+          readAt: row.read_at ? new Date(row.read_at).toISOString() : null,
+          createdAt: new Date(row.created_at).toISOString(),
+          updatedAt: new Date(row.updated_at).toISOString(),
+        })),
+      };
+    });
+  });
+
+  /**
+   * "I have seen this." One notification, or — with no id — all of them.
+   *
+   * IDEMPOTENT: COALESCE keeps the first time it was read, so pressing the button twice
+   * (or two tabs pressing it once each) does not move the timestamp.
+   *
+   * Reading an alert does NOT clear the flags behind it. `suspicious_punches` is the
+   * record that the punches were questionable; this only records that the owner has been
+   * told, which is a different fact and the only one this button is entitled to change.
+   */
+  fastify.post('/me/notifications/read', approved, async (req) => {
+    const { tenant } = context(req);
+
+    const marked = await fastify.withTenant(tenant, async (client) => {
+      const { rowCount } = await client.query(
+        `UPDATE notifications SET read_at = now()
+          WHERE user_id = $1 AND read_at IS NULL`,
+        [tenant.userId],
+      );
+      return rowCount ?? 0;
+    });
+
+    return { ok: true, marked };
+  });
+
+  fastify.post('/me/notifications/:id/read', approved, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    // Checked as a uuid first: a malformed segment would otherwise reach the driver as
+    // 22P02, which the error handler can only render as a 500. A wrong id is a 404.
+    if (!Uuid.safeParse(id).success) {
+      throw new AppError(404, 'NOT_FOUND', 'No such notification.');
+    }
+
+    const readAt = await fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{ read_at: string }>(
+        `UPDATE notifications SET read_at = COALESCE(read_at, now())
+          WHERE id = $1 AND user_id = $2
+          RETURNING read_at`,
+        [id, tenant.userId],
+      );
+      return rows[0]?.read_at ?? null;
+    });
+
+    // Somebody else's notification is invisible under `recipient_or_sender`, so it
+    // answers exactly like one that does not exist — this cannot be used to probe ids.
+    if (!readAt) throw new AppError(404, 'NOT_FOUND', 'No such notification.');
+
+    return { ok: true, readAt: new Date(readAt).toISOString() };
   });
 
   // -------------------------------------------------------------------------

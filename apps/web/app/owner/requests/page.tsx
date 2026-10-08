@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, useApi } from '../../../lib/useApi';
+import { useLiveReload } from '../../../lib/live';
 import { formatDate } from '../../../lib/dates';
 import { Card } from '../../../components/ui/primitives';
 
@@ -71,6 +72,18 @@ export default function RequestsPage() {
   const joins = useApi<{ pending: Pending[] }>('/owner/employees/pending');
   const leave = useApi<{ requests: LeaveRequest[] }>('/owner/leave');
   const photos = useApi<{ requests: PhotoRequest[] }>('/owner/photo-requests');
+
+  /**
+   * THE QUEUE FILLS IN BY ITSELF. Somebody asking to join, for leave or for a new photo
+   * used to reach the badge in the navigation within a minute and this list not at all,
+   * until the page was reloaded — so the number said three and the screen showed two.
+   * All three lists, because one topic covers the whole queue (see LiveTopic).
+   */
+  useLiveReload(() => {
+    joins.reload();
+    leave.reload();
+    photos.reload();
+  }, ['requests']);
 
   const [busy, setBusy] = useState<string | null>(null);
   /** The rejection note being typed, keyed by leave id. */

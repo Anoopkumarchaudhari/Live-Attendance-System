@@ -44,7 +44,7 @@ const AREA_LABEL: Record<DelegateArea, string> = {
   salary: 'Salary',
   requests: 'Requests',
   holidays: 'Holidays',
-  announcements: 'Notices',
+  announcements: 'Notifications',
   leaderboard: 'Leaderboard',
   rules: 'Rules',
 };
@@ -375,7 +375,7 @@ function AccountDrawer({
             </div>
             <p className="mt-2 text-label text-ink3">
               Viewing only. This account cannot correct attendance, approve anything, post
-              a notice or change a setting — whatever is ticked here.
+              a notification or change a setting — whatever is ticked here.
             </p>
           </fieldset>
 

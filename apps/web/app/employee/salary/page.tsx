@@ -10,16 +10,15 @@ import {
   type Period,
   periodQuery,
 } from '../../../components/console/PeriodFilter';
-import {
-  SalaryMonthCard,
-  SalarySummary,
-  SalaryTotal,
-  type SalaryPayload,
-} from '../../../components/console/SalaryBreakdown';
+import { SalaryOverview, type SalaryPayload } from '../../../components/console/SalaryBreakdown';
 import { PayslipDocument } from '../../../components/console/PayslipDocument';
 
 /**
- * §9 Salary — what this month comes to, and why.
+ * §9 Salary — what this period comes to.
+ *
+ * A SUMMARY: the days counted, the allowance, the PF and the total. The line-by-line
+ * workings are on the slip the button downloads, not on this screen — see
+ * SalaryBreakdown for why.
  *
  * The employee sees the same figures their employer does, from the same endpoint
  * shape and the same engine. Nothing here recomputes anything.
@@ -96,15 +95,7 @@ export default function EmployeeSalaryPage() {
           />
         )}
 
-        <SalarySummary totals={data.totals} />
-
-        {data.months.map((month) => (
-          <SalaryMonthCard key={month.period} month={month} />
-        ))}
-
-        {data.months.length > 1 && (
-          <SalaryTotal totals={data.totals} months={data.months.length} />
-        )}
+        <SalaryOverview data={data} />
 
         {data.months.length === 0 && (
           <Card title="Nothing to show">

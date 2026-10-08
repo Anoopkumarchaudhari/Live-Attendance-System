@@ -281,7 +281,7 @@ export default function DashboardPage() {
       </div>
 
       <Card title="Calendar">
-        <MonthCalendar days={data.calendar} timezone={data.timezone} />
+        <MonthCalendar days={data.calendar} timezone={data.timezone} today={data.today} />
       </Card>
 
       <TileDrawer

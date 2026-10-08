@@ -36,6 +36,9 @@ import {
 } from '../services/mail.service.js';
 import { normaliseCompanyCode } from '../services/idgen.service.js';
 import type { Storage } from '../services/storage.service.js';
+import type { Devices } from '../services/device.service.js';
+import { flagSharedDeviceLogin } from '../services/deviceWatch.service.js';
+import type { Push } from '../services/push.service.js';
 import {
   loadCompany,
   loadCompanyByCode,
@@ -68,6 +71,12 @@ interface Options {
    * making a second request on every load to fetch one URL.
    */
   storage: Storage;
+  /**
+   * Which browser a session was opened on, and the push that tells the owner when one
+   * browser opens sessions for several staff accounts in a row — see 0032.
+   */
+  devices: Devices;
+  push: Push;
 }
 
 interface LoginRow {
@@ -101,7 +110,7 @@ function invalidCredentials(): AppError {
 }
 
 export async function authRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { pool, env, mailer, companyCache, storage } = opts;
+  const { pool, env, mailer, companyCache, storage, devices, push } = opts;
   const isProduction = env.NODE_ENV === 'production';
 
   /**
@@ -216,13 +225,23 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     });
   }
 
-  /** Issues the pair and records the refresh jti so logout and revoke-all can work. */
+  /**
+   * Issues the pair and records the refresh jti so logout and revoke-all can work.
+   *
+   * ALSO RECORDS WHICH BROWSER THIS IS (0032), and re-issues the device cookie so its
+   * expiry slides forward — a phone that is signed into at all keeps one identity
+   * indefinitely. The hash is returned alongside the token because the staff sign-in
+   * asks a question about it straight afterwards, and when the cookie was minted by this
+   * very response there is nothing on the request to read it back from.
+   */
   async function establishSession(
     reply: FastifyReply,
     req: FastifyRequest,
     user: LoginRow,
     companyId: string,
   ) {
+    const device = devices.resolve(req);
+
     const accessToken = signAccessToken(env.JWT_SECRET, {
       sub: user.id,
       role: user.role,
@@ -237,8 +256,8 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       async (client) => {
         await client.query(
           `INSERT INTO refresh_sessions
-             (jti, company_id, user_id, expires_at, user_agent, ip, last_seen_at)
-           VALUES ($1, $2, $3, $4, $5, $6, now())`,
+             (jti, company_id, user_id, expires_at, user_agent, ip, last_seen_at, device_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, now(), $7)`,
           [
             refresh.jti,
             companyId,
@@ -246,6 +265,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
             refresh.expiresAt,
             String(req.headers['user-agent'] ?? ''),
             req.ip,
+            device.hash,
           ],
         );
       },
@@ -253,7 +273,46 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
 
     reply.setCookie(REFRESH_COOKIE_NAME, refresh.token, refreshCookieOptions(isProduction));
     setSessionHint(reply, user.role);
-    return accessToken;
+    // LAST, after the two session cookies, so the refresh token stays the first
+    // Set-Cookie on this response exactly as it was before the device cookie existed.
+    devices.remember(reply, device);
+    return { accessToken, deviceHash: device.hash };
+  }
+
+  /**
+   * Was another staff account using this phone a moment ago? — see 0032.
+   *
+   * THE SIGN-IN HAS ALREADY SUCCEEDED by the time this runs, and nothing here can undo
+   * it. Two colleagues sharing a handset look exactly like one person signing in as two,
+   * so this tells the owner and lets them be the judge; refusing would lock an honest
+   * borrower out of the only phone they have.
+   *
+   * NEVER THROWS. It is an observation made on the way out of a sign-in that is already
+   * complete, and a database blip in it must not turn a correct password into a 500.
+   *
+   * Under `withCompany`: the question is about OTHER people's sessions, which
+   * `self_only` hides from the person signing in and shows only to the 'system' context.
+   */
+  async function watchDeviceLogin(
+    req: FastifyRequest,
+    company: { id: string; timezone: string },
+    userId: string,
+    deviceHash: string,
+  ): Promise<void> {
+    try {
+      const alert = await fastify.withCompany(company.id, (client) =>
+        flagSharedDeviceLogin(client, {
+          userId,
+          deviceHash,
+          today: localDateFor(company.timezone),
+        }),
+      );
+      // After the transaction above has committed, and not awaited: `notifyOwner`
+      // never rejects, and the person signing in is not waiting on the owner's phone.
+      if (alert) void push.notifyOwner(company.id, alert);
+    } catch (err) {
+      req.log.warn({ err }, 'shared-device sign-in check failed; sign-in unaffected');
+    }
   }
 
   /**
@@ -544,7 +603,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     // The ticket was issued for THIS row, not merely for this company.
     if (ticket.sub !== user.id) throw invalidCredentials();
 
-    const accessToken = await establishSession(reply, req, user, companyId);
+    const { accessToken } = await establishSession(reply, req, user, companyId);
     return {
       accessToken,
       expiresIn: ACCESS_TOKEN_TTL_SECONDS,
@@ -671,7 +730,8 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     }
 
     await recordSuccess(company.id, user.id);
-    const accessToken = await establishSession(reply, req, user, company.id);
+    const { accessToken, deviceHash } = await establishSession(reply, req, user, company.id);
+    await watchDeviceLogin(req, company, user.id, deviceHash);
 
     // A pending employee gets a real session on purpose — they need one to see the
     // pending page. requireApproved keeps them off everything else, server-side.

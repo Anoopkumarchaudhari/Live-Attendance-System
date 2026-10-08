@@ -43,6 +43,8 @@ const TENANT_TABLES = [
   'refresh_sessions',
   'push_subscriptions',
   'activity_daily',
+  'suspicious_punches',
+  'notifications',
 ];
 
 let container: StartedTestContainer;

@@ -14,6 +14,7 @@ import { isOfflineError } from "../../lib/api";
 import { authedFetch, restoreSession, setSessionUserId } from "../../lib/useApi";
 import { syncPushSubscription } from "../../lib/push";
 import { rememberConsoleHome } from "../../lib/consoleHome";
+import { isLiveConnected, startLive, useLiveReload } from "../../lib/live";
 
 /**
  * §9 — the employee console.
@@ -34,7 +35,7 @@ const NAV: readonly NavItem[] = [
   // "what am I judged by" rather than "what happened". A holiday is the one entry on
   // that list somebody looks up to plan around rather than to settle an argument.
   { href: "/employee/holidays", label: "Holidays", icon: "holidays" },
-  { href: "/employee/announcements", label: "Notices", icon: "announcements" },
+  { href: "/employee/announcements", label: "Notifications", icon: "announcements" },
   { href: "/employee/profile", label: "Profile", icon: "profile" },
 ];
 
@@ -53,6 +54,9 @@ const NAV_PENDING: readonly NavItem[] = [];
 
 /** How often the unread-notice count is re-read while the console is open. */
 const NOTICES_POLL_MS = 60_000;
+
+/** While the live stream is up, only every fifth tick asks — see the owner console. */
+const POLL_EVERY_WHEN_LIVE = 5;
 
 interface Me {
   user: {
@@ -178,9 +182,57 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
     if (state !== "ready" || me?.status !== "approved") return;
 
     void refreshNotices();
-    const timer = setInterval(() => void refreshNotices(), NOTICES_POLL_MS);
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+      if (isLiveConnected() && ticks % POLL_EVERY_WHEN_LIVE !== 0) return;
+      void refreshNotices();
+    }, NOTICES_POLL_MS);
     return () => clearInterval(timer);
   }, [state, me?.status, pathname, refreshNotices]);
+
+  /**
+   * THE LIVE STREAM — see lib/live.ts, and the owner console for why the shell holds it.
+   *
+   * NOT GATED ON `approved`, for the reason the push subscription below is not: the
+   * person with the most to gain from hearing something the moment it happens is the
+   * one on the pending screen, waiting to be let in.
+   */
+  useEffect(() => {
+    if (state !== "ready") return;
+    return startLive();
+  }, [state]);
+
+  /** The strip and the bell, the moment anything changes. Skipped while pending. */
+  useLiveReload(() => {
+    if (me?.status === "approved") void refreshNotices();
+  });
+
+  /**
+   * "YOU ARE ON THE ROSTER", WITHOUT SIGNING IN AGAIN.
+   *
+   * A pending employee used to be told to "check back here, or sign in again later",
+   * because the status this shell holds was read once and nothing ever re-read it. The
+   * owner's decision now arrives as a signal: re-read who this is, and if they have
+   * been approved, take them to the console they have just been given — the navigation
+   * appears with it, since that is drawn from the same `me`.
+   *
+   * Only while pending. An approved account has nothing to learn from this topic, and
+   * re-reading `/auth/me` on every reconnect for the whole workforce would be a request
+   * per person every quarter hour to confirm what was already known.
+   *
+   * Quiet on failure, like every other read on the chrome: the pending page is still
+   * there, and still says what it said.
+   */
+  useLiveReload(() => {
+    if (me?.status !== "pending") return;
+    void authedFetch<Me>("/auth/me")
+      .then((result) => {
+        setMe(result.user);
+        if (result.user.status === "approved") router.replace("/employee/dashboard");
+      })
+      .catch(() => {});
+  }, ["account"]);
 
   /**
    * Keep the server's idea of this device in step with the browser's.

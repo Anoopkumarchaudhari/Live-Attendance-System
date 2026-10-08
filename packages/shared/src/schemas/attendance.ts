@@ -89,6 +89,12 @@ export const PunchRequest = z.object({
    * happened rather than the time it drained. Server clamps implausible values.
    */
   punchedAt: z.string().datetime(),
+  /**
+   * ACCEPTED AND IGNORED. The server identifies the device from a cookie it signs
+   * itself (migration 0032) — a value the client chooses is whatever the client wants
+   * it to be, which is no use for noticing one phone punching for several accounts.
+   * Left in the schema only so a client that still sends it is not refused.
+   */
   deviceHash: z.string().max(128).optional(),
   /**
    * What the device's face check reported, when one ran.

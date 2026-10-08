@@ -1,6 +1,12 @@
 import type { Database as Db } from 'better-sqlite3';
 import type { Pool } from 'pg';
-import { INTENT_PUNCH_RECORD, applyIntent, type PunchRecordPayload } from './intents.js';
+import {
+  INTENT_PUNCH_RECORD,
+  applyIntent,
+  type IntentOutcome,
+  type PunchRecordPayload,
+} from './intents.js';
+import type { PushMessage } from '../services/push.service.js';
 
 /**
  * The write router (§4.2).
@@ -33,6 +39,13 @@ export class WriteRouter {
     private readonly db: Db,
     private readonly pool: Pool,
     private readonly onError: (message: string, err: unknown) => void,
+    /**
+     * Sends the owner a push an intent asked for — today, only the shared-device alert
+     * (0032). Called AFTER the flush has committed and never awaited, so it can neither
+     * hold a punch up nor undo one. Optional: with nothing passed the alert is still
+     * stored for the owner's Notifications screen, and only the lock-screen nudge is lost.
+     */
+    private readonly notifyOwner?: (companyId: string, message: PushMessage) => void,
   ) {}
 
   /**
@@ -160,6 +173,7 @@ export class WriteRouter {
       | undefined;
     if (!row) return;
 
+    let outcome: IntentOutcome;
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
@@ -170,7 +184,7 @@ export class WriteRouter {
                 set_config('app.role', 'system', true)`,
         [row.company_id],
       );
-      await applyIntent(client, row.intent, row.payload);
+      outcome = await applyIntent(client, row.intent, row.payload);
       await client.query('COMMIT');
 
       this.db
@@ -187,5 +201,15 @@ export class WriteRouter {
     } finally {
       client.release();
     }
+
+    /*
+     * OUTSIDE THE TRY, deliberately. By here the punch is committed and marked synced,
+     * so nothing below may be able to reach the catch above — it would record a
+     * `last_error` against a row that succeeded. And only now, with the punch and the
+     * stored notification both committed: a push must never describe something a
+     * rollback could still take back.
+     */
+    if (outcome.warning) this.onError(outcome.warning, null);
+    if (outcome.ownerAlert) this.notifyOwner?.(row.company_id, outcome.ownerAlert);
   }
 }

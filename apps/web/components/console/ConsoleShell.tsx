@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { authedFetch, restoreSession, setSessionUserId } from "../../lib/useApi";
 import { syncPushSubscription } from "../../lib/push";
 import { rememberConsoleHome } from "../../lib/consoleHome";
-import { NoticeBanner, type Notices } from "./NoticeBanner";
+import { isLiveConnected, startLive, useLiveReload } from "../../lib/live";
+import { NOTICES_CHANGED_EVENT, NoticeBanner, type Notices } from "./NoticeBanner";
 import {
   AppShell,
   ShellLoading,
@@ -41,8 +42,8 @@ const NAV: readonly NavItem[] = [
   { href: "/owner/holidays", label: "Holidays", icon: "holidays" },
   // Beside Holidays: both are things the owner TELLS the company, as opposed to the
   // screens above them, which are records of what the company did.
-  { href: "/owner/announcements", label: "Notices", icon: "announcements" },
-  // After Notices: these are also things the company SAYS, but to one person and on
+  { href: "/owner/announcements", label: "Notifications", icon: "announcements" },
+  // After Notifications: these are also things the company SAYS, but to one person and on
   // paper. Two entries rather than one "Letters" screen with tabs, because an owner
   // looking for the offer letter looks for those two words.
   //
@@ -114,6 +115,16 @@ export const SESSION_CHANGED_EVENT = "liveattendance:session-changed";
 
 /** How often the waiting-decisions count is re-read while the console is open. */
 const REQUESTS_POLL_MS = 60_000;
+
+/**
+ * While the live stream is up, only every fifth tick of that poll actually asks.
+ *
+ * The stream (lib/live.ts) now says the moment either number changes, so the poll has
+ * gone from being how the badges update to being what catches a signal that was lost —
+ * and five minutes is plenty for that. The moment the stream is NOT up, every tick asks
+ * again, exactly as before: live is the fast path and this is still the floor under it.
+ */
+const POLL_EVERY_WHEN_LIVE = 5;
 
 /**
  * What the header calls whoever is signed in.
@@ -270,16 +281,19 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
     [],
   );
 
+  const refreshWaiting = useCallback(
+    () =>
+      authedFetch<{ total: number }>("/owner/requests/count")
+        .then((result) => setWaiting(result.total))
+        .catch(() => {}),
+    [],
+  );
+
   useEffect(() => {
     if (state !== "ready") return;
-    let cancelled = false;
 
     const read = () => {
-      void authedFetch<{ total: number }>("/owner/requests/count")
-        .then((result) => {
-          if (!cancelled) setWaiting(result.total);
-        })
-        .catch(() => {});
+      void refreshWaiting();
 
       /*
        * THE NUMBER ON THE BELL, read the same way and for the same reasons.
@@ -296,12 +310,50 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
     };
 
     read();
-    const timer = setInterval(read, REQUESTS_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [state, pathname, refreshNotices]);
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+      if (isLiveConnected() && ticks % POLL_EVERY_WHEN_LIVE !== 0) return;
+      read();
+    }, REQUESTS_POLL_MS);
+    return () => clearInterval(timer);
+  }, [state, pathname, refreshNotices, refreshWaiting]);
+
+  /**
+   * THE LIVE STREAM, held for as long as the console is open — see lib/live.ts.
+   *
+   * Opened here rather than by each page because it is one connection for the whole
+   * console, and the shell is the one component that is mounted on every screen of it.
+   */
+  useEffect(() => {
+    if (state !== "ready") return;
+    return startLive();
+  }, [state]);
+
+  /**
+   * Both badges, the moment the server says anything at all has changed.
+   *
+   * NO TOPIC FILTER, unlike the pages. These are two small reads that between them
+   * cover everything the chrome shows — the queue, the bell, the strip — and working out
+   * which signal moves which number would be a table to keep in step with the server
+   * for the sake of saving one request.
+   */
+  useLiveReload(() => {
+    void refreshWaiting();
+    void refreshNotices();
+  });
+
+  /**
+   * Re-read the bell the moment a screen says its count has changed — see
+   * NOTICES_CHANGED_EVENT. The poll above would get there within a minute; this is what
+   * makes marking an alert read and the badge dropping one action instead of two.
+   */
+  useEffect(() => {
+    if (state !== "ready") return;
+    const refresh = () => void refreshNotices();
+    window.addEventListener(NOTICES_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(NOTICES_CHANGED_EVENT, refresh);
+  }, [state, refreshNotices]);
 
   /**
    * Keep the server's idea of this device in step with the browser's — see the twin of

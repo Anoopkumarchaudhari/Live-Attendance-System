@@ -124,6 +124,7 @@ import {
   type PunchLike,
 } from '../services/attendance.service.js';
 import type { CacheBus } from '../services/cacheBus.js';
+import type { LivePublisher } from '../services/live.service.js';
 
 /**
  * The statuses that are a FUNCTION OF THE TIMES, and so the only ones a correction may
@@ -259,6 +260,15 @@ interface Options {
    * changed. Every send below is fire-and-forget after the decision has committed.
    */
   push: Push;
+  /**
+   * Tells the consoles that are OPEN — see services/live.service.ts.
+   *
+   * Most of what happens here reaches them through `push`, which is wrapped to do so.
+   * This is for the changes that deliberately buzz nobody's phone and still alter what
+   * is on somebody's screen: a notice that is not urgent, a holiday, and a decision made
+   * in one tab while the same queue is open in another.
+   */
+  live: LivePublisher;
   /** For PHOTO_RETENTION_DAYS — the one place that decides what "expired" means. */
   env: Env;
 }
@@ -271,8 +281,24 @@ interface Options {
  * authorisation layer on top of it, and both are load-bearing.
  */
 export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { rulesCache, companyCache, storage, push, env, cacheBus } = opts;
+  const { rulesCache, companyCache, storage, push, env, cacheBus, live } = opts;
   const owner = { preHandler: fastify.requireOwner };
+
+  /**
+   * The queue has changed for everybody ELSE looking at it — a second tab, the phone on
+   * the desk, a delegate with Requests open. The tab that made the decision reloads its
+   * own list; this is for the ones that did not.
+   */
+  const queueChanged = (companyId: string) =>
+    live.publish({ companyId, to: 'owner', topic: 'requests' });
+
+  /**
+   * The strip and the bell, for the whole company. A notice edited or withdrawn and a
+   * holiday added or removed all change what `/me/notices` says to everybody, and none
+   * of them sends a push.
+   */
+  const noticesChanged = (companyId: string) =>
+    live.publish({ companyId, to: 'everyone', topic: 'notices' });
 
   function context(req: FastifyRequest) {
     const tenant = req.tenant;
@@ -358,7 +384,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         400,
         'RECIPIENT_UNKNOWN',
         'One of the people chosen is no longer on the roster. Reload the page and ' +
-          'choose again — the notice was not saved with a partial list.',
+          'choose again — the notification was not saved with a partial list.',
       );
     }
   }
@@ -456,11 +482,19 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
    * day's summary and what it cost. §8.3's calendar is a drill-down, not a heat map.
    */
   fastify.get('/owner/dashboard/day/:date', owner, async (req) => {
-    const { tenant } = context(req);
+    const { tenant, company } = context(req);
     const { date } = req.params as { date: string };
     IsoDate.parse(date);
 
-    return fastify.withTenant(tenant, (client) => fetchDayDetail(client, date));
+    return fastify.withTenant(tenant, async (client) => {
+      // The same rule the calendar itself was drawn with, so a cell and the drawer it
+      // opens agree on whether that day was a week off.
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      return fetchDayDetail(client, date, {
+        today: localDateFor(company.timezone),
+        weekOffDays: rules?.weekOffDays ?? [],
+      });
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -539,6 +573,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
        * that receives this had to be registered while the account was still pending.
        */
       void push.notify(tenant.companyId, [id], joinDecidedPush(company.name, true));
+      queueChanged(tenant.companyId);
 
       return reply.status(200).send(result);
     } catch (err) {
@@ -578,6 +613,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
        * it opens, not on a lock screen a colleague can read over their shoulder.
        */
       void push.notify(tenant.companyId, [id], joinDecidedPush(company.name, false));
+      queueChanged(tenant.companyId);
 
       return { ok: true };
     } catch (err) {
@@ -2141,7 +2177,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     const body = HolidayUpsertRequest.parse(req.body);
     const who = await actor(req);
 
-    return fastify.withTenant(tenant, async (client) => {
+    const saved = await fastify.withTenant(tenant, async (client) => {
       const { rows: existing } = await client.query<{
         name: string;
         holiday_type: string;
@@ -2213,6 +2249,10 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         },
       };
     });
+
+    // After the commit: the strip names a holiday within two days of it.
+    noticesChanged(tenant.companyId);
+    return saved;
   });
 
   fastify.delete('/owner/holidays/:date', owner, async (req) => {
@@ -2221,7 +2261,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     IsoDate.parse(date);
     const who = await actor(req);
 
-    return fastify.withTenant(tenant, async (client) => {
+    const result = await fastify.withTenant(tenant, async (client) => {
       const { rows } = await client.query<{ id: string; name: string }>(
         `DELETE FROM holidays WHERE holiday_date = $1 RETURNING id, name`,
         [date],
@@ -2247,6 +2287,9 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
 
       return { ok: true, removed: true };
     });
+
+    if (result.removed) noticesChanged(tenant.companyId);
+    return result;
   });
 
   /**
@@ -2416,7 +2459,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       // means the WITH CHECK refused it, and a `!` here would turn that into a
       // TypeError several lines later instead of the refusal it actually was.
       const id = rows[0]?.id;
-      if (!id) throw new AppError(403, 'NOT_PERMITTED', 'The notice could not be saved.');
+      if (!id) throw new AppError(403, 'NOT_PERMITTED', 'The notification could not be saved.');
 
       await replaceRecipients(client, tenant.companyId, id, body);
 
@@ -2480,6 +2523,17 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         created.recipients,
         announcementPush(body.title, body.body, who.name),
       );
+    } else {
+      /*
+       * NOT URGENT, so no phone buzzes — and the bell on every open console should
+       * still count it. `push.notify` above announces the urgent case by itself; this is
+       * the same signal for the notice that was deliberately kept quiet.
+       */
+      live.publish({
+        companyId: tenant.companyId,
+        to: body.audience === 'everyone' ? 'everyone' : body.recipientIds,
+        topic: 'notices',
+      });
     }
 
     return reply.status(201).send({ id: created.id });
@@ -2584,6 +2638,10 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
 
     if (!result) throw new AppError(404, 'NOT_FOUND', 'No such announcement.');
 
+    // To everyone rather than the new audience: somebody just taken OFF the list is
+    // exactly the person whose strip has to change.
+    noticesChanged(tenant.companyId);
+
     /*
      * The console says what the edit did to the receipts rather than only that it
      * saved — an owner who has just reset twelve of them should be told so on the spot,
@@ -2621,6 +2679,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       });
       return true;
     });
+
+    if (removed) noticesChanged(tenant.companyId);
 
     // Taking down a notice that is already gone is the state the caller asked for.
     return { ok: true, removed };
@@ -3476,6 +3536,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           leaveDecidedPush(body.status, when.from_date, when.to_date),
         );
       }
+      queueChanged(tenant.companyId);
 
       return { ok: true, daysMarked: result.daysMarked };
     } catch (err) {
@@ -3561,6 +3622,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
        * window that closes unused.
        */
       void push.notify(tenant.companyId, [decided.userId], photoDecidedPush(body.status));
+      queueChanged(tenant.companyId);
 
       return { ok: true, name: decided.name, status: body.status };
     } catch (err) {

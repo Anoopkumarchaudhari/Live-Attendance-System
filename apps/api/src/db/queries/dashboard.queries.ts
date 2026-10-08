@@ -1,5 +1,10 @@
 import type { PoolClient } from 'pg';
 import Decimal from 'decimal.js';
+import {
+  localDayOfWeek,
+  unrecordedDay,
+  type UnrecordedDay,
+} from '../../services/attendance.service.js';
 
 /**
  * Owner dashboard reads (§8.3).
@@ -398,8 +403,21 @@ export async function fetchCalendar(
  *
  * `payable` reuses the same daily-rate rule as the payout tile (monthly / real days in
  * that month, halved for a half day) so the two can never disagree about one date.
+ *
+ * SOMEBODY WITH NO ROW IS SAID TO BE WHAT THEY ARE — see `unrecordedDay`. The list used
+ * to read "nothing recorded" beside them, which an owner has to translate: on a working
+ * day they were expected on it means absent, and it is now counted and labelled as
+ * that. The ones it does not mean absent for — joined after this date, or the date is
+ * still to come — are named instead of being left as the same blank.
+ *
+ * @param calendar The company's local today and its week-off rule: the two facts about
+ *   the DAY this cannot read from a row, because the whole case is that there is none.
  */
-export async function fetchDayDetail(client: PoolClient, workDate: string) {
+export async function fetchDayDetail(
+  client: PoolClient,
+  workDate: string,
+  calendar: { today: string; weekOffDays: readonly number[] },
+) {
   const { rows } = await client.query<{
     id: string;
     name: string;
@@ -410,6 +428,8 @@ export async function fetchDayDetail(client: PoolClient, workDate: string) {
     worked_minutes: number | null;
     day_status: string | null;
     monthly_salary: string | null;
+    joining_date: string | null;
+    on_leave: boolean;
   }>(
     `SELECT u.id, u.name, u.employee_code, u.department,
             a.first_in, a.last_out, a.worked_minutes, a.day_status,
@@ -417,7 +437,11 @@ export async function fetchDayDetail(client: PoolClient, workDate: string) {
                FROM compensation c
               WHERE c.user_id = u.id AND c.effective_from <= $1
               ORDER BY c.effective_from DESC
-              LIMIT 1) AS monthly_salary
+              LIMIT 1) AS monthly_salary,
+            u.joining_date::text AS joining_date,
+            EXISTS (SELECT 1 FROM leave_requests l
+                     WHERE l.user_id = u.id AND l.status = 'approved'
+                       AND $1::date BETWEEN l.from_date AND l.to_date) AS on_leave
        FROM users u
        LEFT JOIN attendance a ON a.user_id = u.id AND a.work_date = $1
       WHERE u.status = 'approved'
@@ -430,12 +454,28 @@ export async function fetchDayDetail(client: PoolClient, workDate: string) {
     [workDate],
   );
 
+  const isWeekOff = calendar.weekOffDays.includes(localDayOfWeek(workDate));
+  const isHoliday = holidayRows.length > 0;
+
   const monthDays = daysInMonthOf(workDate);
   let payable = new Decimal(0);
   const summary = { present: 0, halfDay: 0, absent: 0, leave: 0, noRecord: 0 };
 
   const members = rows.map((row) => {
-    switch (row.day_status) {
+    const unrecorded: UnrecordedDay | null =
+      row.day_status === null
+        ? unrecordedDay({
+            date: workDate,
+            today: calendar.today,
+            joiningDate: row.joining_date,
+            isWeekOff,
+            isHoliday,
+            onLeave: row.on_leave,
+          })
+        : null;
+
+    // The row where there is one; what its absence means where there is not.
+    switch (row.day_status ?? unrecorded) {
       case 'present':
         summary.present += 1;
         break;
@@ -449,7 +489,8 @@ export async function fetchDayDetail(client: PoolClient, workDate: string) {
         summary.leave += 1;
         break;
       default:
-        // weekend/holiday rows and missing rows alike: neither present nor absent.
+        // Week-off and holiday rows, people who had not joined, and days still to
+        // come: neither present nor absent.
         summary.noRecord += 1;
     }
 
@@ -475,12 +516,15 @@ export async function fetchDayDetail(client: PoolClient, workDate: string) {
       lastOut: row.last_out ? new Date(row.last_out).toISOString() : null,
       workedMinutes: row.worked_minutes ?? 0,
       dayStatus: row.day_status,
+      /** What having no row means for this person on this day. Null when there is one. */
+      unrecorded,
       earned,
     };
   });
 
   return {
     date: workDate,
+    isWeekOff,
     holidayName: holidayRows[0]?.name ?? null,
     holidayType: holidayRows[0]?.holiday_type ?? null,
     summary: {

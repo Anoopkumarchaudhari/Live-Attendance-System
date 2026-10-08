@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { authedFetch, useApi } from '../../../lib/useApi';
+import { useLiveReload } from '../../../lib/live';
 import { Button } from '../../../components/ui/primitives';
 import { formatDate, formatDateTime } from '../../../lib/dates';
 
@@ -37,6 +38,9 @@ interface Payload {
 
 export default function EmployeeAnnouncementsPage() {
   const { data, error, loading, reload } = useApi<Payload>('/me/announcements');
+
+  // A notice posted, reworded or taken down while the board is open.
+  useLiveReload(reload, ['notices']);
   /** Which notice is being acknowledged. One at a time; the list is short. */
   const [marking, setMarking] = useState<string | null>(null);
 
@@ -71,10 +75,10 @@ export default function EmployeeAnnouncementsPage() {
     <div className="space-y-6">
       <header>
         <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Announcements
+          Notifications
         </h1>
         <p className="mt-1 max-w-2xl text-body text-ink2">
-          Notices from your employer.{' '}
+          Notifications from your employer.{' '}
           {unread > 0 ? (
             <>
               <span className="tnum font-medium text-ink">{unread}</span>{' '}

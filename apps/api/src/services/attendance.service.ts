@@ -137,6 +137,55 @@ export function localDayOfWeek(workDate: string): number {
 }
 
 /**
+ * What a day with NO attendance row is, for one person.
+ *
+ *   upcoming        it has not happened yet
+ *   before_joining  they were not on the roster that day
+ *   leave           covered by approved leave
+ *   absent          a working day they were expected on, with nothing recorded
+ *   null            a week off or a holiday — the day is its own explanation
+ *
+ * "NOT MARKED" IS NOT A STATE ANYBODY CAN BE IN. A working day somebody was expected on
+ * and did not record is an absence, and the nightly job says so (markAbsent.job.ts) —
+ * but it says so at 00:15, and for a day it has not reached yet the calendars drew an
+ * empty cell and called it "not marked". An owner reads that as a third thing, neither
+ * present nor absent, and asks which it is. It was always going to be an absence.
+ *
+ * THE SAME PREDICATE AS THE JOB, clause for clause, so a screen says this afternoon
+ * what the table will say tonight and the two cannot disagree once it has run: joined
+ * on or before the day, no row, no approved leave, not a week off, not a holiday.
+ *
+ * THE TWO THAT ARE NOT ABSENCES are the reason this returns a word and not a boolean.
+ * Somebody who joined on the 8th was not absent on the 1st, and nobody has missed a day
+ * that is still to come — painting either red would put absences on a calendar that the
+ * payroll, counting rows, knows nothing about. They are named so a screen can say which
+ * kind of empty a cell is instead of leaving the reader to guess.
+ *
+ * A DISPLAY RULE ONLY. It writes nothing and no figure is computed from it: pay and
+ * every count still come from rows, which is what keeps this from being a second,
+ * slightly different definition of an absence.
+ */
+export type UnrecordedDay = 'absent' | 'leave' | 'before_joining' | 'upcoming';
+
+export function unrecordedDay(day: {
+  /** The day in question, and the company's local today. Both 'YYYY-MM-DD'. */
+  date: string;
+  today: string;
+  /** NULL for an account that has never been given one — not yet on the roster. */
+  joiningDate: string | null;
+  isWeekOff: boolean;
+  isHoliday: boolean;
+  onLeave: boolean;
+}): UnrecordedDay | null {
+  // Plain string comparison: ISO dates sort as dates.
+  if (day.date > day.today) return 'upcoming';
+  if (day.joiningDate === null || day.date < day.joiningDate) return 'before_joining';
+  if (day.isHoliday || day.isWeekOff) return null;
+  if (day.onLeave) return 'leave';
+  return 'absent';
+}
+
+/**
  * The last calendar day of the month a date falls in.
  *
  * `Date.UTC(y, m, 0)` is the zeroth day of the FOLLOWING month, which is the last of

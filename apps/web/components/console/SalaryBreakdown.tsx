@@ -4,17 +4,25 @@ import { Card } from "../ui/primitives";
 import { formatMoney } from "../../lib/useApi";
 
 /**
- * The salary workings, shared by the employee's own screen and the owner's drill-down.
+ * The salary summary, shared by the employee's own screen and the owner's drill-down.
  *
  * ONE COMPONENT, because the two must never disagree. If an employee and their
  * employer read different figures off the same month, the argument that follows is not
  * settled by a screenshot — so both sides render the same numbers from the same
- * response shape.
+ * response shape, through the one `SalaryOverview` below.
  *
- * It SHOWS THE ARITHMETIC rather than only the answer. "You are owed ₹1,612.90" is
- * unarguable and unverifiable; the same figure with the day counts, the daily rate and
- * each step of the sum can be checked by the person being paid, which is the point of
- * putting it in front of them at all.
+ * THE ANSWER, NOT THE ARITHMETIC. This screen used to write the sum out line by line —
+ * the daily rate, the full-day count, each step down to the payable. The reasoning was
+ * that a figure somebody can check is one they can trust. In practice the people
+ * reading it are staff looking up what they will be paid, on a phone, and a column of
+ * formulas between them and that number made the screen harder to read rather than
+ * easier to believe.
+ *
+ * So it now says what was counted and what it comes to: the days, the allowance, the
+ * PF, the total. THE WORKINGS HAVE NOT GONE ANYWHERE — the slip this screen downloads
+ * still carries them line by line (PayslipDocument), and that is the right home for
+ * them: it is the copy somebody keeps, and the one a disagreement is settled from.
+ * Nothing here recomputes anything either way; every figure is the server's.
  */
 
 export interface SalaryMonth {
@@ -75,10 +83,13 @@ export interface SalaryPayload {
   totals: SalaryTotals;
 }
 
-/** Two decimals, so a rate reads as money rather than as 967.741935483871. */
-function money2(value: string): string {
-  const n = Number(value);
-  return Number.isFinite(n) ? formatMoney(n.toFixed(2)) : "—";
+/** "October 2026". A MONTH, not a date, so it is named rather than written dd-mm-yyyy. */
+function monthName(period: string): string {
+  return new Date(`${period}-01T00:00:00Z`).toLocaleDateString("en-IN", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
 }
 
 const WARNING_TEXT: Record<string, string> = {
@@ -92,16 +103,110 @@ const WARNING_TEXT: Record<string, string> = {
     "More half days were recorded than present days, which should not be possible. The counts need checking.",
 };
 
-export function SalarySummary({ totals }: { totals: SalaryTotals }) {
-  const cells: { label: string; value: string | number; ink?: string }[] = [
-    { label: "Present", value: totals.presentDays, ink: "text-present" },
+/**
+ * Everything the salary screen shows for one person over one period.
+ *
+ * The single entry point, so the employee's page and the owner's drill-down cannot be
+ * composed differently — which is the same rule as the file's, applied to layout.
+ *
+ * In reading order: anything that qualifies the figures, what was counted, the months
+ * one by one when there is more than one, and the total last, where a slip puts it.
+ */
+export function SalaryOverview({ data }: { data: Pick<SalaryPayload, "months" | "totals"> }) {
+  const { months, totals } = data;
+
+  return (
+    <div className="space-y-6">
+      <SalaryNotices months={months} />
+      <SalarySummary totals={totals} />
+      {months.length > 1 && <SalaryByMonth months={months} />}
+      {/* No total over no months: a dash under "nothing to show" is a second empty state. */}
+      {months.length > 0 && <SalaryTotal totals={totals} months={months} />}
+    </div>
+  );
+}
+
+/**
+ * What has to be read BEFORE the figures, because it changes what they mean.
+ *
+ * These were inside each month's card, above its arithmetic. The cards are gone and the
+ * warnings must not go with them: "no salary has been set" is the entire explanation
+ * for a total that reads as a dash.
+ *
+ * ONE LINE PER PROBLEM, not per month. A year with no salary configured was twelve
+ * identical alerts; it is now one, naming the months it applies to.
+ *
+ * `monthlySalary === null` is treated as the flag even where the server did not send
+ * it — the old card checked the field itself, and a month with no salary and no
+ * explanation is the one case this must never produce.
+ */
+function SalaryNotices({ months }: { months: SalaryMonth[] }) {
+  const byFlag = new Map<string, string[]>();
+  for (const month of months) {
+    const flags = new Set(month.warningFlags);
+    if (month.monthlySalary === null) flags.add("NO_SALARY_CONFIGURED");
+    for (const flag of flags) {
+      byFlag.set(flag, [...(byFlag.get(flag) ?? []), monthName(month.period)]);
+    }
+  }
+
+  if (byFlag.size === 0) return null;
+
+  return (
+    <ul className="space-y-2">
+      {[...byFlag].map(([flag, names]) => (
+        <li
+          key={flag}
+          role="alert"
+          className="border-l-4 border-warn bg-warn-soft/18 px-4 py-2 text-body text-warn"
+        >
+          {WARNING_TEXT[flag] ?? flag}
+          {/* Which months, only when the period covers more than one. */}
+          {months.length > 1 && <span className="mt-1 block text-label">{names.join(", ")}</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function SalarySummary({ totals }: { totals: SalaryTotals }) {
+  /*
+   * EIGHT, so the joined grid below is two full rows of four from lg up and four full
+   * rows of two on a phone. A ninth cell would leave a row with a hole in it, drawn in
+   * the hairline colour.
+   *
+   * That is why paid leave is a note on Leave rather than a cell of its own: it is a
+   * part of that number, and the cell it used to hold is where PF now is.
+   */
+
+  /*
+   * The server sends `payable` as NULL only when NO month in the period had a salary
+   * set, and in that case its allowance and PF are zeros that mean "not configured",
+   * not "nothing". They are drawn as a dash for the reason the total is (§5.5): ₹0.00
+   * beside a warning that no salary exists reads as a deduction that came to nothing.
+   */
+  const configured = totals.payable !== null;
+
+  const cells: { label: string; value: string | number; ink?: string; note?: string }[] = [
+    // `presentDays` counts every day the person came in, half days included — which is
+    // what "working days" means to the person reading it.
+    { label: "Working days", value: totals.presentDays, ink: "text-present" },
     { label: "Half day", value: totals.halfDays, ink: "text-half" },
     { label: "Absent", value: totals.absentDays, ink: "text-absent" },
-    { label: "Leave", value: totals.leaveDays, ink: "text-leave" },
-    { label: "Paid leave", value: totals.paidLeaveDays },
+    {
+      label: "Leave",
+      value: totals.leaveDays,
+      ink: "text-leave",
+      ...(totals.leaveDays > 0 ? { note: `${totals.paidLeaveDays} paid` } : {}),
+    },
     { label: "Week offs", value: totals.weekOffDays },
     { label: "Holidays", value: totals.holidayDays },
-    { label: "Allowance", value: formatMoney(totals.allowance) },
+    { label: "Allowance", value: configured ? formatMoney(totals.allowance) : "—" },
+    {
+      label: "PF",
+      value: configured ? formatMoney(totals.pfAmount) : "—",
+      ...(configured ? { note: "Deducted" } : {}),
+    },
   ];
 
   return (
@@ -124,161 +229,109 @@ export function SalarySummary({ totals }: { totals: SalaryTotals }) {
           <span className={`tnum mt-2 block text-h1 font-semibold ${cell.ink ?? "text-ink"}`}>
             {cell.value}
           </span>
+          {cell.note && <span className="mt-1 block text-label text-ink3">{cell.note}</span>}
         </li>
       ))}
     </ul>
   );
 }
 
-/** One month's arithmetic, written out line by line. */
-export function SalaryMonthCard({ month }: { month: SalaryMonth }) {
-  const notConfigured = month.monthlySalary === null;
-
+/**
+ * The same four figures, month by month, for a period that covers several.
+ *
+ * A TABLE, where there used to be a card of workings per month. A year was twelve
+ * screens of arithmetic to scroll through to compare March with April; it is now twelve
+ * rows, and the comparison is the thing the eye does without being asked.
+ *
+ * ON A PHONE IT IS THREE COLUMNS: the month, the days, the total. Five do not fit in
+ * 390 pixels, and the one that fell off the right-hand edge was the total — the figure
+ * the row exists for, behind a sideways scroll nobody knows is there. Allowance and PF
+ * come back from `sm` up; on a phone they are in the grid above for the whole period,
+ * and month by month on the slip.
+ */
+function SalaryByMonth({ months }: { months: SalaryMonth[] }) {
   return (
-    <Card
-      title={new Date(`${month.period}-01T00:00:00Z`).toLocaleDateString("en-IN", {
-        month: "long",
-        year: "numeric",
-        timeZone: "UTC",
-      })}
-      meta={`${month.daysInMonth} days`}
-    >
-      {month.warningFlags.length > 0 && (
-        <ul className="mb-4 space-y-2">
-          {month.warningFlags.map((flag) => (
-            <li
-              key={flag}
-              role="alert"
-              className="border-l-4 border-warn bg-warn-soft/18 px-4 py-2 text-body text-warn"
-            >
-              {WARNING_TEXT[flag] ?? flag}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {notConfigured ? (
-        <p className="text-body text-ink2">
-          No salary is set for this month, so there is nothing to calculate. The
-          attendance above is still recorded.
-        </p>
-      ) : (
-        <>
-          {/* The inputs. */}
-          <dl className="divide-y divide-line overflow-hidden rounded-ctl border border-line">
-            <Row label="Monthly salary" value={formatMoney(month.monthlySalary ?? "0")} />
-            <Row
-              label={`Daily rate — salary ÷ ${month.daysInMonth} days`}
-              value={money2(month.unitSalary)}
-              hint="Divided by the real length of this month, never a flat 30."
-            />
-            <Row
-              label="Full days — present − half day + paid leave + week offs + holidays"
-              value={`${month.fullDays}`}
-              hint={`${month.presentDays} − ${month.halfDays} + ${month.paidLeaveDays} + ${month.weekOffDays} + ${month.holidayDays}`}
-            />
-          </dl>
-
-          {/* What the non-working days are worth, called out separately: they are the
-              part of a monthly salary people most often assume has been deducted. */}
-          {(month.weekOffDays > 0 || month.holidayDays > 0) && (
-            <dl className="mt-4 divide-y divide-line overflow-hidden rounded-ctl border border-line">
-              {month.weekOffDays > 0 && (
-                <Row
-                  label={`Week offs — ${month.weekOffDays} day${month.weekOffDays === 1 ? "" : "s"}`}
-                  value={money2(String(month.weekOffDays * Number(month.unitSalary)))}
-                  hint="Paid. A monthly salary already covers the days you are not asked to work."
-                />
-              )}
-              {month.holidayDays > 0 && (
-                <Row
-                  label={`Holidays — ${month.holidayDays} day${month.holidayDays === 1 ? "" : "s"}`}
-                  value={money2(String(month.holidayDays * Number(month.unitSalary)))}
-                  hint="Paid, on the same basis as week offs."
-                />
-              )}
-            </dl>
-          )}
-
-          {/* The sum, in the order it is calculated. */}
-          <dl className="mt-4 divide-y divide-line overflow-hidden rounded-ctl border border-line">
-            <Row
-              label={`Full days × daily rate`}
-              value={money2(
-                String(Number(month.fullDays) * Number(month.unitSalary)),
-              )}
-            />
-            <Row
-              label={`Half days × daily rate ÷ 2`}
-              value={money2(
-                String((month.halfDays * Number(month.unitSalary)) / 2),
-              )}
-              hint={`${month.halfDays} half day${month.halfDays === 1 ? "" : "s"} at half rate`}
-            />
-            <Row label="Earned" value={formatMoney(month.grossEarned)} strong />
-            <Row label="+ Allowance" value={formatMoney(month.allowance)} />
-            <Row
-              label={`− PF at ${month.pfPercent}% of earned`}
-              value={`− ${formatMoney(month.pfAmount)}`}
-              hint="Deducted as an amount, calculated from what was earned."
-            />
-          </dl>
-
-          <div className="mt-4 flex flex-wrap items-baseline justify-between gap-3 rounded-ctl border border-line bg-raised px-4 py-3">
-            <span className="font-display text-body font-semibold uppercase tracking-wide text-ink">
-              Payable
-            </span>
-            <span className="tnum text-kpi text-ink">
-              {month.payable === null ? "—" : formatMoney(month.payable)}
-            </span>
-          </div>
-        </>
-      )}
+    <Card title="By month" meta={`${months.length} months`}>
+      {/* Scrolls inside its own container so the page body never does — and `min-w` is
+          what makes it scroll rather than wrap every money figure mid-number. Only from
+          `sm`, where all five columns are drawn; the three a phone gets fit as they are. */}
+      <div className="-mx-5 overflow-x-auto px-5">
+        <table className="w-full text-body sm:min-w-[34rem]">
+          <thead className="bg-raised text-left font-mono text-label uppercase tracking-[0.08em] text-ink3">
+            <tr>
+              <th scope="col" className="px-4 py-2.5">
+                Month
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right">
+                Working days
+              </th>
+              <th scope="col" className="hidden px-4 py-2.5 text-right sm:table-cell">
+                Allowance
+              </th>
+              <th scope="col" className="hidden px-4 py-2.5 text-right sm:table-cell">
+                PF
+              </th>
+              <th scope="col" className="px-4 py-2.5 text-right">
+                Total salary
+              </th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {months.map((month) => {
+              // NULL is "not configured" and renders as a dash, never ₹0.00 — and with no
+              // salary set there is no allowance or PF to speak of either.
+              const set = month.monthlySalary !== null;
+              return (
+                <tr key={month.period}>
+                  <th scope="row" className="px-4 py-3 text-left font-medium text-ink">
+                    {monthName(month.period)}
+                  </th>
+                  <td className="tnum px-4 py-3 text-right text-ink2">{month.presentDays}</td>
+                  <td className="tnum hidden px-4 py-3 text-right text-ink2 sm:table-cell">
+                    {set ? formatMoney(month.allowance) : "—"}
+                  </td>
+                  <td className="tnum hidden px-4 py-3 text-right text-ink2 sm:table-cell">
+                    {set ? formatMoney(month.pfAmount) : "—"}
+                  </td>
+                  <td className="tnum px-4 py-3 text-right font-medium text-ink">
+                    {formatMoney(month.payable)}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </Card>
   );
 }
 
-function Row({
-  label,
-  value,
-  hint,
-  strong,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-  strong?: boolean;
-}) {
-  return (
-    <div className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-2.5">
-      <dt className={`text-body ${strong ? "font-medium text-ink" : "text-ink2"}`}>
-        {label}
-        {hint && <span className="block text-label text-ink3">{hint}</span>}
-      </dt>
-      <dd className={`tnum text-body ${strong ? "font-semibold text-ink" : "text-ink"}`}>
-        {value}
-      </dd>
-    </div>
-  );
-}
+/**
+ * The one figure the screen is for.
+ *
+ * ALWAYS SHOWN now, not only across several months: with the monthly card gone, this is
+ * where a single month's total lives too.
+ *
+ * The line under the label says what kind of number it is — what is left after the
+ * allowance is added and the PF taken — in words rather than as the sum it used to
+ * print there.
+ */
+function SalaryTotal({ totals, months }: { totals: SalaryTotals; months: SalaryMonth[] }) {
+  const only = months.length === 1 ? months[0] : undefined;
 
-/** The one figure everything above adds up to, for a range covering several months. */
-export function SalaryTotal({ totals, months }: { totals: SalaryTotals; months: number }) {
   return (
     <div className="flex flex-wrap items-baseline justify-between gap-3 rounded-ctl border border-line bg-raised px-5 py-4">
       <div>
         <span className="font-display text-body font-semibold uppercase tracking-wide text-ink">
-          Total payable
+          Total salary
         </span>
         <span className="block text-label text-ink3">
-          {months === 1 ? "For this month" : `Across ${months} months`} · earned{" "}
-          {formatMoney(totals.grossEarned)} + allowance {formatMoney(totals.allowance)} −
-          PF {formatMoney(totals.pfAmount)}
+          {only ? monthName(only.period) : `Across ${months.length} months`} · after allowance
+          and PF
         </span>
       </div>
-      <span className="tnum text-kpi text-ink">
-        {totals.payable === null ? "—" : formatMoney(totals.payable)}
-      </span>
+      {/* `formatMoney` draws NULL as a dash: not configured is not ₹0.00. */}
+      <span className="tnum text-kpi text-ink">{formatMoney(totals.payable)}</span>
     </div>
   );
 }

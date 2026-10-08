@@ -7,6 +7,8 @@ import {
   previousDate,
   type DerivationRules,
 } from '../services/attendance.service.js';
+import { flagSharedDevicePunch } from '../services/deviceWatch.service.js';
+import type { PushMessage } from '../services/push.service.js';
 
 /**
  * Queued work, expressed as intent rather than as captured SQL.
@@ -15,6 +17,30 @@ import {
  * app.company_id set. Everything here runs inside the drain's per-company
  * transaction, so nothing may open its own.
  */
+
+/**
+ * What applying one intent produced, beyond the rows it wrote.
+ *
+ * An intent runs inside somebody else's transaction, so anything that must happen AFTER
+ * the commit — a push, a log line — cannot happen here. It is handed back instead, and
+ * the two callers (the API's inline flush and the drain worker) act on it once their
+ * transaction has landed.
+ */
+export interface IntentOutcome {
+  /**
+   * False when the punch was already present (23505 on client_event_id), which is the
+   * idempotency guarantee doing its job rather than an error.
+   */
+  inserted: boolean;
+  /** A push for the company's owner, to send once the transaction has committed. */
+  ownerAlert: PushMessage | null;
+  /**
+   * Set when the shared-device check failed and was skipped. The punch is unaffected —
+   * see `watchDevice` — but a check that has quietly stopped running is exactly the
+   * kind of thing nobody notices, so the caller is given something to log.
+   */
+  warning: string | null;
+}
 
 export const PunchRecordPayload = z.object({
   userId: z.string().uuid(),
@@ -137,8 +163,9 @@ export function deriveFromPunches(
  * caller batches many of these into one, which is what turns 2,000 queued punches
  * into 20 transactions instead of 2,000.
  *
- * Returns false when the punch was already present (23505 on client_event_id), which
- * is the idempotency guarantee doing its job rather than an error.
+ * `inserted` comes back false when the punch was already present (23505 on
+ * client_event_id), which is the idempotency guarantee doing its job rather than an
+ * error. See IntentOutcome for the rest of what is returned.
  */
 /**
  * WHICH DAY DOES THIS PUNCH BELONG TO?
@@ -192,10 +219,45 @@ async function resolveShiftDate(
   return rows.length > 0 ? yesterday : payload.workDate;
 }
 
+/**
+ * The shared-device check, fenced off so it can never cost anybody a punch.
+ *
+ * A SAVEPOINT, because of what the alternative does. Everything in `applyPunchRecord`
+ * shares one transaction, so an error anywhere in it aborts the lot — and the drain
+ * treats a non-transient failure as a broken ROW, marks the punch 'failed' and never
+ * retries it. A typo in a fraud check would then be silently deleting people's
+ * attendance, which is a worse failure than the fraud.
+ *
+ * So the check gets its own savepoint. If it throws, only its own writes are undone, the
+ * punch stands, and the reason travels back as `warning`. Nothing is lost for good: the
+ * check re-reads the whole day on every later punch from the same phone, so the flags
+ * it missed are written the next time it runs cleanly.
+ *
+ * If the ROLLBACK TO itself fails the connection has gone, and that error is left to
+ * propagate — it is the ordinary "database is down" case the caller already retries.
+ */
+async function watchDevice(
+  client: PoolClient,
+  punch: { userId: string; deviceHash: string; workDate: string },
+): Promise<Pick<IntentOutcome, 'ownerAlert' | 'warning'>> {
+  await client.query('SAVEPOINT device_watch');
+  try {
+    const ownerAlert = await flagSharedDevicePunch(client, punch);
+    await client.query('RELEASE SAVEPOINT device_watch');
+    return { ownerAlert, warning: null };
+  } catch (err) {
+    await client.query('ROLLBACK TO SAVEPOINT device_watch');
+    return {
+      ownerAlert: null,
+      warning: `shared-device check skipped: ${String((err as Error).message)}`,
+    };
+  }
+}
+
 export async function applyPunchRecord(
   client: PoolClient,
   payload: PunchRecordPayload,
-): Promise<boolean> {
+): Promise<IntentOutcome> {
   /*
    * The punch's OWN rules decide the boundary, because they are the ones that were in
    * force when somebody pressed the button — a cut-off the owner moves on Thursday
@@ -374,7 +436,31 @@ export async function applyPunchRecord(
     ],
   );
 
-  return inserted;
+  /**
+   * HAS THIS PHONE ALREADY RECORDED SOMEBODY ELSE TODAY? — see 0032.
+   *
+   * HERE, AND NOT ON THE PUNCH ROUTE, for the reason the shift date is resolved here: it
+   * is a database question, and the route has to keep working while the database is
+   * unreachable (invariant 3). The drain has one by definition.
+   *
+   * LAST, after the day has been derived, so a failure in it cannot leave the attendance
+   * row half-updated. And only for a punch that was actually INSERTED: a replay of an
+   * event already stored has been checked once, and checking it again would re-send the
+   * owner a notification about something that did not just happen.
+   *
+   * A punch with no device is skipped entirely — every one queued by a client that
+   * predates the cookie, and it costs them nothing.
+   */
+  const watched =
+    inserted && payload.deviceHash
+      ? await watchDevice(client, {
+          userId: payload.userId,
+          deviceHash: payload.deviceHash,
+          workDate,
+        })
+      : { ownerAlert: null, warning: null };
+
+  return { inserted, ...watched };
 }
 
 /**
@@ -422,7 +508,7 @@ export async function applyIntent(
   client: PoolClient,
   intent: string,
   rawPayload: string,
-): Promise<boolean> {
+): Promise<IntentOutcome> {
   switch (intent) {
     case INTENT_PUNCH_RECORD:
       return applyPunchRecord(client, PunchRecordPayload.parse(JSON.parse(rawPayload)));

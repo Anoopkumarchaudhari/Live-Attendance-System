@@ -33,7 +33,7 @@ const CLAUSES: Clause[] = [
       'Account details: your name, email address, phone number if you provide one, your home address as entered at signup, your department and joining date, and a hashed password. We never store your password itself.',
       'Attendance records: the time of each punch, the GPS latitude, longitude and accuracy reported by your device at that moment, the distance from your employer’s configured office location, and a photograph captured at the punch.',
       'Compensation records: monthly salary, provident fund percentage, allowances and any custom fields your employer configures, together with the dates from which each applies.',
-      'Technical records: IP address, browser user agent, and a device fingerprint used to flag when a punch comes from an unfamiliar device. Request logs carry a request identifier and a company identifier, never a password, token or decrypted field.',
+      'Technical records: IP address, browser user agent, and a device identifier — a cookie our server sets on your browser, which stays when you sign out — used to notice when one phone signs in or records attendance for more than one person. When that happens the punches are flagged and your employer is told. Request logs carry a request identifier and a company identifier, never a password, token or decrypted field.',
       'Aadhaar number, if your employer asks for it and you supply it. It is optional. It is encrypted at rest, only its last four digits are ever displayed, and it is never included in any list or export of multiple people. We recommend employers do not collect it at all: it serves no attendance purpose.',
     ],
   },
@@ -49,7 +49,7 @@ const CLAUSES: Clause[] = [
     paragraphs: [
       'Your employer — the Owner of your company account — can see your attendance, your punch photographs, your location readings and your compensation. That is the purpose of the product.',
       'Other employees cannot see your records. Access is enforced in the database itself rather than only in the interface, so an employee reading any part of the system receives only their own rows.',
-      'We can technically read your records. Every customer’s data is held in one database, separated by database-level access controls rather than by physical separation. Our support console connects with a read-only account that has no permission to read attendance, punches or compensation, and we restrict ourselves further by policy — but we are not architecturally prevented from access, and we would rather say so than imply otherwise.',
+      'We can technically read your records. Every customer’s data is held in one database, separated by database-level access controls rather than by physical separation. Our support console connects with a read-only account that has no permission to read attendance, punches or compensation. There is one exception: for punches flagged as suspicious, because the same phone recorded attendance for more than one person on the same day, it can see which employee and which day — not the time, the location or the photograph. We restrict ourselves further by policy — but we are not architecturally prevented from access, and we would rather say so than imply otherwise.',
     ],
   },
   {

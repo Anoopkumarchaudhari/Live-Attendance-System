@@ -399,6 +399,65 @@ describe('THE DoD: an employee sees only their own rows', () => {
   });
 
   /**
+   * The dashboard carries the same Today / Month / Year / Custom filter as the salary
+   * screen, so it has to answer for any span — not only the single month it used to.
+   */
+  it('answers the dashboard for any span, and says which span it answered for', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/dashboard?from=2026-06-28&to=2026-07-04',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const body = res.json() as { from: string; to: string; calendar: { date: string }[] };
+    // Echoed, so the console's filter can come up showing the mode this span is.
+    expect(body.from).toBe('2026-06-28');
+    expect(body.to).toBe('2026-07-04');
+    // Exactly the days asked for, across the month boundary, in order.
+    expect(body.calendar.map((day) => day.date)).toEqual([
+      '2026-06-28',
+      '2026-06-29',
+      '2026-06-30',
+      '2026-07-01',
+      '2026-07-02',
+      '2026-07-03',
+      '2026-07-04',
+    ]);
+  });
+
+  it('still takes a bare month, and defaults to the current one', async () => {
+    const july = await h.inject({
+      method: 'GET',
+      url: '/api/me/dashboard?period=2026-07',
+      headers: as(staff.priya.token),
+    });
+    expect(july.json().from).toBe('2026-07-01');
+    expect(july.json().to).toBe('2026-07-31');
+
+    const bare = await h.inject({
+      method: 'GET',
+      url: '/api/me/dashboard',
+      headers: as(staff.priya.token),
+    });
+    const body = bare.json() as { today: string; from: string; to: string };
+    // The whole of the month today falls in, in the company's zone.
+    expect(body.from).toBe(`${body.today.slice(0, 7)}-01`);
+    expect(body.to.slice(0, 7)).toBe(body.today.slice(0, 7));
+    expect(body.to >= body.today).toBe(true);
+  });
+
+  it('refuses a dashboard span that ends before it starts', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/dashboard?from=2026-07-10&to=2026-07-01',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json().error.code).toBe('BAD_PERIOD');
+  });
+
+  /**
    * The logo is the OWNER'S to set, and the refusal lands where the request is made.
    *
    * Claiming a logo is already behind requireOwner, so an employee could never make one

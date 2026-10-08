@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import dynamic from "next/dynamic";
 import { authedFetch } from "../../lib/useApi";
+import { useLiveReload } from "../../lib/live";
 import { useAlert } from "../ui/AlertDialog";
 import type { CapturedFace } from "./FaceCaptureDialog";
 
@@ -78,6 +79,21 @@ export function ProfilePhoto({
   useEffect(() => {
     void load();
   }, [load]);
+
+  /**
+   * THE OWNER'S ANSWER, WHILE THE PROFILE IS OPEN. An approval opens a window that
+   * closes the moment it is used, so the button it unlocks should appear when the
+   * decision is made rather than on the next visit.
+   *
+   * Not `load`: that clears the state when the read fails, which is right for a first
+   * load and wrong for a background one — a dropped connection must not take away a
+   * button that was correctly showing.
+   */
+  useLiveReload(() => {
+    void authedFetch<FaceState>("/me/face")
+      .then(setState)
+      .catch(() => {});
+  }, ["profile"]);
 
   /**
    * Save.

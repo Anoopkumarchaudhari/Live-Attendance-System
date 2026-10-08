@@ -16,6 +16,8 @@ import { rateLimitPlugin } from './plugins/rateLimit.plugin.js';
 import { createCompanyCache } from './services/company.service.js';
 import { createMailer, type Mailer } from './services/mail.service.js';
 import { createPush } from './services/push.service.js';
+import { createLive, withLive } from './services/live.service.js';
+import { createDevices } from './services/device.service.js';
 import { createMetrics } from './services/metrics.service.js';
 import { createJobRuns } from './services/jobRuns.service.js';
 import { createRulesCache } from './services/rules.service.js';
@@ -30,6 +32,7 @@ import { syncRoutes } from './routes/sync.routes.js';
 import { ownerRoutes } from './routes/owner.routes.js';
 import { employeeRoutes } from './routes/employee.routes.js';
 import { pushRoutes } from './routes/push.routes.js';
+import { liveRoutes } from './routes/live.routes.js';
 import { devConsoleRoutes } from './routes/devConsole.routes.js';
 import { openOutbox } from './offline/sqlite.js';
 import { WriteRouter } from './offline/writeRouter.js';
@@ -189,10 +192,33 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
    * back. With no VAPID keypair configured — which is the case in every test — this is
    * already an inert object that logs and returns.
    */
-  const push = createPush(env, {
-    withCompany: (companyId, fn) => app.withCompany(companyId, fn),
-    log: (message, meta) => app.log.info(meta ?? {}, message),
+  /**
+   * The live channel — what tells a console that is OPEN, as push tells a phone that is
+   * not. See live.service.ts.
+   *
+   * It holds one database connection of its own, outside the pool, for as long as the
+   * process runs: LISTEN belongs to a session, and a pooled client is handed to somebody
+   * else after every query.
+   */
+  const live = createLive({
+    pool,
+    // Blank unless DATABASE_URL is a pooler — see LIVE_DATABASE_URL in env.ts.
+    connectionString: env.LIVE_DATABASE_URL || env.DATABASE_URL,
+    log: (message, meta) => app.log.warn(meta ?? {}, message),
   });
+
+  /*
+   * WRAPPED, so every `push.notify` in the route files below also reaches the open
+   * consoles — none of those call sites knows this channel exists, and a new one cannot
+   * be written that buzzes a phone and forgets the screen.
+   */
+  const push = withLive(
+    createPush(env, {
+      withCompany: (companyId, fn) => app.withCompany(companyId, fn),
+      log: (message, meta) => app.log.info(meta ?? {}, message),
+    }),
+    live,
+  );
 
   await app.register(authPlugin, { pool, companyCache, jwtSecret: env.JWT_SECRET });
 
@@ -202,24 +228,40 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
   const outbox = overrides.outboxPath
     ? openOutbox(overrides.outboxPath)
     : openOutbox(env.SQLITE_PATH);
-  const writeRouter = new WriteRouter(outbox, pool, (message, err) =>
-    app.log.debug({ err }, message),
+  const writeRouter = new WriteRouter(
+    outbox,
+    pool,
+    (message, err) => app.log.debug({ err }, message),
+    // The shared-device alert a flushed punch can raise (0032). `notifyOwner` never
+    // rejects — see push.service.ts — so the `void` discards nothing that could matter.
+    (companyId, message) => void push.notifyOwner(companyId, message),
   );
+
+  /**
+   * Which browser a request came from — the signed `la_device` cookie (0032).
+   *
+   * One instance, handed to the two places that need it: the sign-in that records the
+   * device against a session, and the punch that records it against attendance. Both
+   * must agree on the signing key, which is the reason it is built once here rather
+   * than derived separately in each route file.
+   */
+  const devices = createDevices(env.JWT_SECRET, env.NODE_ENV === 'production');
 
   await app.register(
     async (instance) => {
-      await authRoutes(instance, { pool, env, mailer, companyCache, storage });
+      await authRoutes(instance, { pool, env, mailer, companyCache, storage, devices, push });
       await onboardingRoutes(instance, { pool, env, mailer, push, companyCache });
-      await attendanceRoutes(instance, { writeRouter, rulesCache, storage, env });
+      await attendanceRoutes(instance, { writeRouter, rulesCache, storage, env, devices });
       await syncRoutes(instance, {
         db: outbox,
         pool,
         instanceCount: env.API_INSTANCES,
         ...(redis ? { redis: redis.client } : {}),
       });
-      await ownerRoutes(instance, { rulesCache, companyCache, storage, push, env, cacheBus });
+      await ownerRoutes(instance, { rulesCache, companyCache, storage, push, env, cacheBus, live });
       await employeeRoutes(instance, { rulesCache, storage, push, env });
       await pushRoutes(instance, { push });
+      await liveRoutes(instance, { hub: live.hub });
       await devConsoleRoutes(instance, {
         consolePool,
         // The monitoring panel's liveness ping, outbox depth and Redis state — see the
@@ -261,6 +303,7 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
   app.addHook('onClose', async () => {
     // Before the pool below: these are the only sockets that outlive a request.
     await redis?.bus.close();
+    await live.close();
     scheduler?.stop();
     outbox.close();
     await pool.end();

@@ -16,12 +16,7 @@ import {
   matchesEmployee,
   type FilterableEmployee,
 } from '../../../components/console/EmployeeFilter';
-import {
-  SalaryMonthCard,
-  SalarySummary,
-  SalaryTotal,
-  type SalaryPayload,
-} from '../../../components/console/SalaryBreakdown';
+import { SalaryOverview, type SalaryPayload } from '../../../components/console/SalaryBreakdown';
 import { PayslipDocument } from '../../../components/console/PayslipDocument';
 import {
   PayrollRegisterDocument,
@@ -32,12 +27,12 @@ import { useOptionalAlert } from '../../../components/ui/AlertDialog';
 import { whenLogoReady } from '../../../lib/print';
 
 /**
- * §8 Salary — the roster's pay for a period, and any one person's workings.
+ * §8 Salary — the roster's pay for a period, and any one person's summary.
  *
- * The drill-down renders the SAME components the employee's own screen does, from the
+ * The drill-down renders the SAME component the employee's own screen does, from the
  * same response shape. An owner and an employee reading the same month therefore
  * cannot be shown different numbers — which is the one thing a payroll screen must
- * never do.
+ * never do. It is a summary on both; the workings are on the slip it downloads.
  */
 
 interface RosterRow {
@@ -196,7 +191,7 @@ export default function OwnerSalaryPage() {
     };
   }, [payroll]);
 
-  /** Opening one person's workings retires the roster document, for the reason above. */
+  /** Opening one person's summary retires the roster document, for the reason above. */
   const openEmployee = useCallback((id: string) => {
     setPayroll(null);
     setOpenId(id);
@@ -241,7 +236,7 @@ export default function OwnerSalaryPage() {
             <p className="mt-1 text-body text-ink3">
               <span className="tnum">{formatDate(data.period.from)}</span> to{' '}
               <span className="tnum">{formatDate(data.period.to)}</span>. Select anyone to
-              see how their figure is worked out.
+              see their summary and download their slip.
             </p>
           </div>
 
@@ -386,10 +381,11 @@ export default function OwnerSalaryPage() {
 }
 
 /**
- * One person's workings, over the page's period.
+ * One person's summary, over the page's period.
  *
- * A full-screen sheet rather than a side drawer: this is a table of arithmetic, and it
- * needs the width to be checkable line by line.
+ * A full-screen sheet rather than a side drawer. It was sized for a table of arithmetic
+ * that is no longer here; it stays full-width because the payslip it prints is laid out
+ * inside it, and a year's month-by-month table still wants the room.
  */
 function EmployeeSalary({
   userId,
@@ -482,14 +478,8 @@ function EmployeeSalary({
         )}
 
         {data && (
-          <div className="mt-6 space-y-6 print:hidden">
-            <SalarySummary totals={data.totals} />
-            {data.months.map((month) => (
-              <SalaryMonthCard key={month.period} month={month} />
-            ))}
-            {data.months.length > 1 && (
-              <SalaryTotal totals={data.totals} months={data.months.length} />
-            )}
+          <div className="mt-6 print:hidden">
+            <SalaryOverview data={data} />
           </div>
         )}
 

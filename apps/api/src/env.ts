@@ -88,6 +88,34 @@ const EnvSchema = z.object({
   MIGRATION_DATABASE_URL: postgresUrl('MIGRATION_DATABASE_URL'),
   PG_POOL_MAX: z.coerce.number().int().min(1).max(500).default(20),
   PG_STATEMENT_TIMEOUT_MS: z.coerce.number().int().min(100).default(10_000),
+
+  /**
+   * Where the LIVE CHANNEL listens (services/live.service.ts). OPTIONAL — blank means
+   * DATABASE_URL, which is right for every deployment that talks to PostgreSQL directly.
+   *
+   * IT EXISTS FOR THE DAY SOMEBODY ADDS PGBOUNCER, which the deployment guide recommends
+   * once connections get tight. In transaction mode a pooler hands the server connection
+   * to another client after every transaction, and LISTEN is a property of the session:
+   * the registration is silently lost, no error is raised anywhere, and the consoles
+   * simply stop updating by themselves and fall back to their one-minute poll. Nothing
+   * about that failure looks like a failure.
+   *
+   * So when DATABASE_URL is pointed at the pooler, this is pointed at PostgreSQL itself.
+   * It is ONE connection per API process, held open and idle, so it costs the database
+   * nothing a pooler would have saved. Publishing goes through the ordinary pool either
+   * way — NOTIFY is a plain statement and passes through a pooler untouched.
+   */
+  LIVE_DATABASE_URL: z
+    .string()
+    .default('')
+    .refine((value) => {
+      if (value === '') return true;
+      try {
+        return /^postgres(ql)?:$/.test(new URL(value).protocol);
+      } catch {
+        return false;
+      }
+    }, 'LIVE_DATABASE_URL must be blank, or a postgres:// URL like DATABASE_URL'),
   SQLITE_PATH: required('SQLITE_PATH'),
 
   /**
