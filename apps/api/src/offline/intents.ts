@@ -6,6 +6,7 @@ import {
   isBeforeNightCutoff,
   previousDate,
   type DerivationRules,
+  type StatusOverride,
 } from '../services/attendance.service.js';
 import { flagSharedDevicePunch } from '../services/deviceWatch.service.js';
 import type { PushMessage } from '../services/push.service.js';
@@ -272,12 +273,13 @@ export async function applyPunchRecord(
   const { rows: attendanceRows } = await client.query<{
     id: string;
     rules_snapshot: Record<string, unknown>;
+    status_override: StatusOverride | null;
   }>(
     `INSERT INTO attendance (company_id, user_id, work_date, day_status, rules_snapshot)
      VALUES (current_setting('app.company_id')::uuid, $1, $2, 'present', $3::jsonb)
      ON CONFLICT (company_id, user_id, work_date) DO UPDATE
        SET updated_at = now()
-     RETURNING id, rules_snapshot`,
+     RETURNING id, rules_snapshot, status_override`,
     [payload.userId, workDate, JSON.stringify(payload.rulesSnapshot)],
   );
 
@@ -398,6 +400,13 @@ export async function applyPunchRecord(
     })),
     leave: leaves[0] ? { status: leaves[0].status, leaveType: leaves[0].leave_type } : null,
     holiday: holidays[0] ?? null,
+    /*
+     * AN OWNER'S CORRECTION OUTLIVES THE NEXT PUNCH (0033). This is the path that would
+     * otherwise undo it: corrected to present at 14:00, checked out at 18:00, and the
+     * day re-derived from a 13:50 arrival back into the absence the owner had just
+     * overruled.
+     */
+    statusOverride: attendanceRows[0]?.status_override ?? null,
   });
 
   // edit_* columns are deliberately absent from this UPDATE. §4.4: an owner's edit is

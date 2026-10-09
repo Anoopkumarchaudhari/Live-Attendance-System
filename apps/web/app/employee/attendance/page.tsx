@@ -92,6 +92,20 @@ interface Payload {
       newValue: string | null;
       reason: string | null;
     } | null;
+    /**
+     * Their employer corrected what the day COUNTS as — to present, a half day, absent
+     * or leave. `from` is what it said before; `by` is null where the owner's name is
+     * not theirs to read, exactly as on `edited`.
+     */
+    statusCorrection: {
+      to: string;
+      /** 'paid' | 'unpaid' when `to` is leave. */
+      leaveType: string | null;
+      from: string;
+      by: string | null;
+      at: string;
+      reason: string;
+    } | null;
   }[];
 }
 
@@ -155,6 +169,52 @@ function CorrectionChange({
 function CorrectionReason({ reason }: { reason: string | null }) {
   if (!reason) return null;
   return <span className="block italic">&ldquo;{reason}&rdquo;</span>;
+}
+
+/** A status as the chips word it, with the kind of leave where one is known. */
+const STATUS_WORD: Record<string, string> = {
+  present: 'Present',
+  half_day: 'Half day',
+  absent: 'Absent',
+  leave: 'Leave',
+  weekend: 'Week off',
+  holiday: 'Holiday',
+};
+
+function statusWords(status: string, leaveType?: string | null): string {
+  const word = STATUS_WORD[status] ?? status;
+  return status === 'leave' && leaveType ? `${word} (${leaveType})` : word;
+}
+
+/**
+ * "Status corrected by your employer · Absent → Present", and their reason.
+ *
+ * Shown WHICHEVER WAY IT WENT, and for the same reason a time correction is. The chip
+ * reads Present over a 01:50 PM arrival, or Absent over a day they remember working, and
+ * without this line the person whose day it is cannot tell a decision from a glitch.
+ * What it was before is the half they would dispute, so it is printed beside what it
+ * became — /terms promises a correction is "visible to the affected employee", and a
+ * new status with no old one is only half visible.
+ */
+function StatusCorrected({
+  correction,
+}: {
+  correction: NonNullable<Payload['rows'][number]['statusCorrection']>;
+}) {
+  return (
+    <>
+      Status corrected by {correction.by ?? 'your employer'}
+      <span className="block">
+        {statusWords(correction.from)}
+        <span aria-hidden="true"> → </span>
+        <span className="sr-only"> changed to </span>
+        <span className="font-medium text-ink2">
+          {statusWords(correction.to, correction.leaveType)}
+        </span>
+      </span>
+      <CorrectionReason reason={correction.reason} />
+    </>
+  );
 }
 
 /**
@@ -435,6 +495,11 @@ export default function EmployeeAttendancePage() {
                         <CorrectionReason reason={row.edited.reason} />
                       </span>
                     )}
+                    {row.statusCorrection && (
+                      <span className="block text-label text-ink3">
+                        <StatusCorrected correction={row.statusCorrection} />
+                      </span>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     {formatTime(row.firstIn, data.timezone)}
@@ -582,6 +647,12 @@ export default function EmployeeAttendancePage() {
                     timezone={data.timezone}
                   />
                   <CorrectionReason reason={row.edited.reason} />
+                </p>
+              )}
+
+              {row.statusCorrection && (
+                <p className="mt-2 text-label text-ink3">
+                  <StatusCorrected correction={row.statusCorrection} />
                 </p>
               )}
             </li>

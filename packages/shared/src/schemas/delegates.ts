@@ -18,32 +18,25 @@ import { Email, Password, Uuid } from './common.js';
  */
 
 /**
- * The username, and the rules are about ambiguity rather than taste.
+ * THERE IS NO USERNAME (migration 0034), and there used to be.
  *
- * No spaces or punctuation beyond `.`, `_` and `-`: it is typed on a phone keyboard at
- * a gate, and `supervisor 1` versus `supervisor1` is a support call. Lower-cased on the
- * way in because the column is citext — storing `Ravi` and matching `ravi` would work,
- * and then the owner's list would show a name that is not quite what they typed.
+ * A delegate signed in with a username that had to be unique across every company on
+ * the platform, because the sign-in form carries no company code. "manager" therefore
+ * belonged to whichever company asked first; every owner after that was refused, and the
+ * refusal told them something about a company that was not theirs. The account's EMAIL
+ * is the sign-in now — the same thing an owner and a member of staff type, and the one
+ * identifier a delegate cannot be without, since their sign-in code is sent to it.
  */
-export const DelegateUsername = z
-  .string()
-  .trim()
-  .toLowerCase()
-  .min(3, 'A username needs at least three characters.')
-  .max(40)
-  .regex(
-    /^[a-z0-9._-]+$/,
-    'Use letters, numbers, dots, underscores or hyphens — no spaces.',
-  );
-
 export const DelegateCreateRequest = z.object({
-  username: DelegateUsername,
   name: z.string().trim().min(2, 'Give the account a name, so the list is readable.').max(80),
   /**
-   * THEIR address, not the owner's. It receives the sign-in code, so an account without
-   * one could never complete a login. The owner is emailed separately when a sign-in
-   * happens — that is the visibility, and it does not require them to relay a code at
-   * nine in the morning.
+   * THEIR address, not the owner's — and what they sign in with. It also receives the
+   * sign-in code, so the same inbox proves both halves. The owner is emailed separately
+   * when a sign-in happens — that is the visibility, and it does not require them to
+   * relay a code at nine in the morning.
+   *
+   * One address holds one viewing account across the whole platform; that is enforced by
+   * delegate_directory's primary key, not here.
    */
   email: Email,
   password: Password,
@@ -65,16 +58,16 @@ export const DelegateUpdateRequest = z.object({
 export const DelegateSetPasswordRequest = z.object({ password: Password });
 
 export const DelegateLoginRequest = z.object({
-  username: DelegateUsername,
+  email: Email,
   password: Password,
 });
 
 export const DelegateLoginVerifyRequest = z.object({
-  username: DelegateUsername,
+  email: Email,
   code: z.string().regex(/^\d{6}$/, 'The code is six digits.'),
   /**
    * The ticket /auth/login/delegate issues once the password is accepted. See
-   * `MfaTokenClaims` — without it this leg asked for a username and a code, neither of
+   * `MfaTokenClaims` — without it this leg asked for an address and a code, neither of
    * which is a password, and a delegate can read a company's whole attendance history.
    */
   mfaToken: z.string().min(1),
@@ -82,7 +75,6 @@ export const DelegateLoginVerifyRequest = z.object({
 
 export const Delegate = z.object({
   id: Uuid,
-  username: z.string(),
   name: z.string(),
   email: Email,
   permissions: z.array(DelegateArea),

@@ -72,7 +72,26 @@ export interface DerivationInput {
   punches: PunchLike[];
   leave?: LeaveLike | null;
   holiday?: { name: string } | null;
+  /**
+   * WHAT THE OWNER SAYS THIS DAY COUNTS AS — `attendance.status_override` (0033).
+   *
+   * An input, not something applied afterwards, for the same reason leave is one: the
+   * day is re-derived every time a punch lands, and a decision that lived outside the
+   * derivation would be undone by the next check-out. It also has to be decided BEFORE
+   * overtime is, because overtime is earned on a present or half day and on nothing else.
+   *
+   * It overrules the CLOCK and the LEAVE REQUEST, and nothing else. Both of those are
+   * accounts of one person's day, which is what the owner is correcting; a holiday and a
+   * week-off are the calendar, and still come first.
+   */
+  statusOverride?: StatusOverride | null;
 }
+
+/**
+ * The four things an owner can say about a person's day. Not 'weekend' or 'holiday' —
+ * see status_override_is_a_choice in 0033.
+ */
+export type StatusOverride = 'present' | 'half_day' | 'absent' | 'leave';
 
 export interface Derived {
   dayStatus: DayStatus;
@@ -381,14 +400,14 @@ export function deriveLiveStatus(punches: PunchLike[], leave?: LeaveLike | null)
  *
  * The order of the guards is the specification's and is load-bearing:
  *
- *   holiday > weekend > leave > absent(no punches) > cutoffs
+ *   holiday > weekend > owner's correction > leave > absent(no punches) > cutoffs
  *
  * A holiday that falls on a Sunday reads as a holiday, and an approved leave on a
  * working day reads as leave even if the person also punched. Weekend and holiday
  * days are neither present nor absent, so they enter no payroll count at all (§5.5).
  */
 export function deriveDayStatus(input: DerivationInput): Derived {
-  const { workDate, rules, punches, leave, holiday } = input;
+  const { workDate, rules, punches, leave, holiday, statusOverride } = input;
 
   const ordered = [...punches].sort(
     (a, b) => new Date(a.punchedAt).getTime() - new Date(b.punchedAt).getTime(),
@@ -401,7 +420,18 @@ export function deriveDayStatus(input: DerivationInput): Derived {
   const firstIn = firstInPunch ? new Date(firstInPunch.punchedAt).toISOString() : null;
   const lastOut = lastOutPunch ? new Date(lastOutPunch.punchedAt).toISOString() : null;
   const workedMinutes = totalWorkedMinutes(ordered);
-  const liveStatus = deriveLiveStatus(ordered, leave);
+
+  /**
+   * IS THIS PERSON ON LEAVE, as the day actually stands.
+   *
+   * An owner's correction REPLACES the request as the answer, in both directions:
+   * corrected to leave, they are on leave though nobody filed anything; corrected to
+   * anything else, they are not, even over a request that was approved. Without the
+   * second half a day the owner had just marked present would go on reading as leave —
+   * and locking the punch card — because of a request they had overruled.
+   */
+  const onLeave = statusOverride ? statusOverride === 'leave' : leave?.status === 'approved';
+  const liveStatus: LiveStatus = onLeave ? 'leave' : deriveLiveStatus(ordered);
 
   /**
    * THE STATUS CHAIN IS UNCHANGED, and it is worth saying why it is now a nested
@@ -422,14 +452,20 @@ export function deriveDayStatus(input: DerivationInput): Derived {
       return { dayStatus: 'weekend', isLate: false, lateByMinutes: 0 };
     }
 
-    if (leave?.status === 'approved') {
+    if (onLeave) {
       return { dayStatus: 'leave', isLate: false, lateByMinutes: 0 };
     }
 
     // No punches at all on a working day. Absence is otherwise an absence of data,
-    // which cannot be counted, charted or paid against — hence markAbsent.
+    // which cannot be counted, charted or paid against — hence markAbsent. Unless the
+    // owner has said what the day was: somebody sent to a client's site all day has no
+    // punch to show and was not absent.
     if (!firstInPunch) {
-      return { dayStatus: 'absent', isLate: false, lateByMinutes: 0 };
+      return {
+        dayStatus: statusOverride ?? 'absent',
+        isLate: false,
+        lateByMinutes: 0,
+      };
     }
 
     const arrivalMinutes = localMinutes(firstInPunch.punchedAt, rules.timezone);
@@ -438,6 +474,12 @@ export function deriveDayStatus(input: DerivationInput): Derived {
 
     const isLate = arrivalMinutes > halfDayAfter;
     const lateByMinutes = isLate ? arrivalMinutes - halfDayAfter : 0;
+
+    // Below the lateness arithmetic on purpose. The correction changes what the day
+    // COUNTS as; it does not change when they arrived, and the row goes on saying both.
+    if (statusOverride) {
+      return { dayStatus: statusOverride, isLate, lateByMinutes };
+    }
 
     // Arrived so late the day does not count at all, even though they did turn up.
     if (arrivalMinutes > absentAfter) {

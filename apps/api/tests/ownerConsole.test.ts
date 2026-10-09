@@ -163,6 +163,97 @@ describe('the waiting-for-a-decision count', () => {
   // owner-only" below — one list, so a new route cannot be added without it.
 });
 
+/**
+ * 0035 — the join requests ALREADY ANSWERED.
+ *
+ * The Requests screen showed only who was still waiting, so an answered request simply
+ * left it. A rejection did not even record who made it or when: those two facts lived
+ * in the audit trail and nowhere a screen could read them from cheaply.
+ */
+describe('the history of join decisions', () => {
+  interface Decision {
+    id: string;
+    name: string;
+    employeeCode: string | null;
+    status: string;
+    decidedAt: string;
+    decidedByName: string | null;
+    reason: string | null;
+  }
+
+  const decisions = async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/employees/decisions',
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json().decided as Decision[];
+  };
+
+  it('lists who was approved and who was rejected, by whom and why', async () => {
+    const welcomed = await createPending('History Yes', 'history-yes@console.test');
+    const refused = await createPending('History No', 'history-no@console.test');
+    const waiting = await createPending('History Waiting', 'history-wait@console.test');
+
+    const approve = await h.inject({
+      method: 'POST',
+      url: `/api/owner/employees/${welcomed}/approve`,
+      headers: auth(),
+      payload: {},
+    });
+    expect(approve.statusCode, approve.body).toBe(200);
+
+    const reject = await h.inject({
+      method: 'POST',
+      url: `/api/owner/employees/${refused}/reject`,
+      headers: auth(),
+      payload: { reason: 'Not recognised as staff' },
+    });
+    expect(reject.statusCode, reject.body).toBe(200);
+
+    const list = await decisions();
+    const yes = list.find((d) => d.id === welcomed);
+    const no = list.find((d) => d.id === refused);
+
+    expect(yes).toMatchObject({ status: 'approved', decidedByName: 'Ravi Sharma', reason: null });
+    // The code is issued by the approval, so it is on the approved row and only there.
+    expect(yes?.employeeCode).toBeTruthy();
+
+    expect(no).toMatchObject({
+      status: 'rejected',
+      decidedByName: 'Ravi Sharma',
+      reason: 'Not recognised as staff',
+      employeeCode: null,
+    });
+
+    // NEWEST FIRST: the rejection was made after the approval.
+    expect(list.findIndex((d) => d.id === refused)).toBeLessThan(
+      list.findIndex((d) => d.id === welcomed),
+    );
+
+    // Somebody still waiting has not been decided, and the owner was never a request.
+    expect(list.some((d) => d.id === waiting)).toBe(false);
+    expect(list.some((d) => d.id === ownerId)).toBe(false);
+  });
+
+  it('records WHO rejected and WHEN on the row, not only in the audit trail', async () => {
+    const { rows } = await h.superuser.query<{
+      rejected_by: string | null;
+      rejected_at: string | null;
+      approved_at: string | null;
+    }>(
+      `SELECT rejected_by, rejected_at, approved_at FROM users
+        WHERE company_id = $1 AND email = 'history-no@console.test'`,
+      [companyId],
+    );
+    expect(rows[0]?.rejected_by).toBe(ownerId);
+    expect(rows[0]?.rejected_at).not.toBeNull();
+    // One or the other, never both — which is what lets one index order the history.
+    expect(rows[0]?.approved_at).toBeNull();
+  });
+});
+
 describe('§8.4 THE DoD: two concurrent approvals produce two different codes', () => {
   it('serialises code allocation under genuine concurrency', async () => {
     // Ten at once, not two. Two can pass by luck on a machine that happens to
@@ -1546,6 +1637,9 @@ describe('the console is owner-only', () => {
       '/api/owner/dashboard',
       '/api/owner/employees',
       '/api/owner/employees/pending',
+      // Who was let in and who was turned away — names and addresses of people who do
+      // not even work here, in the rejected half.
+      '/api/owner/employees/decisions',
       '/api/owner/requests/count',
       '/api/owner/rules',
       '/api/owner/profile',

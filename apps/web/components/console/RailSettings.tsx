@@ -10,7 +10,7 @@ import { ThemeToggle } from "./ThemeToggle";
 import { NAV_ICONS, SettingsIcon } from "./NavIcons";
 import { SignOutButton } from "./SignOutButton";
 import { SyncPill, useSyncStatus } from "./SyncPill";
-import { RAIL_ICON, RAIL_ROW } from "./railRow";
+import { RAIL_ICON, RAIL_ROW, SHEET_ROW, SHEET_ROW_ICON } from "./railRow";
 import { Drawer } from "../ui/Drawer";
 import { syncBadge } from "../../lib/syncBadge";
 
@@ -250,17 +250,22 @@ export function RailSettings({
                     aria-current={active ? "page" : undefined}
                     // The More sheet's row recipe, so the same screen looks the same
                     // whichever of the two sheets it is opened from.
-                    className={`flex min-h-[52px] items-center gap-3 px-1 text-body ${
+                    className={`${SHEET_ROW} ${
                       active ? "font-medium text-brand-ink" : "text-ink"
                     }`}
                   >
                     <Icon
-                      className={`h-5 w-5 shrink-0 ${
+                      className={`${SHEET_ROW_ICON} ${
                         active ? "text-brand-ink" : "text-ink3"
                       }`}
                     />
                     {item.label}
-                    <span aria-hidden="true" className="ml-auto text-ink3">
+                    {/* Nudges toward where the row is about to take you. Two pixels:
+                        enough to read as an answer, not enough to read as motion. */}
+                    <span
+                      aria-hidden="true"
+                      className="ml-auto text-ink3 transition duration-micro group-hover:translate-x-0.5 group-hover:text-brand-ink"
+                    >
                       &rsaquo;
                     </span>
                   </Link>

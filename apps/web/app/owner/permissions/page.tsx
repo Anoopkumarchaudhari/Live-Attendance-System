@@ -26,7 +26,6 @@ import { formatDateTime } from '../../../lib/dates';
 
 interface Delegate {
   id: string;
-  username: string;
   name: string;
   email: string;
   permissions: DelegateArea[];
@@ -73,8 +72,9 @@ export default function PermissionsPage() {
             Permissions
           </h1>
           <p className="mt-1 max-w-2xl text-body text-ink2">
-            Accounts that can view parts of this console. They sign in with a username and
-            a code emailed to them, and they cannot change anything — only you can.
+            Accounts that can view parts of this console. They sign in with their email, a
+            password you set and a code emailed to them, and they cannot change anything —
+            only you can.
           </p>
         </div>
         <Button onClick={() => setEditing('new')}>Add an account</Button>
@@ -101,16 +101,18 @@ export default function PermissionsPage() {
                     <h2 className="font-display text-body font-bold uppercase tracking-wide text-brand-ink">
                       {account.name}
                     </h2>
-                    <span className="font-mono text-mono text-ink3">
-                      {account.username}
-                    </span>
                     {!account.isActive && (
                       <span className="rounded-pill bg-leave-soft/20 px-2 py-0.5 text-label font-semibold uppercase tracking-[0.04em] text-leave">
                         Blocked
                       </span>
                     )}
                   </div>
-                  <p className="mt-1 text-body text-ink2">{account.email}</p>
+                  {/* What they sign in with. It was a separate username beside the name;
+                      the address under it is the whole identity now. */}
+                  <p className="mt-1 break-all text-body text-ink2">
+                    <span className="text-ink3">Signs in with </span>
+                    {account.email}
+                  </p>
 
                   <p className="mt-2 text-label text-ink3">
                     {account.permissions.length === 0 ? (
@@ -164,7 +166,6 @@ function AccountDrawer({
 }) {
   const existing = account && account !== 'new' ? account : null;
 
-  const [username, setUsername] = useState(existing?.username ?? '');
   const [name, setName] = useState(existing?.name ?? '');
   const [email, setEmail] = useState(existing?.email ?? '');
   const [password, setPassword] = useState('');
@@ -203,19 +204,21 @@ function AccountDrawer({
         } else {
           await authedFetch('/owner/permissions', {
             method: 'POST',
-            body: { username, name, email, password, permissions: [...permissions] },
+            body: { name, email, password, permissions: [...permissions] },
           });
           onSaved();
           alert.show({
             tone: 'success',
             title: 'Account created',
-            message: `Give them the username "${username}" and the password you just set. They sign in at /delegate/login.`,
+            // The address is theirs already, so the only thing left to hand over is the
+            // password — and where to use it, which is a button now rather than a URL.
+            message: `Give them the password you just set. They sign in with ${email}, using the "Designate Owner" button on the sign-in page.`,
           });
         }
       });
       setSaving(false);
     },
-    [alert, email, existing, name, onSaved, password, permissions, username],
+    [alert, email, existing, name, onSaved, password, permissions],
   );
 
   const block = useCallback(async () => {
@@ -277,27 +280,6 @@ function AccountDrawer({
     >
       {account && (
         <form id="delegate-form" onSubmit={save} className="space-y-4">
-          {!existing && (
-            <label className="block">
-              <span className="mb-1 block text-label font-medium text-ink2">Username</span>
-              <input
-                required
-                minLength={3}
-                value={username}
-                onChange={(event) => setUsername(event.target.value)}
-                placeholder="site.supervisor"
-                className={field}
-              />
-              <span className="mt-1 block text-label text-ink3">
-                {/* Said here because a collision is otherwise a baffling error: usernames
-                    are how these accounts sign in without a company code, so they have
-                    to be unique across every company on the platform. */}
-                Letters, numbers, dots and hyphens. It must be unique across the whole
-                platform, so something specific works best.
-              </span>
-            </label>
-          )}
-
           <label className="block">
             <span className="mb-1 block text-label font-medium text-ink2">Name</span>
             <input
@@ -319,9 +301,19 @@ function AccountDrawer({
               className={field}
             />
             <span className="mt-1 block text-label text-ink3">
-              Their sign-in code is emailed here. You are told separately each time this
-              account signs in.
+              {/* The two facts an owner needs before typing somebody's address: it is
+                  what that person will sign in with, and it cannot be one that already
+                  has a viewing account — said here so the refusal is not a surprise. */}
+              This is what they sign in with, and where their sign-in code is sent. One
+              address can hold one viewing account. You are told separately each time
+              this account signs in.
             </span>
+            {existing && email.trim().toLowerCase() !== existing.email.toLowerCase() && (
+              <span className="mt-1 block text-label text-warn">
+                Saving will change what this account signs in with, and end any session
+                it has open.
+              </span>
+            )}
           </label>
 
           <label className="block">
@@ -392,7 +384,7 @@ function AccountDrawer({
               <p className="mt-2 text-label text-ink3">
                 {existing.isActive
                   ? 'Blocking stops it on its very next request — use this if something looks wrong.'
-                  : 'Unblocking lets them sign in again with the same username.'}
+                  : 'Unblocking lets them sign in again with the same email and password.'}
               </p>
             </div>
           )}

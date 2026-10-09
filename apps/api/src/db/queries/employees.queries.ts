@@ -63,6 +63,57 @@ export async function fetchPendingApprovals(client: PoolClient) {
 }
 
 /**
+ * The join requests ALREADY DECIDED — approved and rejected together, newest first.
+ *
+ * The Requests screen showed only who was still waiting, so the moment a request was
+ * answered it vanished: there was no way to see who had been let in last week, or to
+ * check that the person turned away on Monday was the one meant. Leave and photo
+ * requests have always kept their history on that screen; this is the third.
+ *
+ * BOUNDED, AND ORDERED BY AN INDEX. A company's whole roster is "approved", so this is
+ * a list that grows with headcount for ever; it reads the newest 200 through
+ * users_join_decisions (0035) rather than sorting everybody to find them. The
+ * `COALESCE(...)` here is written exactly as the index has it, which is what lets the
+ * planner use one for the other.
+ *
+ * The OWNER is not in it. Their row carries an approval date too — the signup approves
+ * them — but nobody decided to let the owner in.
+ *
+ * A removed person's row holds a tombstone in `email` (0024); `deleted_email` is the
+ * address they actually had, and the one a history has to show.
+ */
+export async function fetchJoinDecisions(client: PoolClient) {
+  const { rows } = await client.query(
+    `SELECT u.id, u.name, COALESCE(u.deleted_email, u.email) AS email, u.employee_code,
+            u.created_at, u.rejected_at, u.approved_at, u.rejection_reason,
+            d.name AS decided_by_name
+       FROM users u
+       LEFT JOIN users d ON d.id = COALESCE(u.rejected_by, u.approved_by)
+      WHERE COALESCE(u.rejected_at, u.approved_at) IS NOT NULL
+        AND u.role = 'employee'
+      ORDER BY COALESCE(u.rejected_at, u.approved_at) DESC
+      LIMIT 200`,
+  );
+
+  return rows.map((row) => {
+    const rejected = row.rejected_at !== null;
+    return {
+      id: row.id as string,
+      name: row.name as string,
+      email: String(row.email),
+      /** Issued on approval, so null on every rejection. */
+      employeeCode: row.employee_code as string | null,
+      status: rejected ? ('rejected' as const) : ('approved' as const),
+      requestedAt: new Date(row.created_at).toISOString(),
+      decidedAt: new Date(rejected ? row.rejected_at : row.approved_at).toISOString(),
+      decidedByName: row.decided_by_name as string | null,
+      /** Why, for a rejection. An approval needs no reason. */
+      reason: rejected ? (row.rejection_reason as string | null) : null,
+    };
+  });
+}
+
+/**
  * §8.4 — the approval transaction.
  *
  * THE ROW LOCK IS THE POINT.
@@ -185,9 +236,14 @@ export async function rejectEmployee(
   },
 ): Promise<void> {
   const { rowCount } = await client.query(
-    `UPDATE users SET status = 'rejected', rejection_reason = $2, updated_at = now()
+    // WHO AND WHEN, on the row (0035) — the counterparts of approved_by and
+    // approved_at. They used to be recorded only in the audit entry below, which is
+    // why the Requests screen could list rejections but not say whose they were.
+    `UPDATE users
+        SET status = 'rejected', rejection_reason = $2,
+            rejected_at = now(), rejected_by = $3, updated_at = now()
       WHERE id = $1 AND status = 'pending'`,
-    [input.userId, input.reason],
+    [input.userId, input.reason, input.actorId],
   );
 
   if ((rowCount ?? 0) === 0) {

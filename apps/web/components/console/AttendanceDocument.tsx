@@ -380,6 +380,25 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
                           {row.edited.reason ? `: ${row.edited.reason}` : ""}
                         </span>
                       )}
+                      {/*
+                       * The chip one column to the left says what the day counts as,
+                       * over times that may say otherwise. On paper there is no row to
+                       * open and nobody to ask, so the sheet has to carry who decided
+                       * that, what it was before, and why.
+                       */}
+                      {row.statusCorrection && (
+                        <span className="block">
+                          Status corrected by {row.statusCorrection.by ?? "employer"}
+                          {row.statusCorrection.from &&
+                            STATUS_INK[row.statusCorrection.from] &&
+                            ` (was ${STATUS_INK[
+                              row.statusCorrection.from
+                            ]?.label.toLowerCase()})`}
+                          {row.statusCorrection.reason
+                            ? `: ${row.statusCorrection.reason}`
+                            : ""}
+                        </span>
+                      )}
                       {row.reason && <span className="block">{row.reason.text}</span>}
                       {/*
                        * Attributed on the page, not merged with the line above it. This
@@ -392,7 +411,11 @@ export function AttendanceDocument({ data }: { data: AttendanceDocumentData }) {
                           Employee said: &ldquo;{row.lateReason.text}&rdquo;
                         </span>
                       )}
-                      {!row.edited && !row.reason && !row.lateReason && "—"}
+                      {!row.edited &&
+                        !row.statusCorrection &&
+                        !row.reason &&
+                        !row.lateReason &&
+                        "—"}
                     </td>
                   </tr>
                 ))}

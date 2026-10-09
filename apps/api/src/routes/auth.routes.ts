@@ -943,18 +943,23 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
   );
 
   // -------------------------------------------------------------------------
-  // Delegate sign-in: username + password + a code to their own email
+  // Delegate sign-in: email + password + a code to that same address
   //
   // The same two-leg shape as the owner's, and for the same reason: a password alone
   // is one leak away from an account, and this one can read a company's whole
   // attendance history. What it adds is a note to the OWNER that a sign-in happened —
   // they asked for visibility without having to relay a code every morning.
+  //
+  // EMAIL, NOT A USERNAME (0034). It used to be a username unique across the platform,
+  // which meant "manager" belonged to whichever company asked first and every other
+  // owner was refused for a reason that was about somebody else's company. An address
+  // is already unique to a person, cannot be guessed from a dictionary, and is the one
+  // thing a delegate is guaranteed to have — their code is sent to it.
   // -------------------------------------------------------------------------
 
   interface DelegateRow {
     id: string;
     company_id: string;
-    username: string;
     name: string;
     email: string;
     password_hash: string;
@@ -965,26 +970,32 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
   }
 
   /**
-   * Resolves a username to its company, then reads the row inside a proper context.
+   * Resolves an email to its account and company, then reads the row inside a proper
+   * context.
    *
-   * The directory sits outside RLS precisely so this first step is possible — see 0019,
+   * The directory sits outside RLS precisely so this first step is possible — see 0034,
    * and 0004 before it. It holds no credentials, so everything that decides the login is
    * still read under a tenant transaction.
+   *
+   * THE ROW IS THEN READ BY ID, not by the address a second time. The directory's
+   * primary key is what guarantees one address names one account; re-running the match
+   * inside the company would be a second, weaker copy of that rule — and the one that
+   * decided which company's data a session opens.
    */
-  async function findDelegate(username: string): Promise<DelegateRow | null> {
-    const { rows: directory } = await pool.query<{ company_id: string }>(
-      `SELECT company_id FROM delegate_directory WHERE username = $1`,
-      [username],
+  async function findDelegate(email: string): Promise<DelegateRow | null> {
+    const { rows: directory } = await pool.query<{ delegate_id: string; company_id: string }>(
+      `SELECT delegate_id, company_id FROM delegate_directory WHERE email = $1`,
+      [email],
     );
-    const companyId = directory[0]?.company_id;
-    if (!companyId) return null;
+    const entry = directory[0];
+    if (!entry) return null;
 
-    return fastify.withCompany(companyId, async (client) => {
+    return fastify.withCompany(entry.company_id, async (client) => {
       const { rows } = await client.query<DelegateRow>(
-        `SELECT id, company_id, username, name, email, password_hash, permissions,
+        `SELECT id, company_id, name, email, password_hash, permissions,
                 is_active, failed_logins, locked_until
-           FROM delegates WHERE username = $1`,
-        [username],
+           FROM delegates WHERE id = $1`,
+        [entry.delegate_id],
       );
       return rows[0] ?? null;
     });
@@ -1011,11 +1022,13 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
 
   fastify.post('/auth/login/delegate', { config: { rateLimit: LOGIN_LIMIT } }, async (req) => {
     const body = DelegateLoginRequest.parse(req.body);
-    const row = await findDelegate(body.username);
+    const row = await findDelegate(body.email);
 
     /*
-     * An unknown username costs the same as a wrong password — the burn is what stops
-     * this route answering "does this account exist" through a stopwatch.
+     * An unknown address costs the same as a wrong password — the burn is what stops
+     * this route answering "does this account exist" through a stopwatch. It matters
+     * more now that the identifier is somebody's email: "is this person a delegate
+     * somewhere" must not be a question the sign-in form answers.
      */
     if (!row || !row.is_active) {
       await burnPasswordVerification();
@@ -1092,7 +1105,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       const body = DelegateLoginVerifyRequest.parse(req.body);
       const ticket = readMfaTicket(body.mfaToken, 'delegate');
 
-      const row = await findDelegate(body.username);
+      const row = await findDelegate(body.email);
       if (!row || !row.is_active) throw invalidCredentials();
 
       // Checked before the code is spent, so a mismatched pair cannot burn an attempt
@@ -1190,7 +1203,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
             to: owner[0].email,
             ...delegateSignInMessage(
               row.name,
-              row.username,
+              row.email,
               String(req.headers['user-agent'] ?? 'an unknown device'),
             ),
           });

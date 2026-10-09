@@ -10,6 +10,32 @@ import type { CompensationRow } from '../../services/payroll.service.js';
  * hand-written predicate would hide that.
  */
 
+/**
+ * IS THIS ATTENDANCE ROW (`a`) A DAY OF PAID LEAVE — the one predicate both readers
+ * below share, so the monthly figure and the day-by-day split cannot disagree.
+ *
+ * TWO SOURCES, AND THE ORDER MATTERS. A leave day's kind normally comes from the
+ * approved request that produced it. A day the owner CORRECTED to leave (0033) has no
+ * request — nobody asked — so its kind is on the row, and where the row says one it is
+ * the whole answer: a correction to UNPAID leave over a paid request must not be paid
+ * because of the request it overruled. The `IS NULL` is what makes that so.
+ *
+ * A constant with no parameters in it, spliced into two statements — nothing here comes
+ * from a caller.
+ */
+const PAID_LEAVE_DAY = `(
+  a.day_status = 'leave'
+  AND (
+    a.status_override_leave_type = 'paid'
+    OR (a.status_override_leave_type IS NULL AND EXISTS (
+          SELECT 1 FROM leave_requests l
+           WHERE l.user_id = a.user_id
+             AND l.status = 'approved'
+             AND l.leave_type = 'paid'
+             AND a.work_date BETWEEN l.from_date AND l.to_date))
+  )
+)`;
+
 export interface AttendanceCounts {
   presentDays: number;
   halfDays: number;
@@ -64,6 +90,8 @@ export async function fetchAttendanceCounts(
  *
  * Paid leave is folded in from leave_requests rather than read off day_status:
  * `leave` does not distinguish paid from unpaid, and only paid leave earns a day.
+ *
+ * See PAID_LEAVE_DAY for the one other place a leave day's kind can come from.
  */
 export async function fetchDayStatuses(
   client: PoolClient,
@@ -83,12 +111,7 @@ export async function fetchDayStatuses(
         AND a.work_date BETWEEN $2 AND $3
         AND (
           a.day_status IN ('present','half_day')
-          OR (a.day_status = 'leave' AND EXISTS (
-                SELECT 1 FROM leave_requests l
-                 WHERE l.user_id = a.user_id
-                   AND l.status = 'approved'
-                   AND l.leave_type = 'paid'
-                   AND a.work_date BETWEEN l.from_date AND l.to_date))
+          OR ${PAID_LEAVE_DAY}
         )
       ORDER BY a.work_date`,
     [userId, from, to],
@@ -156,13 +179,7 @@ export async function fetchPaidLeaveTaken(
        FROM attendance a
       WHERE a.user_id = $1
         AND a.work_date BETWEEN $2 AND $3
-        AND a.day_status = 'leave'
-        AND EXISTS (
-          SELECT 1 FROM leave_requests l
-           WHERE l.user_id = a.user_id
-             AND l.status = 'approved'
-             AND l.leave_type = 'paid'
-             AND a.work_date BETWEEN l.from_date AND l.to_date)`,
+        AND ${PAID_LEAVE_DAY}`,
     [userId, from, to],
   );
   return Number(rows[0]?.n ?? 0);

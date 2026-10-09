@@ -11,7 +11,9 @@ import {
   AttendanceEditRequest,
   AttendanceReasonRequest,
   AttendanceResolveRequest,
+  AttendanceStatusCorrectionRequest,
   CheckoutClaimDecision,
+  CORRECTABLE_STATUSES,
   CORRECTION_WINDOW_DAYS,
   CompanyAddressRequest,
   CompanyDetailsRequest,
@@ -69,6 +71,7 @@ import {
   NotRemovableError,
   approveEmployee,
   fetchCompensationHistory,
+  fetchJoinDecisions,
   fetchPendingApprovals,
   fetchRoster,
   insertCompensation,
@@ -102,6 +105,7 @@ import {
 } from '../db/queries/letters.queries.js';
 import {
   announcementPush,
+  attendanceCorrectedPush,
   checkoutAskedPush,
   checkoutClaimDecidedPush,
   joinDecidedPush,
@@ -122,6 +126,7 @@ import {
   type Derived,
   type DerivationRules,
   type PunchLike,
+  type StatusOverride,
 } from '../services/attendance.service.js';
 import type { CacheBus } from '../services/cacheBus.js';
 import type { LivePublisher } from '../services/live.service.js';
@@ -172,7 +177,7 @@ const TIME_DERIVED_STATUSES: ReadonlySet<string> = new Set([
  * owner's account of the arrival, and it is what the status has to follow.
  */
 function rederiveCorrectedDay(
-  row: { work_date: string; day_status: string },
+  row: { work_date: string; day_status: string; status_override: StatusOverride | null },
   rules: DerivationRules,
   firstIn: string | null,
   lastOut: string | null,
@@ -192,8 +197,28 @@ function rederiveCorrectedDay(
     // record is the difference between this being safe and it being a pay cut.
     leave: null,
     holiday: null,
+    /*
+     * A REQUIRED FIELD ON `row`, not an optional one, and that is deliberate. Every
+     * caller re-judges a day the owner may already have corrected (0033), and one that
+     * forgot to select the column would quietly turn the day back into whatever the
+     * clock says. Leaving it out is a type error instead.
+     *
+     * A day corrected to LEAVE never gets this far — 'leave' is not a time-derived
+     * status, so the guard at the top has already left it alone.
+     */
+    statusOverride: row.status_override,
   });
 }
+
+/** How a status reads in a sentence shown to the owner. */
+const STATUS_WORDS: Record<string, string> = {
+  present: 'present',
+  half_day: 'a half day',
+  absent: 'absent',
+  leave: 'leave',
+  holiday: 'a holiday',
+  weekend: 'a week off',
+};
 
 /**
  * THE SHIFT THAT IS STILL RUNNING, whatever day it started on.
@@ -540,6 +565,21 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     const { tenant } = context(req);
     return fastify.withTenant(tenant, async (client) => ({
       pending: await fetchPendingApprovals(client),
+    }));
+  });
+
+  /**
+   * The join requests already answered — who was approved, who was turned away, by
+   * whom and when.
+   *
+   * ITS OWN ROUTE rather than a second list on `/pending`, because that one is also
+   * read by the Employees screen for its "3 waiting" banner, on every visit. A history
+   * nobody on that screen will look at is not something it should pay for.
+   */
+  fastify.get('/owner/employees/decisions', owner, async (req) => {
+    const { tenant } = context(req);
+    return fastify.withTenant(tenant, async (client) => ({
+      decided: await fetchJoinDecisions(client),
     }));
   });
 
@@ -1007,9 +1047,15 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         reason: string | null;
         source: string | null;
       }>(
+        // A CORRECTED DAY IS AN EXPLAINED DAY (0033). The owner was made to say why
+        // before the status would change, so that sentence stands in wherever they have
+        // not written a separate note — second in the COALESCE, behind the note, ahead
+        // of anything the employee said. Without it an absence the owner had personally
+        // signed for would be counted below as one nobody had accounted for.
         `SELECT a.user_id, a.work_date::text AS work_date, a.day_status::text AS day_status,
-                COALESCE(n.reason, l.reason, lr.reason) AS reason,
+                COALESCE(n.reason, a.status_override_reason, l.reason, lr.reason) AS reason,
                 CASE WHEN n.reason IS NOT NULL THEN 'owner'
+                     WHEN a.status_override_reason IS NOT NULL THEN 'owner'
                      WHEN l.reason IS NOT NULL THEN 'employee'
                      WHEN lr.reason IS NOT NULL THEN 'employee' END AS source
            FROM attendance a
@@ -1249,6 +1295,21 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 a.day_status, a.live_status, a.is_late, a.late_by_minutes,
                 a.edited_at, a.edit_field, a.edit_old_value, a.edit_new_value,
                 a.edit_reason, e.name AS edited_by_name,
+                -- The owner's correction of what the day COUNTS as (0033): to what, from
+                -- what, who, when and why.
+                a.status_override, a.status_override_leave_type, a.status_override_from,
+                a.status_override_reason, a.status_override_at,
+                so.name AS status_override_by_name,
+                -- WHICH KIND OF LEAVE, on a leave day: the correction's own answer first,
+                -- then the approved request that produced the day. Asked only of leave
+                -- rows (the CASE), so a table of 200 present days runs no subquery.
+                CASE WHEN a.day_status = 'leave' THEN
+                  COALESCE(a.status_override_leave_type::text,
+                           (SELECT l.leave_type::text FROM leave_requests l
+                             WHERE l.user_id = a.user_id AND l.status = 'approved'
+                               AND a.work_date BETWEEN l.from_date AND l.to_date
+                             LIMIT 1))
+                END AS leave_type,
                 a.overtime_minutes, a.overtime_approved, a.review_reason,
                 a.auto_closed_at, a.resolved_at, r.name AS resolved_by_name,
                 -- The employee's answer to "what time did you leave?", where one has
@@ -1282,6 +1343,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
            FROM attendance a
            JOIN users u ON u.id = a.user_id
            LEFT JOIN users e ON e.id = a.edited_by
+           LEFT JOIN users so ON so.id = a.status_override_by
            LEFT JOIN attendance_notes n ON n.attendance_id = a.id
            LEFT JOIN users w ON w.id = n.written_by
            LEFT JOIN late_reasons lr ON lr.attendance_id = a.id
@@ -1392,6 +1454,26 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 reason: row.edit_reason,
               }
             : null,
+          /*
+           * 'paid' | 'unpaid' | 'sick' on a leave day, null on any other. The Correct
+           * drawer needs it to know which of its two leave buttons would change nothing.
+           */
+          leaveType: (row.leave_type as string | null) ?? null,
+          /*
+           * Beside `edited` rather than inside it. That one describes a TIME that moved;
+           * this is the owner overruling what the times added up to, and a day can carry
+           * both — see 0033 for why they do not share columns.
+           */
+          statusCorrection: row.status_override
+            ? {
+                to: row.status_override as string,
+                leaveType: (row.status_override_leave_type as string | null) ?? null,
+                from: row.status_override_from as string,
+                by: row.status_override_by_name as string,
+                at: new Date(row.status_override_at).toISOString(),
+                reason: row.status_override_reason as string,
+              }
+            : null,
         })),
       };
     });
@@ -1495,8 +1577,9 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         first_in: string | null;
         last_out: string | null;
         day_status: string;
+        status_override: StatusOverride | null;
       }>(
-        `SELECT work_date, first_in, last_out, day_status
+        `SELECT work_date, first_in, last_out, day_status, status_override
            FROM attendance WHERE id = $1`,
         [id],
       );
@@ -1636,6 +1719,190 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   });
 
   /**
+   * Correcting what a day COUNTS as — present, half day, absent or leave — with a reason.
+   *
+   * NOT THE PATCH ABOVE, and it replaced that one on the console for a reason. Somebody
+   * who spent the morning at a client's site arrives at 13:50 and the rules make the day
+   * an absence. Fixing that by MOVING THE CHECK-IN means typing an arrival that never
+   * happened to get the status that should have — the record ends up wrong about when
+   * in order to be right about whether. This states the conclusion and leaves the times,
+   * the hours and the lateness exactly as they were recorded.
+   *
+   * IT IS NOT A ONE-OFF WRITE TO day_status. That column is derived, and the next punch
+   * to drain would derive it straight back. The correction is stored (0033) and every
+   * path that re-judges a day reads it — see `statusOverride` in deriveDayStatus.
+   *
+   * IT CUTS BOTH WAYS, which the first version of this deliberately did not: it could
+   * only make a day present. An owner also needs to say "that Present was an hour and
+   * then they went home", and without it the only route to an honest record was to
+   * invent a late check-in. What keeps the downward direction safe is what keeps every
+   * correction safe — a required reason, a permanent attribution, the employee being
+   * told, and the row saying what it was before.
+   *
+   * WHAT CAN BE CORRECTED: a day that is present, a half day, absent or leave, to any
+   * OTHER of those, inside the correction window. The first two are checked here; the
+   * window is edit_recent_only refusing the UPDATE.
+   */
+  fastify.post('/owner/attendance/:id/status', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = AttendanceStatusCorrectionRequest.parse(req.body);
+    const leaveType = body.status === 'leave' ? body.leaveType : null;
+    const who = await actor(req);
+
+    const result = await fastify.withTenant(tenant, async (client) => {
+      const { rows: found } = await client.query<{
+        user_id: string;
+        work_date: string;
+        day_status: string;
+        leave_type: string | null;
+      }>(
+        // The same reading of "which kind of leave" the table shows: the correction's
+        // own answer first, then the approved request that produced the day.
+        `SELECT a.user_id, a.work_date::text AS work_date, a.day_status::text AS day_status,
+                CASE WHEN a.day_status = 'leave' THEN
+                  COALESCE(a.status_override_leave_type::text,
+                           (SELECT l.leave_type::text FROM leave_requests l
+                             WHERE l.user_id = a.user_id AND l.status = 'approved'
+                               AND a.work_date BETWEEN l.from_date AND l.to_date
+                             LIMIT 1))
+                END AS leave_type
+           FROM attendance a WHERE a.id = $1`,
+        [id],
+      );
+      const row = found[0];
+      // RLS shows no row for another company's attendance, so a miss is a 404 either
+      // way — the same answer the evidence route gives, for the same reason.
+      if (!row) throw new AppError(404, 'NOT_FOUND', 'No such attendance record.');
+
+      if (!(CORRECTABLE_STATUSES as readonly string[]).includes(row.day_status)) {
+        throw new AppError(
+          409,
+          'NOT_CORRECTABLE',
+          `This day is ${STATUS_WORDS[row.day_status] ?? row.day_status}, which is set on ` +
+            'the calendar for everybody. It cannot be corrected for one person.',
+        );
+      }
+
+      /*
+       * THE SAME THING IS NOT A CORRECTION. The console switches the button for the
+       * current status off; this is the same rule where it cannot be bypassed. Without
+       * it "correct present to present" would stamp a reason and a signature on a day
+       * nothing happened to, and the employee would be told their record had changed.
+       *
+       * Leave is the same status in two kinds, so paid-to-unpaid IS a change — it is a
+       * day's pay. A leave day whose kind is unknown or 'sick' matches neither button.
+       */
+      const unchanged =
+        row.day_status === body.status && (body.status !== 'leave' || row.leave_type === leaveType);
+      if (unchanged) {
+        throw new AppError(
+          409,
+          'ALREADY_THAT_STATUS',
+          `This day is already recorded as ${leaveType ? `${leaveType} leave` : STATUS_WORDS[body.status]}.`,
+        );
+      }
+
+      const { rows: corrected } = await client.query<{ was: string }>(
+        `UPDATE attendance
+            -- The OLD status: every expression in a SET reads the row as it was, so
+            -- this is what the day said the instant before it was corrected, even if
+            -- a punch drained between the SELECT above and here.
+            SET status_override_from       = day_status,
+                day_status                 = $2::day_status,
+                status_override            = $2::day_status,
+                status_override_leave_type = $3::leave_type,
+                status_override_reason     = $4,
+                status_override_by         = $5,
+                status_override_at         = now(),
+                -- 'leave' is a live status too, and it is what takes the punch buttons
+                -- off somebody's card. Going INTO leave sets it; coming OUT of leave has
+                -- to give the card back, as whatever the day's own times say it is.
+                -- Between the other three nothing about the shift has changed.
+                live_status = CASE
+                  WHEN $2::day_status = 'leave' THEN 'leave'::live_status
+                  WHEN live_status = 'leave' THEN
+                    CASE WHEN last_out IS NOT NULL THEN 'checked_out'::live_status
+                         WHEN first_in IS NOT NULL THEN 'live'::live_status
+                         ELSE 'not_started'::live_status END
+                  ELSE live_status
+                END,
+                -- AN ABSENCE AND A LEAVE EARN NO OVERTIME (see deriveOvertime), so a day
+                -- corrected to one cannot keep minutes it earned as something else — and
+                -- there is nothing left for the review queue to ask about it.
+                overtime_minutes = CASE WHEN $2::day_status IN ('absent', 'leave')
+                                        THEN 0 ELSE overtime_minutes END,
+                overtime_approved = CASE WHEN $2::day_status IN ('absent', 'leave')
+                                         THEN false ELSE overtime_approved END,
+                review_reason = CASE WHEN $2::day_status IN ('absent', 'leave')
+                                          AND resolved_at IS NULL
+                                     THEN NULL ELSE review_reason END,
+                updated_at = now()
+          WHERE id = $1 AND day_status::text = ANY($6::text[])
+          RETURNING status_override_from::text AS was`,
+        [id, body.status, leaveType, body.reason, who.id, CORRECTABLE_STATUSES],
+      );
+
+      const was = corrected[0]?.was;
+      if (was) {
+        await writeAudit(client, tenant.companyId, {
+          actorId: who.id,
+          actorName: who.name,
+          actorRole: 'owner',
+          // Its own action, for the reason attendance.reason.set is one: somebody
+          // filtering the trail for days an owner re-judged should not have to read
+          // every time correction to find them.
+          action: 'attendance.status_corrected',
+          entity: 'attendance',
+          entityId: id,
+          before: {
+            day_status: was,
+            ...(row.leave_type ? { leaveType: row.leave_type } : {}),
+          },
+          after: {
+            day_status: body.status,
+            ...(leaveType ? { leaveType } : {}),
+            reason: body.reason,
+            workDate: row.work_date,
+            userId: row.user_id,
+          },
+          ip: who.ip,
+          userAgent: who.userAgent,
+        });
+      }
+
+      return { changed: corrected.length, userId: row.user_id, workDate: row.work_date };
+    });
+
+    if (result.changed === 0) {
+      // The row exists and was correctable a statement ago, so what refused is the
+      // policy: the day is outside the window. RLS filters rather than raising.
+      throw new AppError(
+        403,
+        'EDIT_WINDOW_CLOSED',
+        `Attendance can be corrected for ${CORRECTION_WINDOW_DAYS} days. This day is ` +
+          'older than that, so the record is permanent.',
+      );
+    }
+
+    /*
+     * THE PERSON WHOSE DAY IT IS GETS TOLD, after the commit and never inside it. This
+     * is what refreshes their open screen as well as what reaches their phone — see the
+     * live seam in push.service. Not sent for the owner's own row: they are the one who
+     * just pressed the button.
+     */
+    if (result.userId !== who.id) {
+      void push.notify(
+        tenant.companyId,
+        [result.userId],
+        attendanceCorrectedPush(result.workDate),
+      );
+    }
+
+    return { ok: true, dayStatus: body.status };
+  });
+
+  /**
    * §8.8 — "did they work late, or did they forget?"
    *
    * THE ONE DECISION THIS WHOLE FEATURE EXISTS TO COLLECT.
@@ -1676,9 +1943,10 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         day_status: string;
         review_reason: string | null;
         rules_snapshot: Record<string, unknown>;
+        status_override: StatusOverride | null;
       }>(
         `SELECT user_id, work_date::text AS work_date, first_in, last_out, day_status,
-                review_reason, rules_snapshot
+                review_reason, rules_snapshot, status_override
            FROM attendance WHERE id = $1`,
         [id],
       );
@@ -1893,9 +2161,10 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         status: string;
         first_in: string | null;
         day_status: string;
+        status_override: StatusOverride | null;
       }>(
         `SELECT c.attendance_id, c.user_id, c.work_date::text AS work_date, c.claimed_out,
-                c.status, a.first_in, a.day_status
+                c.status, a.first_in, a.day_status, a.status_override
            FROM checkout_claims c
            JOIN attendance a ON a.id = c.attendance_id
           WHERE c.id = $1`,
@@ -1926,7 +2195,11 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       if (decision === 'approved' && claim.claimed_out && claim.first_in) {
         const claimedOut = new Date(claim.claimed_out).toISOString();
         const derived = rederiveCorrectedDay(
-          { work_date: claim.work_date, day_status: claim.day_status },
+          {
+            work_date: claim.work_date,
+            day_status: claim.day_status,
+            status_override: claim.status_override,
+          },
           rules,
           claim.first_in,
           claimedOut,
@@ -3015,6 +3288,28 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
    * screen even if somebody grants them every area on the list: the access-control
    * configuration is not one of the things being delegated.
    */
+  /**
+   * "That address already has a viewing account" — the one refusal a delegate's email
+   * can meet, on creating an account and on moving one to a new address.
+   *
+   * ONE ADDRESS HOLDS ONE VIEWING ACCOUNT across the whole platform (0034): the sign-in
+   * form asks for an email and a password and nothing else, so the address alone has to
+   * name exactly one account. The rule is delegate_directory's primary key; this is only
+   * the sentence for it.
+   *
+   * IT DOES NOT SAY WHERE the other account is, and must not. Most of the time it is in
+   * this owner's own list, where they can see it. When it is not, "in use at another
+   * company" would be this route confirming a fact about somebody else's tenant — so
+   * the wording is the same in both cases and names only what to do next.
+   */
+  const delegateEmailTaken = () =>
+    new AppError(
+      409,
+      'EMAIL_TAKEN',
+      'That email address already has a viewing account, and one address can only hold ' +
+        'one. Use a different address for this account.',
+    );
+
   fastify.get('/owner/permissions', owner, async (req) => {
     const { tenant } = context(req);
 
@@ -3023,16 +3318,15 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         // No password_hash, ever. Nothing on this screen needs it, and a column that is
         // never selected cannot be logged, cached or serialised into a response by
         // accident later.
-        `SELECT id, username, name, email, permissions, is_active,
+        `SELECT id, name, email, permissions, is_active,
                 last_login_at, created_at
            FROM delegates
-          ORDER BY is_active DESC, username`,
+          ORDER BY is_active DESC, name, email`,
       );
 
       return {
         delegates: rows.map((row) => ({
           id: row.id,
-          username: row.username,
           name: row.name,
           email: row.email,
           permissions: row.permissions as string[],
@@ -3057,35 +3351,14 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       try {
         const { rows } = await client.query<{ id: string }>(
           `INSERT INTO delegates
-             (company_id, username, name, email, password_hash, permissions, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+             (company_id, name, email, password_hash, permissions, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6)
            RETURNING id`,
-          [
-            tenant.companyId,
-            body.username,
-            body.name,
-            body.email,
-            hash,
-            body.permissions,
-            who.id,
-          ],
+          [tenant.companyId, body.name, body.email, hash, body.permissions, who.id],
         );
         return rows[0]?.id ?? null;
       } catch (err) {
-        /*
-         * Usernames are unique across the whole product, not per company — the sign-in
-         * form asks for a username and a password and nothing else, so there is no
-         * company code to disambiguate with. That makes a collision something an owner
-         * will genuinely hit, and it deserves a sentence rather than a generic 409.
-         */
-        if ((err as { code?: string }).code === '23505') {
-          throw new AppError(
-            409,
-            'USERNAME_TAKEN',
-            'That username is already in use. Usernames are shared across every company ' +
-              'on the platform, so pick something more specific.',
-          );
-        }
+        if ((err as { code?: string }).code === '23505') throw delegateEmailTaken();
         throw err;
       }
     });
@@ -3103,7 +3376,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         before: null,
         // The permission list is the interesting part of this record: "who could see
         // what, when" is the question an audit trail gets asked about access control.
-        after: { username: body.username, permissions: body.permissions },
+        after: { email: body.email, permissions: body.permissions },
         ip: who.ip,
         userAgent: who.userAgent,
       }),
@@ -3120,32 +3393,49 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
 
     const result = await fastify.withTenant(tenant, async (client) => {
       const { rows: before } = await client.query<{
-        username: string;
+        email: string;
         permissions: string[];
         is_active: boolean;
-      }>(`SELECT username, permissions, is_active FROM delegates WHERE id = $1`, [id]);
+      }>(`SELECT email, permissions, is_active FROM delegates WHERE id = $1`, [id]);
 
       const previous = before[0];
       if (!previous) return null;
 
-      const { rowCount } = await client.query(
-        // COALESCE per field: the console sends what changed, and a PATCH that blanked
-        // everything it was not told about would clear a permission list by omission.
-        `UPDATE delegates
-            SET name = COALESCE($2, name),
-                email = COALESCE($3, email),
-                permissions = COALESCE($4::text[], permissions),
-                is_active = COALESCE($5, is_active),
-                updated_at = now()
-          WHERE id = $1`,
-        [
-          id,
-          body.name ?? null,
-          body.email ?? null,
-          body.permissions ?? null,
-          body.isActive ?? null,
-        ],
-      );
+      /*
+       * THE ADDRESS IS THE SIGN-IN NOW (0034), so changing it is no longer a detail of
+       * where a code gets sent: it is handing the account to whoever reads that inbox.
+       * Compared case-insensitively because the column is citext and the request has
+       * already been lower-cased — "Ravi@…" to "ravi@…" is not a change.
+       */
+      const emailChanged =
+        body.email !== undefined && body.email !== previous.email.toLowerCase();
+
+      let rowCount: number | null;
+      try {
+        ({ rowCount } = await client.query(
+          // COALESCE per field: the console sends what changed, and a PATCH that
+          // blanked everything it was not told about would clear a permission list by
+          // omission.
+          `UPDATE delegates
+              SET name = COALESCE($2, name),
+                  email = COALESCE($3, email),
+                  permissions = COALESCE($4::text[], permissions),
+                  is_active = COALESCE($5, is_active),
+                  updated_at = now()
+            WHERE id = $1`,
+          [
+            id,
+            body.name ?? null,
+            body.email ?? null,
+            body.permissions ?? null,
+            body.isActive ?? null,
+          ],
+        ));
+      } catch (err) {
+        // The new address already signs somebody else in. See delegateEmailTaken.
+        if ((err as { code?: string }).code === '23505') throw delegateEmailTaken();
+        throw err;
+      }
       if (!rowCount) return null;
 
       await writeAudit(client, tenant.companyId, {
@@ -3155,19 +3445,43 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         action: 'delegate.update',
         entity: 'delegates',
         entityId: id,
-        before: { permissions: previous.permissions, isActive: previous.is_active },
+        before: {
+          permissions: previous.permissions,
+          isActive: previous.is_active,
+          // Only when it moved: "which inbox could open this account, and when" is the
+          // question this trail gets asked after something has gone wrong.
+          ...(emailChanged ? { email: previous.email } : {}),
+        },
         after: {
           permissions: body.permissions ?? previous.permissions,
           isActive: body.isActive ?? previous.is_active,
+          ...(emailChanged ? { email: body.email } : {}),
         },
         ip: who.ip,
         userAgent: who.userAgent,
       });
 
-      return { previous };
+      return { previous, emailChanged };
     });
 
     if (!result) throw new AppError(404, 'NOT_FOUND', 'No such account.');
+
+    /*
+     * A MOVED ADDRESS ENDS THE ACCOUNT'S SESSIONS, for the reason a new password does.
+     * The usual cause is the account changing hands — a new supervisor, the same
+     * account — and the person who held it must not stay signed in for the week a
+     * refresh token lasts. As the system, because `self_only` on refresh_sessions keys
+     * on app.user_id, which here is the owner (see the password route below).
+     */
+    if (result.emailChanged) {
+      await fastify.withCompany(tenant.companyId, async (client) => {
+        await client.query(
+          `UPDATE refresh_sessions SET revoked_at = now()
+            WHERE delegate_id = $1 AND revoked_at IS NULL`,
+          [id],
+        );
+      });
+    }
 
     /*
      * WHEN EACH CHANGE BITES, said plainly because the two differ and an owner acting
@@ -3183,7 +3497,12 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       effect:
         body.isActive === false
           ? 'That account is now blocked — it stops working on its next request.'
-          : 'Saved. Changes to which screens they can see apply within fifteen minutes.',
+          : result.emailChanged
+            ? // The owner has just changed what somebody types to sign in. Saying so
+              // here is the only place they will be told before that person is.
+              `Saved. This account now signs in with ${body.email}, and any session it ` +
+              'had has been ended.'
+            : 'Saved. Changes to which screens they can see apply within fifteen minutes.',
     };
   });
 
@@ -3252,8 +3571,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     const who = await actor(req);
 
     const removed = await fastify.withTenant(tenant, async (client) => {
-      const { rows } = await client.query<{ username: string }>(
-        `DELETE FROM delegates WHERE id = $1 RETURNING username`,
+      const { rows } = await client.query<{ email: string }>(
+        `DELETE FROM delegates WHERE id = $1 RETURNING email`,
         [id],
       );
       if (!rows[0]) return false;
@@ -3265,7 +3584,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         action: 'delegate.delete',
         entity: 'delegates',
         entityId: id,
-        before: { username: rows[0].username },
+        before: { email: rows[0].email },
         after: null,
         ip: who.ip,
         userAgent: who.userAgent,
@@ -4460,7 +4779,37 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     return { ok: true };
   });
 
-  /** §8.2 — reverse-chronological change history. Append-only, so this is the record. */
+  /**
+   * The `userId` an audit entry recorded, if it recorded one.
+   *
+   * Entries about a PERSON'S day — a corrected status, a reason, a question about a
+   * check-out, an award, a photo decision — store whose it was as `userId`, because the
+   * id is the one reference that survives a rename and never names the wrong person.
+   */
+  const auditedUserId = (side: unknown): string | null => {
+    if (!side || typeof side !== 'object' || Array.isArray(side)) return null;
+    const id = (side as Record<string, unknown>).userId;
+    return typeof id === 'string' && Uuid.safeParse(id).success ? id : null;
+  };
+
+  /**
+   * §8.2 — reverse-chronological change history. Append-only, so this is the record.
+   *
+   * WHO AN ENTRY IS ABOUT IS NAMED HERE, ON THE WAY OUT. The history printed
+   * `userId 4d962e65-b44f-…` beside a corrected day, which is a faithful copy of what
+   * was stored and tells an owner nothing: nobody knows their staff by UUID. Each such
+   * field is replaced with `employee: "Anoop Kumar (EMP1001)"` — the name and the
+   * employee ID, the two things an owner does know them by.
+   *
+   * RESOLVED AT READ TIME, NOT WRITTEN INTO THE LOG, for two reasons. The log cannot be
+   * rewritten (UPDATE is revoked from this role — invariant 6), so every entry already
+   * in it could only ever be fixed here. And an id read against today's roster is right
+   * for a name corrected since, where a name frozen into the entry would go on showing
+   * the typo. One query for the whole page, whatever its length.
+   *
+   * An id that no longer resolves is left exactly as it was stored: a raw id is an
+   * unhelpful answer, but dropping the field would be a wrong one.
+   */
   fastify.get('/owner/audit', owner, async (req) => {
     const { tenant } = context(req);
     const query = req.query as Record<string, string | undefined>;
@@ -4477,6 +4826,46 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         query.action ? [limit, query.action] : [limit],
       );
 
+      const ids = new Set<string>();
+      for (const row of rows) {
+        for (const side of [row.before, row.after]) {
+          const id = auditedUserId(side);
+          if (id) ids.add(id);
+        }
+      }
+
+      const names = new Map<string, string>();
+      if (ids.size > 0) {
+        const { rows: people } = await client.query<{
+          id: string;
+          name: string;
+          employee_code: string | null;
+        }>(`SELECT id, name, employee_code FROM users WHERE id = ANY($1::uuid[])`, [[...ids]]);
+        for (const person of people) {
+          names.set(
+            person.id,
+            // No code yet for somebody still waiting to be approved; the name alone is
+            // still more than the id said.
+            person.employee_code ? `${person.name} (${person.employee_code})` : person.name,
+          );
+        }
+      }
+
+      /** One side of an entry, with its `userId` swapped for who that is. */
+      const named = (side: unknown): unknown => {
+        const id = auditedUserId(side);
+        const who = id ? names.get(id) : undefined;
+        if (!who) return side;
+        // Rebuilt entry by entry so the field keeps its PLACE: the history lists a
+        // change's fields in the order they were written, and the person belongs where
+        // their id was rather than at the end.
+        return Object.fromEntries(
+          Object.entries(side as Record<string, unknown>).map(([field, value]) =>
+            field === 'userId' ? ['employee', who] : [field, value],
+          ),
+        );
+      };
+
       return {
         entries: rows.map((row) => ({
           id: String(row.id),
@@ -4485,8 +4874,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           action: row.action,
           entity: row.entity,
           entityId: row.entity_id,
-          before: row.before,
-          after: row.after,
+          before: named(row.before),
+          after: named(row.after),
           at: new Date(row.at).toISOString(),
         })),
       };

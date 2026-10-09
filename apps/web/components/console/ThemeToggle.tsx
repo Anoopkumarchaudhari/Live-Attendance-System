@@ -122,7 +122,15 @@ export function ThemeToggle({
               // 28px rather than 36, and sized to its text rather than stretched: this
               // one sits in a page header beside a button, not in a full-width row.
               compact ? "min-h-[28px] px-2.5" : "min-h-[36px] flex-1 px-2"
-            } ${active ? "bg-brand-wash font-medium text-brand-ink" : "text-ink3 hover:text-ink2"}`}
+            } ${
+              // The unselected two answer the pointer with a fill, not only a shade of
+              // text: on a three-way switch the question is "which one am I about to
+              // pick", and a label going slightly darker did not say. The selected one
+              // is left alone — pressing it changes nothing, so it promises nothing.
+              active
+                ? "bg-brand-wash font-medium text-brand-ink"
+                : "text-ink3 hover:bg-raised hover:text-ink"
+            }`}
           >
             {option.label}
           </button>

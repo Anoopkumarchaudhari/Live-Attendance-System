@@ -336,6 +336,24 @@ export function checkoutClaimDecidedPush(
   };
 }
 
+/**
+ * The owner has corrected what a day counts as. To the employee whose day it is.
+ *
+ * THE NEW STATUS IS NOT IN IT, deliberately. "You were marked absent" on a lock screen
+ * lying face up on a desk is exactly the kind of thing the rule above keeps out of a
+ * notification; the date is enough to get somebody to open the app, and the app is
+ * where the status, the reason and who decided it are shown together.
+ */
+export function attendanceCorrectedPush(workDate: string): PushMessage {
+  return {
+    title: 'Your attendance was corrected',
+    body: `${workDate}. Open the app to see the day as it now stands, and why.`,
+    url: '/employee/attendance',
+    tag: 'my-attendance-correction',
+    topic: 'attendance',
+  };
+}
+
 /** An employee has answered "what time did you leave?". To the owner. */
 export function checkoutClaimAnsweredPush(employeeName: string, workDate: string): PushMessage {
   return {

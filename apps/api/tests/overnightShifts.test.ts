@@ -20,9 +20,10 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { PoolClient } from 'pg';
 import { applyPunchRecord, type PunchRecordPayload } from '../src/offline/intents.js';
+import { fetchPaidLeaveTaken } from '../src/db/queries/payroll.queries.js';
 import { runCloseOpenShifts } from '../src/jobs/closeOpenShifts.job.js';
 import { createRulesCache, invalidateRules, loadRules } from '../src/services/rules.service.js';
 import { latestOtpFor, startHarness, type Harness } from './helpers/harness.js';
@@ -855,6 +856,502 @@ describe('the owner settling an unfinished day', () => {
     } finally {
       client.release();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+/**
+ * 0033 — the owner correcting what a day COUNTS as: present, half day, absent or leave.
+ *
+ * In this file rather than beside the time-correction tests because the hard part is the
+ * same one everything above is about: a day is RE-JUDGED after the owner has spoken — by
+ * the next punch to drain, by the night sweep, by the review queue — and each of those
+ * would quietly turn the day back into whatever the clock says. The drain and the sweep
+ * are already wired up here.
+ */
+describe('the owner correcting what a day counts as', () => {
+  const REASON = 'At the client site all morning';
+
+  interface CorrectedRow {
+    day_status: string;
+    live_status: string;
+    first_in: string | null;
+    overtime_minutes: number;
+    status_override: string | null;
+    status_override_leave_type: string | null;
+    status_override_from: string | null;
+    status_override_reason: string | null;
+    status_override_by: string | null;
+  }
+
+  const stateOf = async (id: string): Promise<CorrectedRow> => {
+    const { rows } = await h.superuser.query<CorrectedRow>(
+      `SELECT day_status::text AS day_status, live_status::text AS live_status, first_in,
+              overtime_minutes, status_override::text AS status_override,
+              status_override_leave_type::text AS status_override_leave_type,
+              status_override_from::text AS status_override_from,
+              status_override_reason, status_override_by
+         FROM attendance WHERE id = $1`,
+      [id],
+    );
+    if (!rows[0]) throw new Error('expected the day to exist');
+    return rows[0];
+  };
+
+  const localToday = async (): Promise<string> => {
+    const { rows } = await h.superuser.query<{ today: string }>(
+      `SELECT (now() AT TIME ZONE $1)::date::text AS today`,
+      [IST],
+    );
+    if (!rows[0]) throw new Error('the database did not return a local date');
+    return rows[0].today;
+  };
+
+  /**
+   * One day for the staff member, three days back: inside the window, and a day the
+   * sweep is allowed to close. 13:50 is past the 13:00 cutoff, so the rules call it an
+   * absence; 09:00 is a present day still running.
+   */
+  async function aDay(arrival: '09:00' | '13:50'): Promise<DayRow> {
+    await clearDays();
+    const workDate = shift(await localToday(), -3);
+    await drainPunch({ workDate, punchType: 'in', punchedAt: ist(workDate, arrival) });
+
+    const [day] = await daysFor();
+    if (!day) throw new Error('the fixture needs a day');
+    expect(day.day_status, 'the fixture is the wrong kind of day').toBe(
+      arrival === '09:00' ? 'present' : 'absent',
+    );
+    return day;
+  }
+
+  const correct = (id: string, payload: object, token = ownerToken) =>
+    h.inject({
+      method: 'POST',
+      url: `/api/owner/attendance/${id}/status`,
+      headers: as(token),
+      payload,
+    });
+
+  /** Paid leave days payroll would count for the staff member on one date. */
+  const paidLeaveOn = async (date: string): Promise<number> =>
+    asSystem((client) => fetchPaidLeaveTaken(client, staffId, date, date));
+
+  /** An approved request covering one date, as the leave flow would have left it. */
+  const anApprovedLeave = async (date: string, leaveType: 'paid' | 'unpaid') => {
+    const { rows: owner } = await h.superuser.query<{ id: string }>(
+      `SELECT id FROM users WHERE company_id = $1 AND role = 'owner'`,
+      [companyId],
+    );
+    await h.superuser.query(
+      `INSERT INTO leave_requests
+         (company_id, user_id, from_date, to_date, leave_type, status, decided_by, decided_at)
+       VALUES ($1, $2, $3, $3, $4, 'approved', $5, now())`,
+      [companyId, staffId, date, leaveType, owner[0]?.id],
+    );
+    await h.superuser.query(
+      `UPDATE attendance SET day_status = 'leave', live_status = 'leave'
+        WHERE user_id = $1 AND work_date = $2`,
+      [staffId, date],
+    );
+  };
+
+  // A request left behind would be read by the drain for every later case on the same
+  // date, and turn each of them into a leave day before it had started.
+  afterEach(async () => {
+    await h.superuser.query(`DELETE FROM leave_requests WHERE user_id = $1`, [staffId]);
+  });
+
+  it('turns an absence into a present day, signed, and leaves the times alone', async () => {
+    const day = await aDay('13:50');
+
+    const res = await correct(day.id, { status: 'present', reason: REASON });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().dayStatus).toBe('present');
+
+    const after = await stateOf(day.id);
+    expect(after.day_status).toBe('present');
+    expect(after.status_override).toBe('present');
+    expect(after.status_override_reason).toBe(REASON);
+    // What the clock had said, so the row can show what changed.
+    expect(after.status_override_from).toBe('absent');
+    expect(after.status_override_by).toBeTruthy();
+    // THE POINT OF THE FEATURE: the arrival is still 13:50. Nobody had to invent a
+    // 09:00 to get here.
+    expect(new Date(after.first_in ?? '').toISOString()).toBe(ist(day.work_date, '13:50'));
+
+    const { rows: audit } = await h.superuser.query<{
+      before: { day_status: string };
+      after: { day_status: string };
+    }>(
+      `SELECT before, after FROM audit_log
+        WHERE entity_id = $1 AND action = 'attendance.status_corrected'`,
+      [day.id],
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.before.day_status).toBe('absent');
+    expect(audit[0]?.after.day_status).toBe('present');
+  });
+
+  /**
+   * THE HISTORY NAMES THE PERSON. The log stores whose day it was as a user id — the one
+   * reference that survives a rename — and the Change history used to print it raw:
+   * `userId 4d962e65-…`, which tells an owner nothing. On the way out it becomes the
+   * name and employee ID they actually know their staff by.
+   */
+  it('shows WHO was corrected in the change history, not their id', async () => {
+    const day = await aDay('13:50');
+    expect((await correct(day.id, { status: 'present', reason: REASON })).statusCode).toBe(200);
+
+    const { rows } = await h.superuser.query<{ name: string; employee_code: string }>(
+      `SELECT name, employee_code FROM users WHERE id = $1`,
+      [staffId],
+    );
+    const staff = rows[0];
+    if (!staff?.employee_code) throw new Error('the fixture needs an approved employee');
+
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/audit?action=attendance.status_corrected&limit=1',
+      headers: as(ownerToken),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const [entry] = res.json().entries as { after: Record<string, unknown> }[];
+    expect(entry?.after.employee).toBe(`${staff.name} (${staff.employee_code})`);
+    expect(entry?.after).not.toHaveProperty('userId');
+    // In the place the id was, not appended: reason, employee, workDate, day_status.
+    expect(Object.keys(entry?.after ?? {})).toContain('workDate');
+    expect(res.body).not.toContain(staffId);
+
+    // What is STORED is untouched — the id is still the record.
+    const { rows: stored } = await h.superuser.query<{ after: { userId: string } }>(
+      `SELECT after FROM audit_log
+        WHERE entity_id = $1 AND action = 'attendance.status_corrected'`,
+      [day.id],
+    );
+    expect(stored[0]?.after.userId).toBe(staffId);
+  });
+
+  /**
+   * THE REGRESSION THE COLUMNS EXIST TO PREVENT. Corrected at 14:00, checked out at
+   * 18:00: the drain re-derives the day from its punches, and from a 13:50 arrival that
+   * is an absence again — silently, hours after the owner watched it turn green.
+   */
+  it('is still present after they check out', async () => {
+    const day = await aDay('13:50');
+    expect((await correct(day.id, { status: 'present', reason: REASON })).statusCode).toBe(200);
+
+    await drainPunch({
+      workDate: day.work_date,
+      punchType: 'out',
+      punchedAt: ist(day.work_date, '18:00'),
+    });
+
+    const after = await stateOf(day.id);
+    expect(after.live_status).toBe('checked_out');
+    expect(after.day_status).toBe('present');
+  });
+
+  it('is still present after the sweep closes it and the owner settles it', async () => {
+    const day = await aDay('13:50');
+    expect((await correct(day.id, { status: 'present', reason: REASON })).statusCode).toBe(200);
+
+    // Nobody checked out. A present day is closed at a full day and parked for review…
+    await runCloseOpenShifts(
+      h.pool,
+      new Date(ist(shift(day.work_date, 1), '05:00')),
+      (client, id, timezone) => loadRules(client, rulesCache, id, timezone),
+      () => {},
+    );
+    const [parked] = await daysFor();
+    expect(parked?.review_reason).toBe('no_checkout');
+
+    // …and answering that question re-judges the day from its times.
+    const res = await h.inject({
+      method: 'POST',
+      url: `/api/owner/attendance/${day.id}/resolve`,
+      headers: as(ownerToken),
+      payload: { decision: 'normal' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect((await stateOf(day.id)).day_status).toBe('present');
+  });
+
+  /**
+   * IT CUTS BOTH WAYS. A clean 09:00 arrival is whatever the owner says it was, and a
+   * full nine hours on the clock afterwards does not argue it back up.
+   */
+  it('takes a present day down, and a full day of punches does not undo it', async () => {
+    const day = await aDay('09:00');
+
+    const half = await correct(day.id, { status: 'half_day', reason: 'Left after an hour' });
+    expect(half.statusCode, half.body).toBe(200);
+    expect((await stateOf(day.id)).status_override_from).toBe('present');
+
+    // A second correction is allowed, and it records what the FIRST one had said.
+    const absent = await correct(day.id, { status: 'absent', reason: 'Was not here at all' });
+    expect(absent.statusCode, absent.body).toBe(200);
+    expect((await stateOf(day.id)).status_override_from).toBe('half_day');
+
+    await drainPunch({
+      workDate: day.work_date,
+      punchType: 'out',
+      punchedAt: ist(day.work_date, '19:30'),
+    });
+
+    const after = await stateOf(day.id);
+    expect(after.day_status).toBe('absent');
+    // Ten and a half hours on the clock, and an absence still earns no overtime.
+    expect(after.overtime_minutes).toBe(0);
+  });
+
+  /**
+   * LEAVE NOBODY FILED. There is no request to say which kind it was, so the correction
+   * carries it — and the kind is the whole difference to payroll.
+   */
+  it('records leave as paid or unpaid, and payroll can tell which', async () => {
+    const day = await aDay('13:50');
+
+    const paid = await correct(day.id, { status: 'leave', leaveType: 'paid', reason: REASON });
+    expect(paid.statusCode, paid.body).toBe(200);
+
+    const onLeave = await stateOf(day.id);
+    expect(onLeave.day_status).toBe('leave');
+    expect(onLeave.status_override_leave_type).toBe('paid');
+    // 'leave' is a live status too: it is what takes the punch buttons off the card.
+    expect(onLeave.live_status).toBe('leave');
+    expect(await paidLeaveOn(day.work_date)).toBe(1);
+
+    // Paid to unpaid IS a change — it is a day's pay — so it is not refused as "the same".
+    const unpaid = await correct(day.id, { status: 'leave', leaveType: 'unpaid', reason: REASON });
+    expect(unpaid.statusCode, unpaid.body).toBe(200);
+    expect(await paidLeaveOn(day.work_date)).toBe(0);
+
+    // Unpaid to unpaid is not.
+    const again = await correct(day.id, { status: 'leave', leaveType: 'unpaid', reason: REASON });
+    expect(again.statusCode).toBe(409);
+    expect(again.json().error.code).toBe('ALREADY_THAT_STATUS');
+  });
+
+  it('gives the punch card back when a leave day is corrected to present', async () => {
+    const day = await aDay('13:50');
+    await correct(day.id, { status: 'leave', leaveType: 'unpaid', reason: REASON });
+    expect((await stateOf(day.id)).live_status).toBe('leave');
+
+    const res = await correct(day.id, { status: 'present', reason: 'They came in after all' });
+    expect(res.statusCode, res.body).toBe(200);
+
+    // Checked in at 13:50 and never out: the shift is running again, not on leave.
+    expect((await stateOf(day.id)).live_status).toBe('live');
+  });
+
+  /**
+   * THE CORRECTION OUTRANKS THE REQUEST IT OVERRULED, in the one place that costs money.
+   * A paid request is still on file for this date; the owner has said the day was unpaid.
+   */
+  it('does not pay an unpaid correction because of a paid request under it', async () => {
+    const day = await aDay('13:50');
+    await anApprovedLeave(day.work_date, 'paid');
+    expect(await paidLeaveOn(day.work_date)).toBe(1);
+
+    // The console reads the kind off the request, so it knows which button to switch off…
+    const list = await h.inject({
+      method: 'GET',
+      url: `/api/owner/attendance?from=${day.work_date}&to=${day.work_date}`,
+      headers: as(ownerToken),
+    });
+    const row = list.json().rows.find((each: { id: string }) => each.id === day.id);
+    expect(row.leaveType).toBe('paid');
+
+    // …and the server refuses the same thing if it is asked anyway.
+    const same = await correct(day.id, { status: 'leave', leaveType: 'paid', reason: REASON });
+    expect(same.statusCode).toBe(409);
+
+    const res = await correct(day.id, { status: 'leave', leaveType: 'unpaid', reason: REASON });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(await paidLeaveOn(day.work_date)).toBe(0);
+  });
+
+  it('overrules an approved request when the person came in after all', async () => {
+    const day = await aDay('13:50');
+    await anApprovedLeave(day.work_date, 'paid');
+
+    const res = await correct(day.id, { status: 'present', reason: 'Worked the day' });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(await paidLeaveOn(day.work_date)).toBe(0);
+
+    // The request is still on file, and the next punch reads it. The correction wins.
+    await drainPunch({
+      workDate: day.work_date,
+      punchType: 'out',
+      punchedAt: ist(day.work_date, '18:00'),
+    });
+    const after = await stateOf(day.id);
+    expect(after.day_status).toBe('present');
+    expect(after.live_status).toBe('checked_out');
+  });
+
+  /**
+   * THE LATER DECISION WINS. Corrected to absent, then leave is approved over the same
+   * date: the owner has changed their mind, and a correction left in place would outrank
+   * the request on the next re-derivation and turn the day back into an absence.
+   */
+  it('gives way to a leave request approved afterwards', async () => {
+    const day = await aDay('13:50');
+    await correct(day.id, { status: 'half_day', reason: REASON });
+
+    const { rows } = await h.superuser.query<{ id: string }>(
+      `INSERT INTO leave_requests (company_id, user_id, from_date, to_date, leave_type)
+       VALUES ($1, $2, $3, $3, 'paid') RETURNING id`,
+      [companyId, staffId, day.work_date],
+    );
+    const res = await h.inject({
+      method: 'POST',
+      url: `/api/owner/leave/${rows[0]?.id}/decision`,
+      headers: as(ownerToken),
+      payload: { status: 'approved' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const after = await stateOf(day.id);
+    expect(after.day_status).toBe('leave');
+    expect(after.status_override).toBeNull();
+    expect(await paidLeaveOn(day.work_date)).toBe(1);
+  });
+
+  it('shows what changed, who changed it and why — to the owner and to the employee', async () => {
+    const day = await aDay('13:50');
+    expect((await correct(day.id, { status: 'half_day', reason: REASON })).statusCode).toBe(200);
+    const range = `from=${day.work_date}&to=${day.work_date}`;
+
+    const ownerView = await h.inject({
+      method: 'GET',
+      url: `/api/owner/attendance?${range}`,
+      headers: as(ownerToken),
+    });
+    const theirs = ownerView.json().rows.find((row: { id: string }) => row.id === day.id);
+    expect(theirs.dayStatus).toBe('half_day');
+    expect(theirs.statusCorrection).toMatchObject({
+      to: 'half_day',
+      from: 'absent',
+      by: 'Ravi Sharma',
+      reason: REASON,
+    });
+
+    // "Required, permanent, and visible to the employee" is printed on the drawer.
+    const own = await h.inject({
+      method: 'GET',
+      url: `/api/me/attendance?${range}`,
+      headers: as(staffToken),
+    });
+    const mine = own.json().rows.find((row: { id: string }) => row.id === day.id);
+    expect(mine.dayStatus).toBe('half_day');
+    expect(mine.statusCorrection).toMatchObject({
+      to: 'half_day',
+      from: 'absent',
+      reason: REASON,
+    });
+  });
+
+  /**
+   * THE SAME THING IS NOT A CORRECTION. The console switches the button off; this is the
+   * rule where it cannot be bypassed.
+   */
+  it('refuses the status the day already has', async () => {
+    const day = await aDay('09:00');
+
+    const res = await correct(day.id, { status: 'present', reason: REASON });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('ALREADY_THAT_STATUS');
+    // Nothing was signed for a day nothing happened to.
+    expect((await stateOf(day.id)).status_override).toBeNull();
+  });
+
+  it('refuses a week-off, which is the calendar and not one person', async () => {
+    await clearDays();
+    const { rows } = await h.superuser.query<{ id: string }>(
+      `INSERT INTO attendance (company_id, user_id, work_date, day_status, rules_snapshot)
+       VALUES ($1, $2, $3, 'weekend', '{}'::jsonb) RETURNING id`,
+      [companyId, staffId, shift(await localToday(), -3)],
+    );
+    const id = rows[0]?.id;
+    if (!id) throw new Error('expected the week-off to be inserted');
+
+    const res = await correct(id, { status: 'present', reason: REASON });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('NOT_CORRECTABLE');
+    expect((await stateOf(id)).day_status).toBe('weekend');
+  });
+
+  it('requires a reason, and a kind for leave', async () => {
+    const day = await aDay('13:50');
+
+    const noReason = await correct(day.id, { status: 'present' });
+    expect(noReason.statusCode).toBe(400);
+    expect(noReason.json().error.code).toBe('VALIDATION_FAILED');
+
+    // "Leave" alone is a day payroll cannot price.
+    const noKind = await correct(day.id, { status: 'leave', reason: REASON });
+    expect(noKind.statusCode).toBe(400);
+
+    // Not a status an owner can hand out to one person.
+    const holiday = await correct(day.id, { status: 'holiday', reason: REASON });
+    expect(holiday.statusCode).toBe(400);
+
+    expect((await stateOf(day.id)).day_status).toBe('absent');
+  });
+
+  it('REFUSES a day older than the correction window', async () => {
+    await clearDays();
+    // Well past the 45 days app_correction_window_days() allows.
+    const ancient = shift(await localToday(), -120);
+    const { rows } = await h.superuser.query<{ id: string }>(
+      `INSERT INTO attendance (company_id, user_id, work_date, day_status, rules_snapshot)
+       VALUES ($1, $2, $3, 'absent', '{}'::jsonb) RETURNING id`,
+      [companyId, staffId, ancient],
+    );
+    const id = rows[0]?.id;
+    if (!id) throw new Error('expected the ancient day to be inserted');
+
+    const res = await correct(id, { status: 'present', reason: REASON });
+    expect(res.statusCode).toBe(403);
+    expect(res.json().error.code).toBe('EDIT_WINDOW_CLOSED');
+    expect((await stateOf(id)).day_status).toBe('absent');
+  });
+
+  /**
+   * AN EMPLOYEE CANNOT GRANT THEMSELVES A FULL DAY — refused by the route, and refused
+   * again by the database for anything that reaches it some other way.
+   */
+  it('is not something an employee can do to their own day', async () => {
+    const day = await aDay('13:50');
+
+    const res = await correct(day.id, { status: 'present', reason: REASON }, staffToken);
+    expect(res.statusCode).toBe(403);
+
+    const client = await h.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `SELECT set_config('app.company_id', $1, true),
+                set_config('app.user_id', $2, true),
+                set_config('app.role', 'employee', true),
+                set_config('app.today', $3, true)`,
+        [companyId, staffId, await localToday()],
+      );
+      const { rowCount } = await client.query(
+        `UPDATE attendance SET day_status = 'present' WHERE id = $1`,
+        [day.id],
+      );
+      expect(rowCount).toBe(0);
+      await client.query('ROLLBACK');
+    } finally {
+      client.release();
+    }
+
+    expect((await stateOf(day.id)).day_status).toBe('absent');
   });
 });
 

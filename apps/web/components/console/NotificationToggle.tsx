@@ -155,7 +155,14 @@ export function NotificationToggle({ sheet = false }: { sheet?: boolean }) {
              * note in globals.css), so a border that tracked it would be the one hairline
              * on the sheet that does not match its neighbours after dark.
              */
-            className={`relative h-6 w-11 shrink-0 rounded-pill border border-line transition-colors duration-micro disabled:opacity-60 ${
+            /*
+             * THE HOVER IS A HALO, not a change of fill. The fill is the switch's STATE
+             * — blue is on, pale is off — so lightening or darkening it under the
+             * pointer would be the control briefly claiming the other answer. A ring
+             * outside it says "this one" and leaves what it says about itself alone.
+             * `enabled:` so a switch that is mid-request does not light up as pressable.
+             */
+            className={`relative h-6 w-11 shrink-0 rounded-pill border border-line transition duration-micro enabled:hover:border-brand-sub enabled:hover:ring-4 enabled:hover:ring-brand-sub/30 disabled:opacity-60 ${
               on ? "bg-brand" : "bg-raised"
             }`}
           >

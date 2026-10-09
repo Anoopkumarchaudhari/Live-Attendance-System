@@ -1,7 +1,7 @@
 "use client";
 
-import type { DayStatus } from "@liveattendance/shared";
-import { StatusChip } from "../ui/primitives";
+import { CORRECTABLE_STATUSES, type DayStatus } from "@liveattendance/shared";
+import { DAY_STATUS_LABEL, StatusChip } from "../ui/primitives";
 import {
   formatDate,
   formatWorkedDuration,
@@ -79,6 +79,28 @@ export interface AttendanceRow {
     /** ISO instants. `oldValue` is null when the time was set rather than changed. */
     oldValue?: string | null;
     newValue?: string | null;
+  } | null;
+  /**
+   * WHICH KIND OF LEAVE, on a leave day — 'paid', 'unpaid' or 'sick' — and null on any
+   * other. The Correct drawer needs it to know which leave button would change nothing.
+   */
+  leaveType?: string | null;
+  /**
+   * THE OWNER CORRECTED WHAT THIS DAY COUNTS AS, overruling the clock or a leave request.
+   *
+   * Beside `edited` rather than inside it: that one says a TIME moved, and this says the
+   * times were left alone and the conclusion was changed. `from` is what the day said
+   * the moment before, so the row can show what changed and not only what it became.
+   */
+  statusCorrection?: {
+    /** 'present' | 'half_day' | 'absent' | 'leave'. */
+    to: string;
+    /** 'paid' | 'unpaid' when `to` is leave. */
+    leaveType?: string | null;
+    from: string;
+    by: string | null;
+    at: string;
+    reason: string;
   } | null;
   /**
    * Why the day looks the way it does — the owner's account of a half day, an absence
@@ -200,6 +222,46 @@ function CorrectionReason({ reason }: { reason: string | null | undefined }) {
   return <span className="block italic">&ldquo;{reason}&rdquo;</span>;
 }
 
+/** "Leave (paid)" where the kind is known, the chip's own word everywhere else. */
+function statusWords(status: string, leaveType?: string | null): string {
+  const word = isDayStatus(status) ? DAY_STATUS_LABEL[status] : status;
+  return status === "leave" && leaveType ? `${word} (${leaveType})` : word;
+}
+
+/**
+ * "status corrected by Ravi · Absent → Present", and why.
+ *
+ * WHAT IT WAS is on the row because the chip no longer says it. A green Present beside a
+ * 01:50 PM check-in is a contradiction to anybody who knows the cutoff, and this line is
+ * the explanation: the clock said absent, a person said otherwise, and here is who.
+ *
+ * "STATUS corrected", not just "corrected" — the time correction above it already opens
+ * with that word, and a row can carry both.
+ */
+function StatusCorrectionNote({
+  correction,
+  lead,
+}: {
+  correction: NonNullable<AttendanceRow["statusCorrection"]>;
+  /** "status" in the table cell, "Status" where it starts a line of its own. */
+  lead: string;
+}) {
+  return (
+    <>
+      {lead} corrected{correction.by ? ` by ${correction.by}` : ""}
+      <span className="block">
+        {statusWords(correction.from)}
+        <span aria-hidden="true"> → </span>
+        <span className="sr-only"> changed to </span>
+        <span className="font-medium text-ink2">
+          {statusWords(correction.to, correction.leaveType)}
+        </span>
+      </span>
+      <CorrectionReason reason={correction.reason} />
+    </>
+  );
+}
+
 /** The heading above a group of cards, on the phone layout. */
 function GroupHeading({ label, meta }: { label: string; meta: string }) {
   return (
@@ -231,6 +293,7 @@ export function AttendanceTable({
   groups?: AttendanceGroup<AttendanceRow>[] | null;
   /** Injected so the caller's company timezone decides the clock, never the browser. */
   formatTime: (iso: string | null) => string;
+  /** Opens the status-correction drawer, on the rows that can be corrected. */
   onCorrect?: (row: AttendanceRow) => void;
   /** Opens the EyeDialog — the punch photo and where it was taken. */
   onInspect?: (row: AttendanceRow) => void;
@@ -370,9 +433,10 @@ export function AttendanceTable({
                 <tr
                   key={row.id}
                   // A corrected row is tinted, not badged: the owner is scanning for the
-                  // ones somebody touched, and a tint reads down a column faster.
+                  // ones somebody touched, and a tint reads down a column faster. A day
+                  // whose status was corrected is one of those, as much as a moved time.
                   className={`transition-colors duration-micro hover:bg-raised ${
-                    row.edited ? "bg-warn-soft/12" : ""
+                    row.edited || row.statusCorrection ? "bg-warn-soft/12" : ""
                   }`}
                 >
                   <td className="tnum whitespace-nowrap px-4 py-3 text-ink2">
@@ -400,6 +464,11 @@ export function AttendanceTable({
                           formatTime={formatTime}
                         />
                         <CorrectionReason reason={row.edited.reason} />
+                      </span>
+                    )}
+                    {row.statusCorrection && (
+                      <span className="block text-label text-ink3">
+                        <StatusCorrectionNote correction={row.statusCorrection} lead="status" />
                       </span>
                     )}
                   </td>
@@ -495,7 +564,7 @@ export function AttendanceTable({
             <li
               key={row.id}
               className={`rounded-card border border-line/60 bg-surface p-4 ${
-                row.edited ? "bg-warn-soft/12" : ""
+                row.edited || row.statusCorrection ? "bg-warn-soft/12" : ""
               }`}
             >
               <div className="flex items-start justify-between gap-3">
@@ -557,6 +626,12 @@ export function AttendanceTable({
                   Corrected by {row.edited.by}
                   <CorrectionChange edited={row.edited} formatTime={formatTime} />
                   <CorrectionReason reason={row.edited.reason} />
+                </p>
+              )}
+
+              {row.statusCorrection && (
+                <p className="mt-2 text-label text-ink3">
+                  <StatusCorrectionNote correction={row.statusCorrection} lead="Status" />
                 </p>
               )}
 
@@ -725,19 +800,27 @@ function RowActions({
         </button>
       )}
       {/*
-       * `editable` only decides whether the control is SHOWN. The edit_today_only RLS
+       * `editable` only decides whether the control is SHOWN. The edit_recent_only RLS
        * policy is what actually refuses an old row — hiding the button is a courtesy,
        * not the control.
+       *
+       * NOT ON A WEEK-OFF OR A HOLIDAY. Those are the calendar, set for everybody on the
+       * Rules and Holidays screens, and the server refuses a per-person correction of
+       * one — so the button would only open a drawer whose every choice is an error.
        */}
-      {onCorrect && row.editable && (
-        <button
-          type="button"
-          onClick={() => onCorrect(row)}
-          className="btn btn-secondary btn-sm"
-        >
-          Correct
-        </button>
-      )}
+      {onCorrect &&
+        row.editable &&
+        (CORRECTABLE_STATUSES as readonly string[]).includes(row.dayStatus) && (
+          <button
+            type="button"
+            onClick={() => onCorrect(row)}
+            className="btn btn-secondary btn-sm"
+            // "Correct" alone is the same word on every row of the table.
+            aria-label={`Correct the status of ${row.name} on ${formatDate(row.workDate)}`}
+          >
+            Correct
+          </button>
+        )}
     </span>
   );
 }

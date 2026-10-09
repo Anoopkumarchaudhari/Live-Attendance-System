@@ -896,6 +896,12 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
                 -- the excuse, but not what the record said before. That is the half they
                 -- would dispute.
                 a.edit_field, a.edit_old_value, a.edit_new_value,
+                -- Their employer correcting what the day COUNTS as (0033) — to what, from
+                -- what, who and why. Shown whichever way it went: a day forgiven is as
+                -- much a change to their record as a day taken away.
+                a.status_override, a.status_override_leave_type, a.status_override_from,
+                a.status_override_reason, a.status_override_at,
+                so.name AS status_override_by_name,
                 -- Whether the eye has anything to show. Only a boolean here: signing
                 -- a URL per row would sign a month of photos to draw one icon.
                 EXISTS (SELECT 1 FROM punches p
@@ -911,6 +917,7 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
                 cc.note AS claim_note
            FROM attendance a
            LEFT JOIN users e ON e.id = a.edited_by
+           LEFT JOIN users so ON so.id = a.status_override_by
            LEFT JOIN late_reasons lr ON lr.attendance_id = a.id
            LEFT JOIN checkout_claims cc ON cc.attendance_id = a.id
           WHERE a.user_id = $3 AND a.work_date BETWEEN $1 AND $2
@@ -984,6 +991,19 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
                 oldValue: row.edit_old_value,
                 newValue: row.edit_new_value,
                 reason: row.edit_reason,
+              }
+            : null,
+          // The same promise as `edited`: the reason is required, permanent and theirs
+          // to read. `by` is null wherever the users policy hides the owner's row from
+          // an employee — the screen then says "your employer", as it does for `edited`.
+          statusCorrection: row.status_override
+            ? {
+                to: row.status_override as string,
+                leaveType: (row.status_override_leave_type as string | null) ?? null,
+                from: row.status_override_from as string,
+                by: row.status_override_by_name as string | null,
+                at: new Date(row.status_override_at).toISOString(),
+                reason: row.status_override_reason as string,
               }
             : null,
         })),

@@ -11,6 +11,7 @@ import { ChangePasswordButton } from "./ChangePasswordButton";
 import { NotificationToggle } from "./NotificationToggle";
 import { ThemeToggle } from "./ThemeToggle";
 import { RailSettings } from "./RailSettings";
+import { SHEET_ROW, SHEET_ROW_ICON } from "./railRow";
 import { Drawer } from "../ui/Drawer";
 import { InstallButton } from "../pwa/InstallButton";
 
@@ -1076,12 +1077,12 @@ export function AppShell({
                         href={item.href}
                         onClick={() => setMoreOpen(false)}
                         aria-current={active ? "page" : undefined}
-                        className={`flex min-h-[52px] items-center gap-3 px-1 text-body ${
+                        className={`${SHEET_ROW} ${
                           active ? "font-medium text-brand-ink" : "text-ink"
                         }`}
                       >
                         <Icon
-                          className={`h-5 w-5 shrink-0 ${
+                          className={`${SHEET_ROW_ICON} ${
                             active ? "text-brand-ink" : "text-ink3"
                           }`}
                         />
@@ -1137,12 +1138,12 @@ export function AppShell({
                     href={item.href}
                     onClick={() => setMoreOpen(false)}
                     aria-current={active ? "page" : undefined}
-                    className={`flex min-h-[52px] items-center gap-3 px-1 text-body ${
+                    className={`${SHEET_ROW} ${
                       active ? "font-medium text-brand-ink" : "text-ink"
                     }`}
                   >
                     <Icon
-                      className={`h-5 w-5 shrink-0 ${
+                      className={`${SHEET_ROW_ICON} ${
                         active ? "text-brand-ink" : "text-ink3"
                       }`}
                     />

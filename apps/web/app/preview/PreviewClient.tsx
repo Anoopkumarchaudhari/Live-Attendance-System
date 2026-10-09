@@ -161,6 +161,27 @@ const ROWS: AttendanceRow[] = [
     editable: false,
     edited: null,
   },
+  // Status corrected: the chip says Present over an arrival the cutoff would have made
+  // an absence, and the row has to say who decided that and what it was before.
+  {
+    id: "5",
+    employeeCode: "EMP-0044",
+    name: "Kiran Rao",
+    workDate: "2026-03-17",
+    firstIn: "2026-03-17T13:50:00",
+    lastOut: null,
+    workedMinutes: 0,
+    dayStatus: "present",
+    editable: true,
+    edited: null,
+    statusCorrection: {
+      to: "present",
+      from: "absent",
+      by: "Owner",
+      at: "2026-03-17T14:05:00",
+      reason: "At the client's site all morning.",
+    },
+  },
 ];
 
 /**

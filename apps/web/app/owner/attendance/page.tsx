@@ -29,8 +29,12 @@ import {
 } from "../../../components/console/EmployeeFilter";
 import { Drawer } from "../../../components/ui/Drawer";
 import { ReviewQueue } from "../../../components/attendance/ReviewQueue";
-import type { DayStatus } from "@liveattendance/shared";
-import { Button, DAY_STATUS_LABEL } from "../../../components/ui/primitives";
+import { CORRECTION_WINDOW_DAYS, type DayStatus } from "@liveattendance/shared";
+import {
+  Button,
+  DAY_STATUS_LABEL,
+  StatusChip,
+} from "../../../components/ui/primitives";
 import { useAlert } from "../../../components/ui/AlertDialog";
 import { authedFetch, formatTime, useApi } from "../../../lib/useApi";
 import { useLiveReload } from "../../../lib/live";
@@ -58,19 +62,15 @@ import {
   rowUnit,
   type GroupBy,
 } from "../../../lib/attendanceGroups";
-import {
-  formatDate,
-  instantFromLocalTime,
-  timeInZone,
-  weekdayName,
-} from "../../../lib/dates";
+import { formatDate, weekdayName } from "../../../lib/dates";
 
 /**
  * §8.5 — the attendance table.
  *
- * Today's rows are correctable; older ones are not. The `editable` flag from the API
- * only decides whether the control is SHOWN — the edit_today_only RLS policy is what
- * actually refuses, so hiding the button is convenience rather than the control.
+ * A day inside the correction window can have its STATUS corrected — present, half day,
+ * absent or leave; older days cannot. The `editable` flag from the API only decides
+ * whether the control is SHOWN — the edit_recent_only RLS policy is what actually
+ * refuses, so hiding the button is convenience rather than the control.
  *
  * THE PERIOD IS IN THE URL-SHAPED QUERY, not in the component's head alone: the same
  * from/to the dashboard uses, so "March" means one thing across the console. The table
@@ -181,8 +181,9 @@ export default function AttendancePage() {
   const activeFilters =
     (employeeIds.size > 0 ? 1 : 0) + (statuses.size > 0 ? 1 : 0);
 
-  const [editing, setEditing] = useState<AttendanceRow | null>(null);
-  /** Which day's reason is being written. Separate from `editing` — see ReasonDrawer. */
+  /** Which day's status is being corrected. */
+  const [correcting, setCorrecting] = useState<AttendanceRow | null>(null);
+  /** Which day's reason is being written. Separate from `correcting` — see ReasonDrawer. */
   const [explaining, setExplaining] = useState<AttendanceRow | null>(null);
 
   /**
@@ -410,7 +411,10 @@ export default function AttendancePage() {
               ? `${formatDate(data.period.from)}, ${weekdayName(data.period.from)}`
               : `${formatDate(data.period.from)} to ${formatDate(data.period.to)}`}
           </span>
-          . Only today can be corrected — earlier days are permanent.
+          {/* It read "Only today can be corrected", which stopped being true when the
+              window widened to 45 days. */}
+          . A day&rsquo;s status can be corrected for {CORRECTION_WINDOW_DAYS} days
+          — earlier days are permanent.
         </p>
       </header>
 
@@ -562,7 +566,7 @@ export default function AttendancePage() {
         rows={rows}
         groups={groups}
         formatTime={(iso) => formatTime(iso, data.timezone)}
-        onCorrect={setEditing}
+        onCorrect={setCorrecting}
         onInspect={inspect}
         onReason={setExplaining}
         /*
@@ -593,22 +597,18 @@ export default function AttendancePage() {
         }}
       />
 
-      <EditDrawer
+      <CorrectDrawer
         /*
-         * Keyed on the row so the drawer REMOUNTS per correction. Its check-in field is
-         * seeded from the row it opens on, and a `useState` initialiser runs once per
-         * mount — without this the second correction of a session opens holding the
-         * first one's time, which is the worst possible default for this particular
-         * form.
+         * Keyed on the row so the drawer REMOUNTS per day. Its reason lives in a
+         * `useState`, and without this the second correction of a session opens holding
+         * the first one's sentence — one employee's excuse pre-filled against another,
+         * on a form whose buttons make it permanent.
          */
-        key={editing?.id ?? "none"}
-        row={editing}
-        // The row's times are instants; the field and the fix are wall-clock in the
-        // company's zone. Nothing here may fall back to the browser's.
-        timezone={data?.timezone ?? "UTC"}
-        onClose={() => setEditing(null)}
+        key={correcting?.id ?? "none"}
+        row={correcting}
+        onClose={() => setCorrecting(null)}
         onSaved={() => {
-          setEditing(null);
+          setCorrecting(null);
           reload();
         }}
       />
@@ -780,92 +780,152 @@ function ReasonDrawer({
   );
 }
 
-function EditDrawer({
+/**
+ * What a day can be corrected TO, in the colour each status wears everywhere else in the
+ * console: the button and the chip it produces are the same statement.
+ *
+ * LEAVE IS TWO BUTTONS, NOT ONE WITH A PICKER. "Leave" alone is a day payroll cannot
+ * price — only paid leave earns a day — so the question would have to be asked anyway,
+ * and asking it as a second step means the first press of Leave does nothing visible.
+ */
+const CORRECTIONS = [
+  {
+    key: "present",
+    label: "Present",
+    variant: "success",
+    body: { status: "present" },
+    words: "present",
+  },
+  {
+    key: "half_day",
+    label: "Half day",
+    variant: "warn",
+    body: { status: "half_day" },
+    words: "a half day",
+  },
+  {
+    key: "absent",
+    label: "Absent",
+    // The danger red — an absence is a day's pay, and the button should look like it.
+    variant: "leave",
+    body: { status: "absent" },
+    words: "absent",
+  },
+  {
+    key: "leave_paid",
+    label: "Paid leave",
+    variant: "secondary",
+    body: { status: "leave", leaveType: "paid" },
+    words: "paid leave",
+  },
+  {
+    key: "leave_unpaid",
+    label: "Unpaid leave",
+    variant: "secondary",
+    body: { status: "leave", leaveType: "unpaid" },
+    words: "unpaid leave",
+  },
+] as const;
+
+type Correction = (typeof CORRECTIONS)[number];
+
+/**
+ * Is this button what the day ALREADY says?
+ *
+ * Read off the row, never assumed — the same comparison the server makes before it will
+ * accept a correction. Leave matches on its KIND as well: a paid-leave day can still be
+ * corrected to unpaid, because that is a day's pay and not the same thing at all. A leave
+ * day whose kind is unknown (or 'sick') matches neither, so both stay on.
+ */
+function isCurrent(row: AttendanceRow, choice: Correction): boolean {
+  if (row.dayStatus !== choice.body.status) return false;
+  return "leaveType" in choice.body ? row.leaveType === choice.body.leaveType : true;
+}
+
+/**
+ * Correcting what a day COUNTS as — a reason, and one button per answer.
+ *
+ * IT USED TO BE A CHECK-IN TIME FIELD. To forgive a half day an owner had to type an
+ * arrival that never happened — 09:00 for somebody who walked in at 13:50 from a
+ * client's site — so the record ended up wrong about WHEN in order to be right about
+ * WHETHER. This asks for the conclusion and leaves the times exactly as the phone
+ * recorded them.
+ *
+ * THE BUTTONS ARE THE SUBMIT, each one its own answer, rather than a picker and a Save.
+ * One press is safe here for two reasons: the reason is required first, so nothing can
+ * be sent by a stray tap on an empty form; and a wrong answer is no longer permanent —
+ * the day can be corrected again, and the row will say it was.
+ */
+function CorrectDrawer({
   row,
-  timezone,
   onClose,
   onSaved,
 }: {
   row: AttendanceRow | null;
-  /** The company's zone. The field is wall-clock in it, and so is what gets sent. */
-  timezone: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  /**
-   * Seeded from the row, so the box opens showing the time it is about to change.
-   *
-   * It opened EMPTY, which meant an owner shaving two minutes off a check-in had to
-   * read the value off the row behind the drawer and retype it — for a field where the
-   * correct answer is almost always "what is there now, slightly different".
-   *
-   * The initialiser runs once per mount, which is why the caller keys this component on
-   * the row id. Correct here and nowhere else: keying the inner <form> (which is what
-   * the code did) remounts the DOM but not the state that feeds it.
-   */
-  const [firstIn, setFirstIn] = useState(() =>
-    row ? timeInZone(row.firstIn, timezone) : "",
-  );
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
   const alert = useAlert();
 
-  const key = row?.id ?? "";
+  const current = row ? CORRECTIONS.find((choice) => isCurrent(row, choice)) : undefined;
 
-  const submit = async (event: React.FormEvent) => {
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!row) return;
+
+    /*
+     * WHICH BUTTON WAS PRESSED, from the submit event itself. Each one is a real submit
+     * button, so the browser has already refused an empty reason before this runs — the
+     * same required-field message every other form in the console shows.
+     */
+    const pressed = (event.nativeEvent as SubmitEvent).submitter;
+    const choice = CORRECTIONS.find(
+      (candidate) => candidate.key === (pressed as HTMLButtonElement | null)?.value,
+    );
+    if (!choice) return;
+
     setSaving(true);
     /*
-     * The refusal here comes from the DATABASE, not the form: `edit_today_only` means
-     * a correction to any day but today matches no rows. That is the message worth
-     * showing, so it is passed through rather than replaced.
+     * A refusal here is worth showing as the server worded it: "already recorded as
+     * present", or the correction window having closed — the last of which comes from
+     * the DATABASE (edit_recent_only), not from anything this form checks.
      */
     await alert.run(async () => {
-      const result = await authedFetch<{ dayStatus: string | null }>(
-        `/owner/attendance/${row.id}`,
-        {
-          method: "PATCH",
-          body: {
-            /*
-             * THE DAY COMES FROM THE ROW, the time from the field.
-             *
-             * `new Date(firstIn)` used to do this off a datetime-local value, which
-             * parses in the BROWSER'S zone — so an owner travelling, or a laptop set to
-             * the wrong region, silently moved every punch they corrected by the offset
-             * between their device and the office. The row's own work_date and the
-             * company's zone are the only two facts that should decide this instant,
-             * and neither of them is on the device.
-             */
-            firstIn: instantFromLocalTime(row.workDate, firstIn, timezone),
-            reason,
-          },
-        },
-      );
+      await authedFetch(`/owner/attendance/${row.id}/status`, {
+        method: "POST",
+        body: { ...choice.body, reason },
+      });
       onSaved();
-
-      /*
-       * SAY WHAT THE CORRECTION DID TO THE DAY, not just that it saved.
-       *
-       * Moving a check-in re-runs the company's rules over the day, so the same edit
-       * can leave the standing alone or turn a half day into a present one — and that
-       * second outcome is the reason most corrections are made at all. The owner should
-       * not have to find the row again and read its chip to learn whether the thing
-       * they were trying to fix is fixed.
-       */
-      const status = result.dayStatus;
       alert.show({
         tone: "success",
         title: "Correction saved",
-        message:
-          status && status in DAY_STATUS_LABEL
-            ? `${row.name} is now recorded as ${DAY_STATUS_LABEL[
-                status as DayStatus
-              ].toLowerCase()} for this day.`
-            : "The times have been corrected.",
+        message: `${row.name} is now recorded as ${choice.words} for ${formatDate(row.workDate)}.`,
       });
     });
     setSaving(false);
+  };
+
+  /** One answer. Off while saving, and off for good when it is what the day already says. */
+  const answer = (choice: Correction) => {
+    const same = row !== null && isCurrent(row, choice);
+    return (
+      <Button
+        key={choice.key}
+        type="submit"
+        name="status"
+        value={choice.key}
+        variant={choice.variant}
+        block
+        disabled={saving || same}
+        disabledReason={
+          same ? `This day is already recorded as ${choice.words}.` : "Saving…"
+        }
+      >
+        {choice.label}
+      </Button>
+    );
   };
 
   return (
@@ -874,81 +934,83 @@ function EditDrawer({
       onClose={onClose}
       title={row ? `Correct ${row.name}` : ""}
       footer={
-        <div className="flex gap-2">
-          <Button variant="secondary" className="flex-1" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            form={`correct-${key}`}
-            className="flex-1"
-            disabled={saving}
-            disabledReason="Saving…"
-          >
-            {saving ? "Saving…" : "Save correction"}
-          </Button>
-        </div>
+        <Button variant="secondary" block onClick={onClose}>
+          Cancel
+        </Button>
       }
     >
       {row && (
-        <form
-          id={`correct-${key}`}
-          key={key}
-          onSubmit={submit}
-          className="space-y-4"
-        >
+        <form onSubmit={submit} className="space-y-4">
           <p className="tnum text-body text-ink2">
             {formatDate(row.workDate)} · {weekdayName(row.workDate)}
           </p>
 
-          <label className="block">
-            <span className="mb-1 block text-label font-medium text-ink2">
-              Check-in time
-            </span>
-            {/*
-              TIME ONLY, and pre-filled with what the row currently says.
-
-              It was a `datetime-local`, empty. Two problems, and the empty one was the
-              smaller: an owner correcting 12:16 to 12:14 had to retype the whole
-              date-and-time from scratch, having just read the value they were about to
-              re-enter off the row behind the drawer.
-
-              The date being editable at all was the real fault. Nothing good is on the
-              other side of it — moving a punch to another day is not a correction, and
-              `edit_today_only` refuses it anyway, so the only thing the date control
-              could produce was a 403 explaining that the thing it just let you do is not
-              allowed. The day comes from the row now and cannot be typed.
-            */}
-            <input
-              type="time"
-              required
-              value={firstIn}
-              onChange={(event) => setFirstIn(event.target.value)}
-              className="h-11 w-full border border-line bg-raised px-3 text-body text-ink"
-            />
-            <span className="mt-1 block text-label text-ink3">
-              On {formatDate(row.workDate)}. Only the time can be changed.
-            </span>
-          </label>
+          {/*
+            READ FIRST, STATED FIRST. Everything below is a change away from this line,
+            and it is drawn as the chip the table draws so the owner can check it against
+            the row they pressed Correct on.
+          */}
+          <p className="flex flex-wrap items-center gap-2 text-label text-ink3">
+            <span>Recorded as</span>
+            {row.dayStatus in DAY_STATUS_LABEL ? (
+              <StatusChip status={row.dayStatus as DayStatus} />
+            ) : (
+              <span>{row.dayStatus}</span>
+            )}
+            {row.dayStatus === "leave" && row.leaveType && (
+              <span>({row.leaveType})</span>
+            )}
+          </p>
 
           <label className="block">
             <span className="mb-1 block text-label font-medium text-ink2">
               Reason
             </span>
-            <input
+            {/* A textarea, as the day's own reason is: half of these are a sentence
+                rather than two words. It also means Enter starts a new line instead of
+                submitting the form through whichever button happens to come first. */}
+            <textarea
               required
               minLength={3}
+              maxLength={500}
+              rows={3}
               value={reason}
               onChange={(event) => setReason(event.target.value)}
-              placeholder="Why is this being corrected?"
-              className="h-11 w-full border border-line bg-raised px-3 text-body text-ink"
+              placeholder="Why is this day being corrected?"
+              className="w-full border border-line bg-raised px-3 py-2 text-body text-ink"
             />
             <span className="mt-1 block text-label text-ink3">
               Required, permanent, and visible to the employee.
             </span>
           </label>
+
+          <fieldset className="space-y-2">
+            <legend className="mb-1 text-label font-medium text-ink2">
+              Correct this day to
+            </legend>
+            <div className="grid grid-cols-3 gap-2">
+              {CORRECTIONS.slice(0, 3).map(answer)}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {CORRECTIONS.slice(3).map(answer)}
+            </div>
+          </fieldset>
+
+          {/* §9 — a button that is off always says why, in words and not only on hover. */}
+          {current && (
+            <p className="text-label text-ink3">
+              &ldquo;{current.label}&rdquo; is switched off because that is what this
+              day already says.
+            </p>
+          )}
+
+          <p className="text-label text-ink3">
+            The check-in and check-out times stay exactly as recorded. Only what the
+            day counts as changes.
+          </p>
         </form>
       )}
     </Drawer>
   );
 }
+

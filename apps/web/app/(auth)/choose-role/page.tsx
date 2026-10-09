@@ -82,6 +82,32 @@ export default function ChooseRolePage() {
           </div>
         ))}
       </div>
+
+      {/*
+        THE THIRD WAY IN, and until this it had no door. The staff console sign-in
+        (/delegate/login) is for an account the owner created so somebody else can look
+        at the company's records, and the only way to reach it was to be told the URL —
+        the Permissions screen literally prints it for the owner to pass on.
+
+        A ROW, NOT A THIRD CARD. The two cards above are a choice between kinds of
+        ACCOUNT TO CREATE, and this is neither: nobody signs up as one of these, the
+        owner makes them. So it sits under the fork as the sign-in it is, with no
+        "Create an account" beside it to mislead.
+      */}
+      <div className="mt-6 flex flex-col gap-4 rounded-card border border-line bg-raised p-6 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="font-display text-xl font-bold uppercase tracking-wide text-brand-ink">
+            The owner set up a viewing account for me
+          </h2>
+          <p className="mt-1 text-body leading-relaxed text-ink2">
+            Sign in with your email and the password your employer gave you, to view
+            the company’s records.
+          </p>
+        </div>
+        <Link href="/delegate/login" className="btn btn-secondary shrink-0">
+          Designate Owner
+        </Link>
+      </div>
       </div>
     </div>
   );

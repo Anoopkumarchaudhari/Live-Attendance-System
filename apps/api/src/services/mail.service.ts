@@ -70,14 +70,15 @@ export function otpMessage(code: string, purpose: string, appName: string) {
  */
 export function delegateSignInMessage(
   name: string,
-  username: string,
+  /** The address the account signs in with — what the owner sees on Permissions. */
+  email: string,
   device: string,
   appName = 'LiveAttendance',
 ) {
   return {
     subject: `${name} signed in to your ${appName} console`,
     text:
-      `${name} (${username}) just signed in to your ${appName} console.
+      `${name} (${email}) just signed in to your ${appName} console.
 
 ` +
       `Device: ${device}

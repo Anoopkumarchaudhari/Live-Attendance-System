@@ -130,6 +130,42 @@ describe('attendanceCsv', () => {
   });
 
   /**
+   * A DAY WHOSE STATUS WAS CORRECTED SAYS SO IN THE FILE. "Status" shows what the day
+   * counts as now, so without the columns the export shows a full day over a 01:50 PM
+   * arrival and nothing to say a person decided that — the one difference a
+   * reconciliation is looking for.
+   */
+  it('exports who corrected a status, what it was before, and why', () => {
+    const corrected = {
+      ...row,
+      dayStatus: 'present',
+      edited: null,
+      statusCorrection: {
+        by: 'Jayant Bhola',
+        from: 'absent',
+        reason: 'client visit all morning',
+      },
+    };
+    const [header, line] = attendanceCsv([corrected], {
+      withEmployee: false,
+      formatTime,
+    }).split('\r\n');
+    expect(header).toContain('Status corrected by,Status was,Status correction reason');
+    expect(line).toContain('Jayant Bhola,Absent,client visit all morning');
+  });
+
+  it('names the employer when the owner is not somebody the exporter can read', () => {
+    const corrected = {
+      ...row,
+      statusCorrection: { by: null, from: 'half_day', reason: 'site work' },
+    };
+    const line = attendanceCsv([corrected], { withEmployee: false, formatTime }).split(
+      '\r\n',
+    )[1];
+    expect(line).toContain('employer,Half day,site work');
+  });
+
+  /**
    * OVERTIME IS TWO COLUMNS, and the pair is the point: a file that folded "worked" and
    * "agreed to" into one number would either overstate the wage bill or hide work people
    * actually did, depending on which meaning it picked.

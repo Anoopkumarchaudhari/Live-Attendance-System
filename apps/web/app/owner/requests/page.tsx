@@ -6,6 +6,7 @@ import { authedFetch, useApi } from '../../../lib/useApi';
 import { useLiveReload } from '../../../lib/live';
 import { formatDate } from '../../../lib/dates';
 import { Card } from '../../../components/ui/primitives';
+import { Segmented } from '../../../components/ui/Segmented';
 
 /**
  * §8.4 / §9 — the one place an owner answers people.
@@ -19,6 +20,11 @@ import { Card } from '../../../components/ui/primitives';
  * the day flips to `leave` on both calendars, which is why the API reports back how
  * many days it marked (week-offs and holidays are skipped, so it can be fewer than
  * the range).
+ *
+ * EVERY QUEUE KEEPS ITS HISTORY, under the people still waiting. A request used to
+ * leave the screen the moment it was answered — entirely, for a join request — so there
+ * was no way to see who had been let in last week or to check that the person turned
+ * away on Monday was the one meant. See DecidedHistory.
  */
 
 interface Pending {
@@ -29,6 +35,21 @@ interface Pending {
   addressState: string | null;
   addressDistrict: string | null;
   addressFull: string | null;
+}
+
+/** A join request that has been answered — see /owner/employees/decisions. */
+interface JoinDecision {
+  id: string;
+  name: string;
+  email: string;
+  /** Issued on approval, so null on every rejection. */
+  employeeCode: string | null;
+  status: 'approved' | 'rejected';
+  requestedAt: string;
+  decidedAt: string;
+  decidedByName: string | null;
+  /** Why, for a rejection. */
+  reason: string | null;
 }
 
 interface LeaveRequest {
@@ -63,13 +84,188 @@ interface PhotoRequest {
   status: 'pending' | 'approved' | 'rejected' | 'used';
   reason: string | null;
   decidedByName: string | null;
+  decidedAt: string | null;
   decisionNote: string | null;
   usedAt: string | null;
   createdAt: string;
 }
 
+/** What a leave type is called on screen. The API's word is the enum's. */
+const LEAVE_TYPE: Record<string, string> = {
+  paid: 'Paid leave',
+  unpaid: 'Unpaid leave',
+  sick: 'Sick leave',
+};
+
+/** The day part of an instant, for formatDate — these lists are read by date, not minute. */
+const dayOf = (iso: string) => formatDate(iso.slice(0, 10));
+
+type Verdict = 'approved' | 'rejected';
+type HistoryFilter = 'all' | Verdict;
+
+/** How many answered requests a history shows before it folds away. */
+const HISTORY_PREVIEW = 5;
+
+/**
+ * "Already decided" — the answered half of a queue, under the half still waiting.
+ *
+ * ONE COMPONENT FOR ALL THREE QUEUES, because the three histories are the same list
+ * with different rows: who, what they asked for, what the answer was and who gave it.
+ * Written three times they had already drifted — leave and photos had a history, joins
+ * had none, and neither of the two showed what the employee had actually said.
+ *
+ * ALWAYS DRAWN, even when empty. A heading that only appears once something has been
+ * decided cannot be looked FOR: an owner who has never rejected a photo has no way to
+ * know this is where one would be. An empty history says so in a sentence instead.
+ *
+ * ALL / APPROVED / REJECTED, with the counts on the control. "Who have I turned away"
+ * and "who did I let in" are two different questions asked of the same list, and the
+ * counts answer the commonest one — how many — without pressing anything.
+ *
+ * IT FOLDS AT FIVE. This screen is for the people waiting; the history is underneath
+ * so it can be consulted, not so it can push the next queue off the bottom of the
+ * window. A company's whole roster was "approved" at some point.
+ */
+function DecidedHistory<T extends { id: string }>({
+  rows,
+  verdictOf,
+  empty,
+  cap,
+  children,
+}: {
+  rows: readonly T[];
+  verdictOf: (row: T) => Verdict;
+  /** What to say when nothing has been decided yet. */
+  empty: string;
+  /** The most rows the server sends, where it limits them — so the list can say so. */
+  cap?: number;
+  children: (row: T) => React.ReactNode;
+}) {
+  const [filter, setFilter] = useState<HistoryFilter>('all');
+  const [expanded, setExpanded] = useState(false);
+
+  const approved = rows.filter((row) => verdictOf(row) === 'approved').length;
+  const rejected = rows.length - approved;
+  const matching = filter === 'all' ? rows : rows.filter((row) => verdictOf(row) === filter);
+  const visible = expanded ? matching : matching.slice(0, HISTORY_PREVIEW);
+
+  return (
+    <section className="mt-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-2">
+        <h3 className="font-display text-label font-semibold uppercase tracking-wide text-ink2">
+          Already decided
+        </h3>
+        {rows.length > 0 && (
+          <Segmented<HistoryFilter>
+            label="Which decisions to show"
+            value={filter}
+            onChange={(next) => {
+              setFilter(next);
+              // A fresh filter starts folded: "Show all 40" was an answer about the
+              // list that was on screen, not the one that has just replaced it.
+              setExpanded(false);
+            }}
+            options={[
+              { value: 'all', label: `All ${rows.length}` },
+              { value: 'approved', label: `Approved ${approved}` },
+              { value: 'rejected', label: `Rejected ${rejected}` },
+            ]}
+          />
+        )}
+      </div>
+
+      {rows.length === 0 ? (
+        <p className="py-3 text-body text-ink3">{empty}</p>
+      ) : matching.length === 0 ? (
+        <p className="py-3 text-body text-ink3">
+          None {filter === 'approved' ? 'approved' : 'rejected'} yet.
+        </p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {visible.map((row) => (
+            <li key={row.id} className="flex flex-wrap items-start justify-between gap-3 py-3">
+              {children(row)}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {matching.length > HISTORY_PREVIEW && (
+        <button
+          type="button"
+          onClick={() => setExpanded((was) => !was)}
+          aria-expanded={expanded}
+          className="btn btn-ghost btn-sm mt-1"
+        >
+          {expanded ? 'Show fewer' : `Show all ${matching.length}`}
+        </button>
+      )}
+
+      {cap !== undefined && rows.length >= cap && (
+        <p className="mt-2 text-label text-ink3">
+          The newest {cap} decisions are listed here.
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** The answer, and who gave it. Green or red WITH a mark, per §4's accessibility rule. */
+function VerdictPill({
+  verdict,
+  label,
+  by,
+}: {
+  verdict: Verdict;
+  /** The word on the pill, where it is not simply the verdict — "photo taken". */
+  label?: string;
+  by: string | null;
+}) {
+  return (
+    <span
+      className={`shrink-0 rounded-pill border border-line px-2 py-0.5 text-label font-medium ${
+        verdict === 'approved' ? 'bg-present-soft/18 text-present' : 'bg-leave-soft/18 text-leave'
+      }`}
+    >
+      <span aria-hidden="true">{verdict === 'approved' ? '✓' : '✕'}</span> {label ?? verdict}
+      {by ? ` · ${by}` : ''}
+    </span>
+  );
+}
+
+/**
+ * One sentence on a history row, LABELLED WITH WHOSE IT IS.
+ *
+ * A decided request can carry two: what the employee wrote when they asked, and what
+ * they were told when it was answered. The leave history used to print only the second,
+ * bare — so "ok" and "no you need to come to the office" read as the request rather
+ * than the reply, and the reason the person had actually given was nowhere on the page.
+ * With both on the row, saying who said which is what keeps them from being read as one
+ * voice.
+ */
+function Said({
+  who,
+  quoted = false,
+  children,
+}: {
+  who: string;
+  /** The employee's own words are quoted; a reply is the company's and is not. */
+  quoted?: boolean;
+  children: string;
+}) {
+  return (
+    <p className="mt-1 text-label text-ink2">
+      <span className="mr-1.5 inline-block rounded-pill bg-raised px-1.5 py-0.5 align-middle uppercase tracking-[0.04em] text-ink3">
+        {who}
+      </span>
+      {quoted ? <span className="italic">&ldquo;{children}&rdquo;</span> : children}
+    </p>
+  );
+}
+
 export default function RequestsPage() {
   const joins = useApi<{ pending: Pending[] }>('/owner/employees/pending');
+  const joinHistory = useApi<{ decided: JoinDecision[] }>('/owner/employees/decisions');
   const leave = useApi<{ requests: LeaveRequest[] }>('/owner/leave');
   const photos = useApi<{ requests: PhotoRequest[] }>('/owner/photo-requests');
 
@@ -81,6 +277,7 @@ export default function RequestsPage() {
    */
   useLiveReload(() => {
     joins.reload();
+    joinHistory.reload();
     leave.reload();
     photos.reload();
   }, ['requests']);
@@ -123,6 +320,8 @@ export default function RequestsPage() {
           : `${person.name}’s request was rejected.`,
       );
       joins.reload();
+      // The person has just moved from one list to the other.
+      joinHistory.reload();
     });
 
   const decideLeave = (request: LeaveRequest, status: 'approved' | 'rejected') =>
@@ -261,6 +460,47 @@ export default function RequestsPage() {
             ))}
           </ul>
         )}
+
+        {/*
+          WHO WAS LET IN, AND WHO WAS TURNED AWAY. This card had no history at all: an
+          answered request simply left the screen, and the only record that somebody
+          had been rejected was a row in the audit trail.
+        */}
+        {joinHistory.error && (
+          <p role="alert" className="mt-4 text-body text-leave">
+            {joinHistory.error}
+          </p>
+        )}
+        {joinHistory.data && (
+          <DecidedHistory
+            rows={joinHistory.data.decided}
+            verdictOf={(person) => person.status}
+            empty="Nobody has been approved or rejected yet."
+            cap={200}
+          >
+            {(person) => (
+              <>
+                <div className="min-w-0">
+                  <p>
+                    <span className="text-body font-medium text-ink">{person.name}</span>
+                    {person.employeeCode && (
+                      <span className="ml-2 font-mono text-mono text-ink3">
+                        {person.employeeCode}
+                      </span>
+                    )}
+                  </p>
+                  <p className="break-all text-label text-ink3">{person.email}</p>
+                  <p className="tnum mt-1 text-label text-ink3">
+                    Asked {dayOf(person.requestedAt)} · {person.status}{' '}
+                    {dayOf(person.decidedAt)}
+                  </p>
+                  {person.reason && <Said who="Reason">{person.reason}</Said>}
+                </div>
+                <VerdictPill verdict={person.status} by={person.decidedByName} />
+              </>
+            )}
+          </DecidedHistory>
+        )}
       </Card>
 
       {/* ---- leave ------------------------------------------------------ */}
@@ -353,41 +593,52 @@ export default function RequestsPage() {
           </ul>
         )}
 
-        {decidedLeave.length > 0 && (
-          <>
-            <h3 className="mt-6 border-b border-line pb-2 font-display text-label font-semibold uppercase tracking-wide text-ink2">
-              Already decided
-            </h3>
-            <ul className="divide-y divide-line">
-              {decidedLeave.map((request) => (
-                <li key={request.id} className="flex flex-wrap items-baseline justify-between gap-3 py-3">
+        {leave.data && (
+          <DecidedHistory
+            rows={decidedLeave}
+            verdictOf={(request) => (request.status === 'approved' ? 'approved' : 'rejected')}
+            empty="No leave has been approved or rejected yet."
+          >
+            {(request) => {
+              const days = dayCount(request.fromDate, request.toDate);
+              return (
+                <>
                   <div className="min-w-0">
-                    <span className="text-body font-medium text-ink">{request.name}</span>
-                    <span className="tnum ml-2 text-body text-ink3">
-                      {formatDate(request.fromDate)} → {formatDate(request.toDate)}
-                    </span>
-                    {request.decisionNote && (
-                      <span className="block text-label text-ink3">{request.decisionNote}</span>
+                    <p>
+                      <span className="text-body font-medium text-ink">{request.name}</span>
+                      <span className="tnum ml-2 text-body text-ink3">
+                        {formatDate(request.fromDate)} → {formatDate(request.toDate)} ·{' '}
+                        {days} day{days === 1 ? '' : 's'}
+                      </span>
+                    </p>
+                    {/*
+                      PAID OR UNPAID, on the row. It is the one fact about a leave day
+                      that reaches the payslip, and the history used to leave it out —
+                      so "was that Thursday paid?" meant opening Salary to find out.
+                    */}
+                    <p className="mt-1 font-mono text-label uppercase tracking-[0.08em] text-ink3">
+                      {LEAVE_TYPE[request.leaveType] ?? `${request.leaveType} leave`}
+                      {request.decidedAt ? ` · decided ${dayOf(request.decidedAt)}` : ''}
+                    </p>
+                    {request.reason ? (
+                      <Said who="Employee said" quoted>
+                        {request.reason}
+                      </Said>
+                    ) : (
+                      // Said, rather than left blank: an empty line under a name reads
+                      // as the reason having failed to load.
+                      <p className="mt-1 text-label text-ink3">No reason was given.</p>
                     )}
+                    {request.decisionNote && <Said who="Reply">{request.decisionNote}</Said>}
                   </div>
-                  <span
-                    className={`shrink-0 rounded-pill border border-line px-2 py-0.5 text-label font-medium ${
-                      request.status === 'approved'
-                        ? 'bg-present-soft/18 text-present'
-                        : 'bg-leave-soft/18 text-leave'
-                    }`}
-                  >
-                    {/* A letter alongside the colour, per §4's accessibility rule. */}
-                    <span aria-hidden="true">
-                      {request.status === 'approved' ? '✓' : '✕'}
-                    </span>{' '}
-                    {request.status}
-                    {request.decidedByName ? ` · ${request.decidedByName}` : ''}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </>
+                  <VerdictPill
+                    verdict={request.status === 'approved' ? 'approved' : 'rejected'}
+                    by={request.decidedByName}
+                  />
+                </>
+              );
+            }}
+          </DecidedHistory>
         )}
       </Card>
 
@@ -502,48 +753,51 @@ export default function RequestsPage() {
           </ul>
         )}
 
-        {decidedPhotos.length > 0 && (
-          <>
-            <h3 className="mt-6 border-b border-line pb-2 font-display text-label font-semibold uppercase tracking-wide text-ink2">
-              Already decided
-            </h3>
-            <ul className="divide-y divide-line">
-              {decidedPhotos.map((request) => (
-                <li
-                  key={request.id}
-                  className="flex flex-wrap items-baseline justify-between gap-3 py-3"
-                >
-                  <div className="min-w-0">
+        {/*
+          The history was here already, but only once something had been decided — so
+          with nothing decided yet there was no sign that this is where a rejection or
+          an approval would be kept. It is always drawn now, and says so when empty.
+        */}
+        {photos.data && (
+          <DecidedHistory
+            rows={decidedPhotos}
+            // 'used' is an approval that has been spent — the photo was taken — so it
+            // counts with the approvals, and the pill says which of the two it is.
+            verdictOf={(request) => (request.status === 'rejected' ? 'rejected' : 'approved')}
+            empty="No photo update has been approved or rejected yet."
+            cap={200}
+          >
+            {(request) => (
+              <>
+                <div className="min-w-0">
+                  <p>
                     <span className="text-body font-medium text-ink">{request.name}</span>
-                    <span className="tnum ml-2 text-body text-ink3">
-                      {formatDate(request.createdAt.slice(0, 10))}
-                    </span>
-                    {request.decisionNote && (
-                      <span className="block text-label text-ink3">
-                        {request.decisionNote}
+                    {request.employeeCode && (
+                      <span className="ml-2 font-mono text-mono text-ink3">
+                        {request.employeeCode}
                       </span>
                     )}
-                  </div>
-                  <span
-                    className={`shrink-0 rounded-pill border border-line px-2 py-0.5 text-label font-medium ${
-                      request.status === 'rejected'
-                        ? 'bg-leave-soft/18 text-leave'
-                        : 'bg-present-soft/18 text-present'
-                    }`}
-                  >
-                    {/* A letter alongside the colour, per §4's accessibility rule.
-                        'used' is its own state on purpose: an approval that has been
-                        spent is not one still standing open. */}
-                    <span aria-hidden="true">
-                      {request.status === 'rejected' ? '✕' : '✓'}
-                    </span>{' '}
-                    {request.status === 'used' ? 'photo taken' : request.status}
-                    {request.decidedByName ? ` · ${request.decidedByName}` : ''}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          </>
+                  </p>
+                  <p className="tnum mt-1 text-label text-ink3">
+                    Asked {dayOf(request.createdAt)}
+                    {request.decidedAt ? ` · decided ${dayOf(request.decidedAt)}` : ''}
+                    {request.usedAt ? ` · new photo taken ${dayOf(request.usedAt)}` : ''}
+                  </p>
+                  {request.reason && (
+                    <Said who="Employee said" quoted>
+                      {request.reason}
+                    </Said>
+                  )}
+                  {request.decisionNote && <Said who="Reply">{request.decisionNote}</Said>}
+                </div>
+                <VerdictPill
+                  verdict={request.status === 'rejected' ? 'rejected' : 'approved'}
+                  {...(request.status === 'used' ? { label: 'approved · photo taken' } : {})}
+                  by={request.decidedByName}
+                />
+              </>
+            )}
+          </DecidedHistory>
         )}
       </Card>
     </div>

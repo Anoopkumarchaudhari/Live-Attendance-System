@@ -14,10 +14,12 @@ import { OtpInput } from '../../../../components/ui/OtpInput';
  * Sign-in for a delegate — an account that can read the owner console and change
  * nothing.
  *
- * USERNAME, NOT EMAIL, and no company code. The owner creates these accounts and hands
- * over a username; asking a supervisor to also memorise a company code to reach a screen
- * they are only allowed to look at is friction with nothing on the other side of it.
- * Usernames are unique across the whole platform to make that possible.
+ * EMAIL AND PASSWORD, and no company code — the same two things an owner and a member
+ * of staff type. It used to be a USERNAME, which had to be unique across every company
+ * on the platform to work without a code: "manager" went to whichever company asked
+ * first, and every owner after that was turned away. The address the owner entered for
+ * the account is unique to a person already, and they cannot have lost it — the code
+ * on the next step is sent there.
  *
  * THE SECOND FACTOR GOES TO THEM, and the owner is emailed that a sign-in happened. That
  * pairing is the point: no daily relaying of codes, and no sign-in the owner cannot see.
@@ -27,7 +29,7 @@ export default function DelegateLoginPage() {
   const alert = useAlert();
 
   const [stage, setStage] = useState<'credentials' | 'code'>('credentials');
-  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
   /**
@@ -44,7 +46,7 @@ export default function DelegateLoginPage() {
     await alert.run(async () => {
       const result = await apiFetch<{ mfaToken: string }>('/auth/login/delegate', {
         method: 'POST',
-        body: { username, password },
+        body: { email, password },
       });
       setMfaToken(result.mfaToken);
       setStage('code');
@@ -58,7 +60,7 @@ export default function DelegateLoginPage() {
     await alert.run(async () => {
       const result = await apiFetch<{ accessToken: string }>(
         '/auth/login/delegate/verify',
-        { method: 'POST', body: { username, code, mfaToken } },
+        { method: 'POST', body: { email, code, mfaToken } },
       );
       /*
        * Held in memory, exactly as the other consoles hold theirs — never in
@@ -110,12 +112,14 @@ export default function DelegateLoginPage() {
     >
       <form onSubmit={submitCredentials} className="space-y-5">
         <Field
-          label="Username"
-          value={username}
-          onChange={setUsername}
+          label="Email"
+          type="email"
+          value={email}
+          onChange={setEmail}
           required
-          autoComplete="username"
-          hint="The username your employer gave you — not an email address."
+          autoComplete="email"
+          inputMode="email"
+          hint="The email address your employer set this account up with."
         />
         <Field
           label="Password"

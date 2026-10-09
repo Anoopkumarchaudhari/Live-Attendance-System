@@ -426,6 +426,125 @@ describe('§6.1 deriveDayStatus, in precedence order', () => {
     expect(result.dayStatus).toBe('absent');
     expect(result.workedMinutes).toBe(0);
   });
+
+  /**
+   * 0033 — the owner correcting what a day COUNTS as.
+   *
+   * It is an INPUT to derivation because the day is re-derived on every punch: a
+   * correction applied anywhere else is undone by the next check-out. These pin where it
+   * sits in the chain — above the clock and the leave request, below the calendar.
+   */
+  describe('a day whose status the owner corrected', () => {
+    it('is present however late the arrival, and still says how late', () => {
+      const result = deriveDayStatus({
+        workDate: '2026-07-29',
+        rules: RULES,
+        punches: [punch('in', '13:50')],
+        statusOverride: 'present',
+      });
+      expect(result.dayStatus).toBe('present');
+      // The correction changes what the day counts as, not when they walked in.
+      expect(result.isLate).toBe(true);
+      expect(result.lateByMinutes).toBe(275);
+    });
+
+    it('stays present when they then leave short of a full day', () => {
+      // THE CASE THE COLUMNS EXIST FOR: corrected at 14:00, checked out at 18:00.
+      // Uncorrected, this is an absence (13:50 is past the cutoff) and would be again on
+      // check-out.
+      const result = deriveDayStatus({
+        workDate: '2026-07-29',
+        rules: RULES,
+        punches: [punch('in', '13:50'), punch('out', '18:00')],
+        statusOverride: 'present',
+      });
+      expect(result.dayStatus).toBe('present');
+      expect(result.liveStatus).toBe('checked_out');
+      expect(result.workedMinutes).toBe(250);
+    });
+
+    it('is present with no punch at all', () => {
+      // A whole day at a client's site: nothing to punch, and not an absence.
+      const result = deriveDayStatus({
+        workDate: '2026-07-29',
+        rules: RULES,
+        punches: [],
+        statusOverride: 'present',
+      });
+      expect(result.dayStatus).toBe('present');
+      expect(result.isLate).toBe(false);
+    });
+
+    /**
+     * IT CUTS BOTH WAYS. A perfect day on the clock — 09:00 to 18:00 — is whatever the
+     * owner has said it is, and it goes on being that when the punches are read again.
+     */
+    it('can take a day DOWN as well as up', () => {
+      const punches = [punch('in', '09:00'), punch('out', '18:00')];
+      const day = (statusOverride: 'half_day' | 'absent') =>
+        deriveDayStatus({ workDate: '2026-07-29', rules: RULES, punches, statusOverride });
+
+      expect(day('half_day').dayStatus).toBe('half_day');
+      expect(day('absent').dayStatus).toBe('absent');
+      // The times are left exactly as they were recorded.
+      expect(day('absent').workedMinutes).toBe(540);
+      expect(day('absent').liveStatus).toBe('checked_out');
+    });
+
+    it('makes a day leave though nobody filed a request, and takes the card with it', () => {
+      const result = deriveDayStatus({
+        workDate: '2026-07-29',
+        rules: RULES,
+        punches: [punch('in', '09:00')],
+        statusOverride: 'leave',
+      });
+      expect(result.dayStatus).toBe('leave');
+      // 'leave' is a live status too — it is what removes the punch buttons.
+      expect(result.liveStatus).toBe('leave');
+    });
+
+    it('overrules an APPROVED leave request, and gives the card back', () => {
+      // The person came in after all. Left reading the request, the day would stay
+      // 'leave' and their punch card would stay locked behind a request the owner had
+      // just overruled.
+      const result = deriveDayStatus({
+        workDate: '2026-07-29',
+        rules: RULES,
+        punches: [punch('in', '09:00')],
+        leave: { status: 'approved', leaveType: 'paid' },
+        statusOverride: 'present',
+      });
+      expect(result.dayStatus).toBe('present');
+      expect(result.liveStatus).toBe('live');
+    });
+
+    it('still yields to a holiday and a week-off', () => {
+      // Those are the calendar, not a judgement about one person's day, so a
+      // correction does not outrank them — the same reason punches do not.
+      const corrected = { rules: RULES, punches: [], statusOverride: 'present' as const };
+      expect(
+        deriveDayStatus({ ...corrected, workDate: '2026-07-29', holiday: { name: 'Test' } })
+          .dayStatus,
+      ).toBe('holiday');
+      expect(deriveDayStatus({ ...corrected, workDate: '2026-08-02' }).dayStatus).toBe('weekend');
+    });
+
+    it('earns overtime on a present or half day, and on nothing else', () => {
+      // 13:30 to 23:00 is nine and a half hours. Uncorrected the day is an absence, and
+      // an absence earns nothing however long it ran.
+      const punches = [punch('in', '13:30'), punch('out', '23:00')];
+      const day = (statusOverride: 'present' | 'half_day' | 'absent' | 'leave' | null) =>
+        deriveDayStatus({ workDate: '2026-07-29', rules: RULES, punches, statusOverride });
+
+      expect(day(null).dayStatus).toBe('absent');
+      expect(day(null).overtimeMinutes).toBe(0);
+
+      expect(day('present').overtimeMinutes).toBe(60);
+      expect(day('half_day').overtimeMinutes).toBe(60);
+      expect(day('absent').overtimeMinutes).toBe(0);
+      expect(day('leave').overtimeMinutes).toBe(0);
+    });
+  });
 });
 
 describe('§6.2 the live-status machine', () => {

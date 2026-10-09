@@ -6,7 +6,7 @@ import { Button } from "../ui/primitives";
 import { useAlert } from "../ui/AlertDialog";
 import { apiFetch } from "../../lib/api";
 import { authedFetch } from "../../lib/useApi";
-import { RAIL_ICON, RAIL_ROW } from "./railRow";
+import { RAIL_ICON, RAIL_ROW, SHEET_ROW } from "./railRow";
 import { RevealToggle } from "../ui/Form";
 
 /**
@@ -138,9 +138,11 @@ export function ChangePasswordButton({
           compact
             ? "btn btn-ghost btn-sm btn-icon"
             : sheet
-              ? // The sheet's own row recipe, copied from the destination list it sits
+              ? // The sheet's own row recipe, shared with the destination list it sits
                 // under, so the account rows and the navigation rows scan as one list.
-                "flex min-h-[52px] w-full items-center gap-3 px-1 text-body text-ink"
+                // The width is spelled out because a <button> does not stretch the way
+                // a link in a list item does: 100% plus the recipe's two 8px overhangs.
+                `${SHEET_ROW} w-[calc(100%+1rem)] text-left text-ink`
               : `${RAIL_ROW} text-ink2 hover:bg-raised hover:text-ink`
         }
       >
@@ -153,7 +155,9 @@ export function ChangePasswordButton({
         <span className={compact || sheet ? undefined : RAIL_ICON}>
           <svg
             viewBox="0 0 20 20"
-            className="h-5 w-5 shrink-0 text-ink3"
+            // `group-hover` answers the sheet row's hover (SHEET_ROW is the group). In
+            // the rail there is no group above it, so the class simply never matches.
+            className="h-5 w-5 shrink-0 text-ink3 transition-colors duration-micro group-hover:text-brand-ink"
             fill="none"
             stroke="currentColor"
             strokeWidth={1.6}

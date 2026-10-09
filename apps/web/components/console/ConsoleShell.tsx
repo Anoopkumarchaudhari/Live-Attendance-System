@@ -129,7 +129,7 @@ const POLL_EVERY_WHEN_LIVE = 5;
 /**
  * What the header calls whoever is signed in.
  *
- * "Viewer" for a delegate rather than their username or "Delegate": the word has to answer
+ * "Viewer" for a delegate rather than their email or "Delegate": the word has to answer
  * "what can this account do to what I am looking at", and read-only is the answer. It is
  * also the word the schema uses (`role: 'viewer'`), so the screen and the RLS policies
  * that enforce it say the same thing.

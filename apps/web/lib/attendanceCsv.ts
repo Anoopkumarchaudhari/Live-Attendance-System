@@ -40,6 +40,12 @@ export interface ExportableAttendanceRow {
     newValue?: string | null;
     reason: string | null;
   } | null;
+  /** The owner correcting what the day counts as: from what, on whose word, and why. */
+  statusCorrection?: {
+    by: string | null;
+    from?: string | null;
+    reason: string | null;
+  } | null;
   reason?: { text: string; by: string } | null;
   /**
    * The employee's own account of arriving late, given at check-in.
@@ -107,6 +113,15 @@ export function attendanceCsv(
     'Original time',
     'Corrected time',
     'Correction reason',
+    /*
+     * Its own columns, not folded into the time correction's. "Status" above already
+     * shows what the day counts as NOW, so this is the only place the file says it was
+     * something else until a person decided otherwise — which is exactly what an
+     * accountant reconciling paid days against the punch times needs to filter on.
+     */
+    'Status corrected by',
+    'Status was',
+    'Status correction reason',
     'Day reason',
     'Late reason (employee)',
   ];
@@ -148,6 +163,14 @@ export function attendanceCsv(
     row.edited?.oldValue ? formatTime(row.edited.oldValue) : '',
     row.edited?.newValue ? formatTime(row.edited.newValue) : '',
     row.edited?.reason ?? '',
+    // 'employer' where the name was not the exporter's to read — an employee's own file.
+    // Never empty on a corrected row: the first column is what "was this one changed"
+    // filters on.
+    row.statusCorrection ? (row.statusCorrection.by ?? 'employer') : '',
+    row.statusCorrection?.from
+      ? (STATUS_WORD[row.statusCorrection.from] ?? row.statusCorrection.from)
+      : '',
+    row.statusCorrection?.reason ?? '',
     row.reason?.text ?? '',
     row.lateReason?.text ?? '',
   ]);

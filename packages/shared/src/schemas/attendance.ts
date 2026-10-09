@@ -209,6 +209,48 @@ export const AttendanceEditRequest = z.object({
 });
 
 /**
+ * The four things an owner can say a person's day counts as (migration 0033).
+ *
+ * ALSO THE DAYS THAT CAN BE CORRECTED AT ALL. A week-off and a holiday are missing from
+ * both ends on purpose: they are facts about the calendar, set for everybody at once on
+ * the Rules and Holidays screens, not a judgement about one person's day. Shared so the
+ * console offers Correct on exactly the rows the server will accept it for.
+ */
+export const CORRECTABLE_STATUSES = ['present', 'half_day', 'absent', 'leave'] as const;
+export type CorrectableStatus = (typeof CORRECTABLE_STATUSES)[number];
+
+/** Paid or unpaid — the one thing payroll needs to know about a leave day. */
+export const CORRECTION_LEAVE_TYPES = ['paid', 'unpaid'] as const;
+export type CorrectionLeaveType = (typeof CORRECTION_LEAVE_TYPES)[number];
+
+const CorrectionReason = z
+  .string()
+  .trim()
+  .min(3, 'Say why in a few words — a reason of one or two letters explains nothing.')
+  .max(500);
+
+/**
+ * The owner correcting what a day COUNTS as — not when anybody arrived.
+ *
+ * A discriminated union rather than an optional `leaveType`, for the reason
+ * AttendanceResolveRequest is one: "leave" with no type and "present, paid" are both
+ * nonsense a flat object would accept, and the first of them is a day payroll cannot
+ * price.
+ *
+ * Bound to the correction window by the same policy as AttendanceEditRequest.
+ */
+export const AttendanceStatusCorrectionRequest = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('present'), reason: CorrectionReason }),
+  z.object({ status: z.literal('half_day'), reason: CorrectionReason }),
+  z.object({ status: z.literal('absent'), reason: CorrectionReason }),
+  z.object({
+    status: z.literal('leave'),
+    leaveType: z.enum(CORRECTION_LEAVE_TYPES),
+    reason: CorrectionReason,
+  }),
+]);
+
+/**
  * Why a day looks the way it does — owner-only, and any date.
  *
  * NOT the same field as AttendanceEditRequest.reason above, and the difference is the
@@ -326,6 +368,7 @@ export type PunchRequest = z.infer<typeof PunchRequest>;
 export type PunchResponse = z.infer<typeof PunchResponse>;
 export type AttendanceRow = z.infer<typeof AttendanceRow>;
 export type AttendanceResolveRequest = z.infer<typeof AttendanceResolveRequest>;
+export type AttendanceStatusCorrectionRequest = z.infer<typeof AttendanceStatusCorrectionRequest>;
 export type CheckoutClaimAnswer = z.infer<typeof CheckoutClaimAnswer>;
 export type CheckoutClaimRow = z.infer<typeof CheckoutClaimRow>;
 export type CheckoutClaimDecision = z.infer<typeof CheckoutClaimDecision>;

@@ -131,7 +131,17 @@ export async function decideLeaveRequest(
                                  live_status, rules_snapshot)
          VALUES ($1, $2, $3, 'leave', 'leave', $4::jsonb)
          ON CONFLICT (company_id, user_id, work_date) DO UPDATE
-           SET day_status = 'leave', live_status = 'leave', updated_at = now()`,
+           SET day_status = 'leave', live_status = 'leave',
+               -- THE LATER DECISION WINS. An owner who corrected the 9th to absent and
+               -- then approves leave covering it has changed their mind, and the
+               -- correction (0033) has to go with it: left in place it would outrank
+               -- this request on the next re-derivation and quietly turn the day back
+               -- into an absence — and its leave type would go on deciding the pay.
+               -- The audit trail still has both.
+               status_override = NULL, status_override_leave_type = NULL,
+               status_override_from = NULL, status_override_reason = NULL,
+               status_override_by = NULL, status_override_at = NULL,
+               updated_at = now()`,
         [input.companyId, request.user_id, date, JSON.stringify(toRulesSnapshot(input.rules))],
       );
       daysMarked += 1;
