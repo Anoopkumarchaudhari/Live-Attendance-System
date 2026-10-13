@@ -1036,10 +1036,28 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     }
 
     if (row.locked_until && row.locked_until > new Date()) {
+      /*
+       * HOW LONG, AND WHAT ACTUALLY ENDS IT. This said "try again shortly, or ask the
+       * owner to reset this account" — and "shortly" is up to an hour, because the lock
+       * doubles with every further wrong password. Somebody typing the RIGHT password
+       * into a locked account got the same sentence each time and no way to tell that
+       * waiting was the fix, or for how long.
+       *
+       * It also names the one thing the owner can do, in the words on their screen:
+       * setting a new password clears the lock at once (see /owner/permissions/:id/password).
+       * "Reset this account" described nothing they could find.
+       */
+      const minutes = Math.max(
+        1,
+        Math.ceil((row.locked_until.getTime() - Date.now()) / 60_000),
+      );
       throw new AppError(
         423,
         'ACCOUNT_LOCKED',
-        'Too many failed attempts. Try again shortly, or ask the owner to reset this account.',
+        `Too many wrong passwords, so this account is locked for about ${minutes} more ` +
+          `minute${minutes === 1 ? '' : 's'} — even the right password is refused until ` +
+          'then. To get in sooner, ask the owner to set a new password for this account ' +
+          'on their Permissions screen; that unlocks it straight away.',
       );
     }
 

@@ -14,3 +14,4 @@ export * from './schemas/dashboard.js';
 export * from './schemas/push.js';
 export * from './schemas/live.js';
 export * from './schemas/letters.js';
+export * from './schemas/subscriptions.js';

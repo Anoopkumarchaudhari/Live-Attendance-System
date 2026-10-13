@@ -52,6 +52,10 @@ const NAV: readonly NavItem[] = [
   // signature and the company stamp. `permittedNav` therefore never offers them to one.
   { href: "/owner/offer-letter", label: "Offer letter", icon: "offerLetter" },
   { href: "/owner/leaving-letter", label: "Leaving letter", icon: "leavingLetter" },
+  // Last: not about the staff at all, but about what keeps the company running — and
+  // NOT GRANTABLE to a delegate, like the two letters above, because it holds the logins
+  // to the company's own accounts. `permittedNav` never offers it to one.
+  { href: "/owner/subscriptions", label: "Subscriptions", icon: "subscriptions" },
 ];
 
 /**

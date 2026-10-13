@@ -31,8 +31,19 @@ interface Delegate {
   permissions: DelegateArea[];
   isActive: boolean;
   lastLoginAt: string | null;
+  /** Set while too many wrong passwords have the account locked. */
+  lockedUntil: string | null;
   createdAt: string;
 }
+
+/**
+ * The shortest password the "set it now" control accepts.
+ *
+ * Twelve, where the API's own floor is ten: an account that can read a company's whole
+ * attendance history, with a password somebody else chose for it, is worth two more
+ * characters. Named because three places on this screen have to agree about it.
+ */
+const MIN_PASSWORD = 12;
 
 /** The screens, in the order they appear in the navigation the delegate would see. */
 const AREA_LABEL: Record<DelegateArea, string> = {
@@ -95,8 +106,13 @@ export default function PermissionsPage() {
                 account.isActive ? 'border-line' : 'border-line/60 opacity-60'
               }`}
             >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
+              {/*
+                `flex-1` on the text and `shrink-0` on the button, so a long line in the
+                text WRAPS instead of claiming the whole row and dropping Manage beneath
+                it — which the lock notice below was the first line long enough to do.
+              */}
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="font-display text-body font-bold uppercase tracking-wide text-brand-ink">
                       {account.name}
@@ -130,9 +146,29 @@ export default function PermissionsPage() {
                       ? `Last signed in ${formatDateTime(account.lastLoginAt)}`
                       : 'Never signed in'}
                   </p>
+
+                  {/*
+                    LOCKED, AND HOW TO END IT. The sign-in form tells the person they
+                    are locked out; nothing told the owner, who is the one they ring.
+                    This card went on looking healthy while the account behind it
+                    refused the right password — so the lock is stated here, with the
+                    time it lifts on its own and the one thing that lifts it sooner.
+                  */}
+                  {account.lockedUntil && (
+                    <p role="status" className="tnum mt-2 text-label text-warn">
+                      Locked until {formatDateTime(account.lockedUntil)} — too many wrong
+                      passwords. Even the right one is refused until then. Open Manage
+                      and set a new password to unlock it now.
+                    </p>
+                  )}
                 </div>
 
-                <Button variant="secondary" size="sm" onClick={() => setEditing(account)}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => setEditing(account)}
+                >
                   Manage
                 </Button>
               </div>
@@ -187,9 +223,34 @@ function AccountDrawer({
   const save = useCallback(
     async (event: React.FormEvent) => {
       event.preventDefault();
+
+      // Said as a plain refusal, before anything is sent. The field's own `minLength`
+      // usually catches this first; this is for the browsers and autofills that do not.
+      if (existing && password.length > 0 && password.length < MIN_PASSWORD) {
+        alert.show({
+          tone: 'error',
+          title: 'Password too short',
+          message: `The new password needs at least ${MIN_PASSWORD} characters. Make it longer, or clear the box to leave their password as it is.`,
+        });
+        return;
+      }
+
       setSaving(true);
       await alert.run(async () => {
         if (existing) {
+          /*
+           * A PASSWORD TYPED INTO THIS FORM IS SAVED WITH IT. It was not: the box sat
+           * in the same form as Name and Email, under a Save button that sent
+           * everything except what was in it — only the small "Set this password now"
+           * beneath it did anything. An owner who typed a new password and pressed
+           * Save was told "Saved", handed that password to their supervisor, and the
+           * supervisor was then locked out for typing it five times.
+           *
+           * Too short was refused before this ran (see the top of `save`), so the form
+           * never half-saves: the other fields changed and the password silently not.
+           */
+          const newPassword = password;
+
           const result = await authedFetch<{ effect: string }>(
             `/owner/permissions/${existing.id}`,
             {
@@ -197,10 +258,25 @@ function AccountDrawer({
               body: { name, email, permissions: [...permissions] },
             },
           );
+
+          if (newPassword.length > 0) {
+            await authedFetch(`/owner/permissions/${existing.id}/password`, {
+              method: 'POST',
+              body: { password: newPassword },
+            });
+          }
+
           onSaved();
           // The server says WHEN the change bites, because turning an account off and
           // changing its screens do not take effect at the same speed.
-          alert.show({ tone: 'success', title: 'Saved', message: result.effect });
+          alert.show({
+            tone: 'success',
+            title: 'Saved',
+            message:
+              newPassword.length > 0
+                ? `${result.effect} The new password is set too: any lock on the account is cleared and any session it had has been ended.`
+                : result.effect,
+          });
         } else {
           await authedFetch('/owner/permissions', {
             method: 'POST',
@@ -236,7 +312,7 @@ function AccountDrawer({
   }, [alert, existing, onSaved]);
 
   const resetPassword = useCallback(async () => {
-    if (!existing || password.length < 12) return;
+    if (!existing || password.length < MIN_PASSWORD) return;
     setSaving(true);
     await alert.run(async () => {
       await authedFetch(`/owner/permissions/${existing.id}/password`, {
@@ -324,7 +400,7 @@ function AccountDrawer({
               <input
                 type={showPassword ? 'text' : 'password'}
                 required={!existing}
-                minLength={12}
+                minLength={MIN_PASSWORD}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 autoComplete="new-password"
@@ -336,16 +412,30 @@ function AccountDrawer({
               />
             </div>
             {existing && (
-              <Button
-                variant="secondary"
-                size="sm"
-                className="mt-2"
-                onClick={() => void resetPassword()}
-                disabled={saving || password.length < 12}
-                disabledReason="Type a password of at least 12 characters."
-              >
-                Set this password now
-              </Button>
+              <>
+                <Button
+                  /*
+                   * `type="button"`, and it matters: a <button> inside a form submits
+                   * it unless told otherwise. This one did — pressing it set the
+                   * password AND saved the whole form behind it, two requests and two
+                   * dialogs for one press. It does one thing now.
+                   */
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  className="mt-2"
+                  onClick={() => void resetPassword()}
+                  disabled={saving || password.length < MIN_PASSWORD}
+                  disabledReason={`Type a password of at least ${MIN_PASSWORD} characters.`}
+                >
+                  Set this password now
+                </Button>
+                <span className="mt-2 block text-label text-ink3">
+                  Leave this empty to keep their current password. A new one is set by
+                  the button above or by Save, unlocks the account if wrong passwords
+                  have locked it, and ends any session it has open.
+                </span>
+              </>
             )}
           </label>
 
@@ -374,6 +464,9 @@ function AccountDrawer({
           {existing && (
             <div className="border-t border-line pt-4">
               <Button
+                // Not a submit, for the reason given on the password button above:
+                // blocking an account must not also save whatever is in the form.
+                type="button"
                 variant={existing.isActive ? 'leave' : 'secondary'}
                 onClick={() => void block()}
                 disabled={saving}

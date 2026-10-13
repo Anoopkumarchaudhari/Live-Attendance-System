@@ -48,6 +48,14 @@ export const TENANT_TABLES = [
    */
   'suspicious_punches',
   'notifications',
+  /*
+   * Subscriptions hold working logins to the company's own accounts — its domain, its
+   * accounts package, its billing (0036). The password is encrypted, but the username,
+   * the sign-in link and the renewal history are not, and a dropped policy here would
+   * hand all of it to every role in the company.
+   */
+  'subscriptions',
+  'subscription_renewals',
 ] as const;
 
 export interface RlsCheckResult {

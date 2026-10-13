@@ -3319,7 +3319,11 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         // never selected cannot be logged, cached or serialised into a response by
         // accident later.
         `SELECT id, name, email, permissions, is_active,
-                last_login_at, created_at
+                last_login_at, created_at,
+                -- Only while it is still in force. A lock that has run out is not a
+                -- state the account is in, and showing it would send an owner to fix
+                -- something that has already fixed itself.
+                CASE WHEN locked_until > now() THEN locked_until END AS locked_until
            FROM delegates
           ORDER BY is_active DESC, name, email`,
       );
@@ -3334,6 +3338,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           lastLoginAt: row.last_login_at
             ? new Date(row.last_login_at).toISOString()
             : null,
+          /*
+           * LOCKED BY WRONG PASSWORDS, and until when. The owner is who gets the phone
+           * call — "it says my account is locked" — and this screen showed them an
+           * account that looked perfectly healthy. They are also the one person who
+           * can end it, by setting a new password.
+           */
+          lockedUntil: row.locked_until ? new Date(row.locked_until).toISOString() : null,
           createdAt: new Date(row.created_at).toISOString(),
         })),
       };

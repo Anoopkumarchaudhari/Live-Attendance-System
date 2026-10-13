@@ -80,6 +80,8 @@ export const Delegate = z.object({
   permissions: z.array(DelegateArea),
   isActive: z.boolean(),
   lastLoginAt: z.string().nullable(),
+  /** Set while too many wrong passwords have the account locked; null otherwise. */
+  lockedUntil: z.string().nullable(),
   createdAt: z.string(),
 });
 

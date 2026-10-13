@@ -282,7 +282,11 @@ export function Select({
   onChange: (value: string) => void;
   /** Either bare values, or {value,label} when the two differ. */
   options: readonly (string | { value: string; label: string })[];
-  placeholder?: string | undefined;
+  /**
+   * The empty first row's text — or `false` for no empty row at all, on a choice that
+   * always has a value. Offering "Select one" there only invites picking nothing.
+   */
+  placeholder?: string | false | undefined;
   required?: boolean | undefined;
   optional?: boolean | undefined;
   hint?: string | undefined;
@@ -305,7 +309,7 @@ export function Select({
         aria-describedby={hint ? hintId : undefined}
         className={CONTROL}
       >
-        <option value="">{placeholder ?? "Select one"}</option>
+        {placeholder !== false && <option value="">{placeholder ?? "Select one"}</option>}
         {options.map((option) => {
           const item =
             typeof option === "string"

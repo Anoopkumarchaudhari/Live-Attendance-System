@@ -30,6 +30,7 @@ import { onboardingRoutes } from './routes/onboarding.routes.js';
 import { attendanceRoutes } from './routes/attendance.routes.js';
 import { syncRoutes } from './routes/sync.routes.js';
 import { ownerRoutes } from './routes/owner.routes.js';
+import { subscriptionRoutes } from './routes/subscriptions.routes.js';
 import { employeeRoutes } from './routes/employee.routes.js';
 import { pushRoutes } from './routes/push.routes.js';
 import { liveRoutes } from './routes/live.routes.js';
@@ -259,6 +260,7 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
         ...(redis ? { redis: redis.client } : {}),
       });
       await ownerRoutes(instance, { rulesCache, companyCache, storage, push, env, cacheBus, live });
+      await subscriptionRoutes(instance, { env });
       await employeeRoutes(instance, { rulesCache, storage, push, env });
       await pushRoutes(instance, { push });
       await liveRoutes(instance, { hub: live.hub });

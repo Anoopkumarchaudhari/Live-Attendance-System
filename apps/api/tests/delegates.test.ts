@@ -722,6 +722,78 @@ describe('the owner stays in control', () => {
     expect(who.json().user.name).toBe('Site Supervisor');
   });
 
+  /**
+   * LOCKED OUT, AND THE WAY BACK IN.
+   *
+   * This is the report that came from the live site: "the email and password are
+   * correct, and it says the account is locked". Both halves were true. Five wrong
+   * passwords lock an account, and a locked account refuses the RIGHT password too —
+   * with a sentence that used to say "try again shortly" about a lock that can last an
+   * hour, on an account the owner's own screen showed as perfectly healthy.
+   */
+  it('locks after five wrong passwords, says for how long, and the owner can end it', async () => {
+    const email = 'locked@delegate.test';
+    const created = await h.inject({
+      method: 'POST',
+      url: '/api/owner/permissions',
+      headers: as(ownerToken),
+      payload: {
+        name: 'Locked Out',
+        email,
+        password: DELEGATE_PASSWORD,
+        permissions: ['attendance'],
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const id = created.json().id as string;
+
+    const attempt = (password: string) =>
+      h.inject({
+        method: 'POST',
+        url: '/api/auth/login/delegate',
+        payload: { email, password },
+      });
+
+    for (let i = 0; i < 5; i += 1) {
+      expect((await attempt('definitely-not-the-password')).statusCode).toBe(401);
+    }
+
+    // The RIGHT password, into a locked account.
+    const refused = await attempt(DELEGATE_PASSWORD);
+    expect(refused.statusCode, refused.body).toBe(423);
+    expect(refused.json().error.code).toBe('ACCOUNT_LOCKED');
+    // How long, and what ends it sooner — not "shortly".
+    expect(refused.json().error.message).toMatch(/about \d+ more minute/);
+    expect(refused.json().error.message).toContain('set a new password');
+
+    const listed = async () => {
+      const res = await h.inject({
+        method: 'GET',
+        url: '/api/owner/permissions',
+        headers: as(ownerToken),
+      });
+      return (res.json().delegates as { id: string; lockedUntil: string | null }[]).find(
+        (d) => d.id === id,
+      );
+    };
+
+    // The owner can SEE it, which they could not before.
+    expect((await listed())?.lockedUntil).toBeTruthy();
+
+    // And end it: a new password clears the lock at once.
+    const reset = await h.inject({
+      method: 'POST',
+      url: `/api/owner/permissions/${id}/password`,
+      headers: as(ownerToken),
+      payload: { password: 'a-fresh-password-from-the-owner' },
+    });
+    expect(reset.statusCode, reset.body).toBe(200);
+    expect((await listed())?.lockedUntil).toBeNull();
+
+    const token = await signIn(email, 'a-fresh-password-from-the-owner');
+    expect(token).toBeTruthy();
+  });
+
   it('setting a password ends every session that account had', async () => {
     const token = await signIn(SUPERVISOR);
     const { rows } = await h.superuser.query<{ id: string }>(

@@ -2,7 +2,7 @@ import argon2 from 'argon2';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 /**
- * Password hashing, OTP hashing, and the one encrypted column.
+ * Password hashing, OTP hashing, and the encrypted columns.
  *
  * No module-scope mutable state here, and nothing per-company — the ESLint rule on
  * services/ enforces that, and this file has no reason to want it.
@@ -88,7 +88,8 @@ export function generateOtpCode(): string {
 }
 
 /**
- * AES-256-GCM for the Aadhaar column, the only encrypted field in the schema.
+ * AES-256-GCM for the Aadhaar column and for the passwords saved against subscriptions
+ * (0036) — the two values the schema must be able to give back, so cannot hash.
  *
  * CLAUDE.md's own recommendation is to drop the field: it serves no attendance
  * purpose and materially increases DPDP exposure. This exists so that the schema is

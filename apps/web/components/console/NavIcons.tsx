@@ -28,6 +28,7 @@ export type NavIconName =
   | 'leaderboard'
   | 'offerLetter'
   | 'leavingLetter'
+  | 'subscriptions'
   | 'profile';
 
 const SHARED = {
@@ -134,6 +135,24 @@ function HolidaysIcon({ className }: { className?: string }) {
       <rect x="2.5" y="4" width="15" height="13.5" rx="1.5" />
       <path d="M2.5 8h15M6.5 2.5v3M13.5 2.5v3" />
       <rect x="12" y="11.5" width="3" height="3" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+/**
+ * Two arrows chasing each other round a circle — something that comes round again and
+ * has to be renewed. Subscriptions.
+ *
+ * Open arcs rather than a closed ring with arrowheads on it: the gaps are what make it
+ * read as MOVEMENT at 20px, and a closed circle is the sync dot's shape two rows away.
+ */
+function SubscriptionsIcon({ className }: { className?: string }) {
+  return (
+    <svg {...SHARED} className={className}>
+      <path d="M15.6 8A6 6 0 0 0 5.4 6.1" />
+      <path d="M5.2 3v3.3h3.3" />
+      <path d="M4.4 12A6 6 0 0 0 14.6 13.9" />
+      <path d="M14.8 17v-3.3h-3.3" />
     </svg>
   );
 }
@@ -299,5 +318,6 @@ export const NAV_ICONS: Record<
   leaderboard: LeaderboardIcon,
   offerLetter: OfferLetterIcon,
   leavingLetter: LeavingLetterIcon,
+  subscriptions: SubscriptionsIcon,
   profile: ProfileIcon,
 };
