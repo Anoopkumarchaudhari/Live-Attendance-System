@@ -84,9 +84,10 @@ export function delegateSignInMessage(
       `Device: ${device}
 
 ` +
-      `This account can view the screens you granted it and cannot change anything. ` +
-      `If you were not expecting this, open Permissions and turn the account off — ` +
-      `that takes effect on their very next request.`,
+      `This account can open only the screens you granted it, and change things only ` +
+      `on the ones you gave it change access to — each change is recorded under its ` +
+      `name. If you were not expecting this, open Permissions and turn the account ` +
+      `off — that takes effect on their very next request.`,
   };
 }
 

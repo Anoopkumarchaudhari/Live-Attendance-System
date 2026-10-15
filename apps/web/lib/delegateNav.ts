@@ -1,20 +1,20 @@
 /**
- * Which console screens a delegate is offered.
+ * Which console screens a delegate is offered, and which of them they may only view.
  *
- * NOT A CONTROL — the server is. `requireOwner` refuses any `/owner/<area>` GET whose
- * area is missing from the account's permission list (403 NOT_PERMITTED) and refuses
- * every non-GET outright (403 READ_ONLY_ACCOUNT), whatever this function returns. What
- * this fixes is a navigation that offered twelve destinations to somebody granted two, so
- * ten of them answered with an error page. A menu that is mostly traps teaches people to
- * distrust the two entries that work.
+ * NOT A CONTROL — the server is. `requireOwner` refuses every route belonging to a
+ * screen missing from the account's view list (403 NOT_PERMITTED), and every change to a
+ * screen missing from its change list (403 READ_ONLY_ACCOUNT), whatever this module
+ * returns. What this fixes is a navigation that offered twelve destinations to somebody
+ * granted two, so ten of them answered with an error page. A menu that is mostly traps
+ * teaches people to distrust the two entries that work.
  *
  * THE AREA IS DERIVED FROM THE HREF, and that is the point of doing it this way rather
- * than with a hand-written table. `DELEGATE_AREAS` are URL segments precisely so the
- * server can map a path straight to a permission — `/owner/attendance/x/evidence` ->
- * 'attendance' — so taking the same segment from the same href means this cannot drift
- * from what the guard will decide. A screen renamed in the nav (Notices, whose href is
- * still `/owner/announcements`) stays correct for free, because the label was never
- * consulted.
+ * than with a hand-written table. `DELEGATE_AREAS` are the screens' URL segments, so
+ * taking the segment from the href cannot drift from the list an owner ticks. A screen
+ * renamed in the nav (Notifications, whose href is still `/owner/announcements`) stays
+ * correct for free, because the label was never consulted. (The SERVER maps its own
+ * routes to these screens with a table, because the endpoints a screen calls are not
+ * all under its own segment.)
  *
  * IN lib/ AND NOT INSIDE THE SHELL because the failure is silent in both directions: too
  * few entries and a delegate cannot reach a screen they were granted, too many and they
@@ -23,10 +23,13 @@
  * reasoning as lib/syncBadge.ts.
  */
 
-import { DELEGATE_AREAS } from '@liveattendance/shared';
+import { DELEGATE_AREAS, DELEGATE_CHANGEABLE_AREAS } from '@liveattendance/shared';
 
 /** The screens an owner can actually grant. Anything else is not a permission at all. */
 const GRANTABLE: ReadonlySet<string> = new Set(DELEGATE_AREAS);
+
+/** The screens with something on them to change. See DELEGATE_CHANGEABLE_AREAS. */
+const CHANGEABLE: ReadonlySet<string> = new Set(DELEGATE_CHANGEABLE_AREAS);
 
 /** The `/owner/<area>` segment a console href belongs to, or null if it is not one. */
 export function areaOf(href: string): string | null {
@@ -69,4 +72,28 @@ export function permittedNav<T extends { href: string }>(
      */
     return GRANTABLE.has(area) && permissions.includes(area);
   });
+}
+
+/**
+ * Should this screen tell a delegate, up front, that they may only look?
+ *
+ * Without it the first they hear of it is a refusal after filling in a form — an
+ * approval typed out, a holiday named — which is the worst moment to learn it. True only
+ * when all of these hold:
+ *
+ *   - it is a delegate (`permissions` present — an owner has no list);
+ *   - the screen is one they may open (the guard refuses the rest anyway);
+ *   - the screen has something on it to change — Dashboard, Live and Salary are reports,
+ *     and "view only" on a report is noise;
+ *   - and it is not on their change list.
+ */
+export function viewOnlyHere(
+  pathname: string,
+  permissions: readonly string[] | undefined,
+  writePermissions: readonly string[] | undefined,
+): boolean {
+  if (!permissions) return false;
+  const area = areaOf(pathname);
+  if (area === null || !permissions.includes(area) || !CHANGEABLE.has(area)) return false;
+  return !(writePermissions ?? []).includes(area);
 }

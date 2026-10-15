@@ -18,9 +18,9 @@ export interface AuditEntry {
   actorId: string | null;
   actorName: string | null;
   /**
-   * 'viewer' is a delegate. They cannot write anything, so nothing they do reaches this
-   * table today — but the type says what an actor CAN be, and a session role missing
-   * from it would have to be cast away at every call site the day one does.
+   * 'viewer' is a delegate's session role. A delegate's CHANGE is recorded as 'owner' —
+   * it ran with the owner's authority — with their name in `actorName` and their id in
+   * audit_log.delegate_id, which the table fills itself from the transaction (0038).
    */
   actorRole: 'owner' | 'employee' | 'viewer' | null;
   /** Dotted and past-tense-ish: 'company.create', 'employee.approve', 'rules.update'. */

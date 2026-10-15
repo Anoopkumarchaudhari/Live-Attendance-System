@@ -121,12 +121,14 @@ export const AccessTokenClaims = z.object({
   companyId: Uuid,
   employeeCode: EmployeeCode.nullable(),
   /**
-   * Which console areas a delegate may READ. Absent for a real user, whose access is
-   * decided by their role rather than by a list.
+   * Which console areas a delegate may open, as they stood when the token was signed.
+   * Absent for a real user, whose access is decided by their role rather than by a list.
    *
-   * In the token so the guard needs no lookup per request — and re-read from the row on
-   * every login, so revoking a permission takes effect on their next sign-in rather
-   * than whenever a fifteen-minute token happens to expire.
+   * NOT WHAT THE GUARD DECIDES ON. `requireOwner` reads the delegate's row on every
+   * request anyway (to see whether the account is still switched on), and takes both the
+   * view and the change lists from that read — so taking a permission away bites on the
+   * delegate's next request, not when this token lapses. That matters more now that a
+   * permission can be the power to change something.
    */
   permissions: z.array(DelegateArea).optional(),
   typ: z.literal('access'),

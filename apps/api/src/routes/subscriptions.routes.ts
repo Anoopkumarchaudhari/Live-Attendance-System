@@ -12,6 +12,7 @@ import { byUser } from '../plugins/rateLimit.plugin.js';
 import type { Env } from '../env.js';
 import { localDateFor } from '../services/company.service.js';
 import { diff, writeAudit } from '../services/audit.service.js';
+import { delegateActorName } from '../services/delegateAccess.service.js';
 import { decryptField, encryptField } from '../services/crypto.service.js';
 import {
   deleteSubscription,
@@ -34,9 +35,12 @@ interface Options {
  * Subscriptions (0036) — the services the company pays for, the login for each, and when
  * each runs out.
  *
- * Behind `requireOwner`, like the rest of /owner. 'subscriptions' is NOT in
- * DELEGATE_AREAS, so a delegate is refused every route here by the guard, and the
- * owner-only policy on both tables refuses them again underneath.
+ * Behind `requireOwner`, like the rest of /owner. A delegate reaches these only if the
+ * owner granted them Subscriptions: "View" opens the list and its renewal history, and
+ * only "View & change" edits, renews or REVEALS a saved password (a POST, so it needs
+ * change access — see delegateAccess.service.ts). Writes stay owner-only at the policy
+ * (0038); a delegate's admitted change runs with the owner's authority, under their own
+ * name in the change history.
  *
  * A FILE OF ITS OWN rather than more of owner.routes.ts: nothing here touches attendance,
  * and the one thing it needs that the owner routes do not — the encryption key — stays
@@ -57,16 +61,26 @@ export async function subscriptionRoutes(
     return { tenant, company, today: localDateFor(company.timezone) };
   }
 
-  /** Actor identity for the audit trail, read in the transaction that writes the entry. */
+  /**
+   * Actor identity for the audit trail, read in the transaction that writes the entry.
+   * A delegate's change is recorded under the delegate's name — see `actor` in
+   * owner.routes.ts for why the owner's would be the wrong one.
+   */
   async function actorIn(client: PoolClient, req: FastifyRequest) {
     const { tenant } = context(req);
-    const { rows } = await client.query<{ name: string }>(
-      `SELECT name FROM users WHERE id = $1`,
-      [tenant.userId],
-    );
+    let actorName: string;
+    if (tenant.delegate) {
+      actorName = delegateActorName(tenant.delegate.name);
+    } else {
+      const { rows } = await client.query<{ name: string }>(
+        `SELECT name FROM users WHERE id = $1`,
+        [tenant.userId],
+      );
+      actorName = rows[0]?.name ?? '';
+    }
     return {
       actorId: tenant.userId,
-      actorName: rows[0]?.name ?? '',
+      actorName,
       actorRole: 'owner' as const,
       ip: req.ip,
       userAgent: (req.headers['user-agent'] as string | undefined) ?? null,

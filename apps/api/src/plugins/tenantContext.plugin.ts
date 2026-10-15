@@ -16,6 +16,14 @@ export interface TenantContext {
   today: string;
   /** Console areas a delegate may read. Absent for a real user. */
   permissions?: readonly string[];
+  /**
+   * Set ONLY while a delegate's change runs with the owner's authority — `role` is then
+   * 'owner' and `userId` the company owner, because every `*_by` column references
+   * `users`. This is who actually made the change: it names them in the audit trail
+   * (`app.delegate_id`, read by audit_log's default — see 0038) and keys their rate
+   * limits. Absent on every other context, including a delegate's reads.
+   */
+  delegate?: { id: string; name: string };
 }
 
 declare module 'fastify' {
@@ -65,10 +73,14 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
        * A DELEGATE'S TRANSACTION CANNOT WRITE — enforced by PostgreSQL, not by us.
        *
        * This is the layer that holds when the other two are wrong. The route guard
-       * refuses any non-GET from a delegate, and `app_is_owner()` being false refuses
-       * them at every owner-gated policy; both are code and policy that a future edit
-       * could get wrong. `SET TRANSACTION READ ONLY` is neither: any INSERT, UPDATE or
-       * DELETE in this transaction fails with 25006 whatever the route intended.
+       * refuses any change a delegate was not given, and `app_is_owner()` being false
+       * refuses them at every owner-gated policy; both are code and policy that a future
+       * edit could get wrong. `SET TRANSACTION READ ONLY` is neither: any INSERT, UPDATE
+       * or DELETE in this transaction fails with 25006 whatever the route intended.
+       *
+       * A change the guard HAS admitted never arrives here as 'viewer': it runs as the
+       * owner, with `delegate` set (see requireOwner). So this still covers every read a
+       * delegate makes, on every screen, whatever else they were granted.
        *
        * Issued immediately after BEGIN because it may only be set before the first
        * statement that takes a snapshot. `set_config(..., true)` below is fine inside
@@ -83,8 +95,18 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
                 set_config('app.user_id',    $2, true),
                 set_config('app.role',       $3, true),
                 set_config('app.today',      $4, true),
-                set_config('statement_timeout', $5, true)`,
-        [ctx.companyId, ctx.userId, ctx.role, ctx.today, String(statementTimeoutMs)],
+                set_config('statement_timeout', $5, true),
+                set_config('app.delegate_id', $6, true)`,
+        [
+          ctx.companyId,
+          ctx.userId,
+          ctx.role,
+          ctx.today,
+          String(statementTimeoutMs),
+          // Empty, not left unset, when nobody is acting for the owner: transaction-local
+          // like the rest, so it cannot outlive this transaction on a pooled connection.
+          ctx.delegate?.id ?? '',
+        ],
       );
       const out = await fn(client);
       await client.query('COMMIT');

@@ -28,6 +28,7 @@ import {
 } from '../services/crypto.service.js';
 import { issueOtp, verifyOtp } from '../services/otp.service.js';
 import { writeAudit } from '../services/audit.service.js';
+import { knownAreas } from '../services/delegateAccess.service.js';
 import {
   delegateSignInMessage,
   emailChangedMessage,
@@ -964,6 +965,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     email: string;
     password_hash: string;
     permissions: string[];
+    write_permissions: string[];
     is_active: boolean;
     failed_logins: number;
     locked_until: Date | null;
@@ -992,7 +994,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
 
     return fastify.withCompany(entry.company_id, async (client) => {
       const { rows } = await client.query<DelegateRow>(
-        `SELECT id, company_id, name, email, password_hash, permissions,
+        `SELECT id, company_id, name, email, password_hash, permissions, write_permissions,
                 is_active, failed_logins, locked_until
            FROM delegates WHERE id = $1`,
         [entry.delegate_id],
@@ -1151,13 +1153,10 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       }
 
       /**
-       * PERMISSIONS ARE READ FROM THE ROW, HERE, and then travel in the token.
-       *
-       * That is what makes revoking one take effect at the delegate's next sign-in
-       * rather than whenever a fifteen-minute token happens to lapse — and it is why
-       * turning an account OFF is checked live on every request instead (see
-       * requireApproved). Removing a screen is a change of scope; disabling an account
-       * is an emergency, and the two deserve different latencies.
+       * The view list travels in the token as it stands now. The GUARD does not use it:
+       * `requireOwner` re-reads both lists from the row on every request, together with
+       * whether the account is still switched on, so a screen taken away — or change
+       * access taken away — bites on the delegate's next request.
        */
       const accessToken = signAccessToken(env.JWT_SECRET, {
         sub: row.id,
@@ -1239,6 +1238,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
           email: row.email,
           role: 'viewer' as const,
           permissions: row.permissions,
+          writePermissions: knownAreas(row.write_permissions),
           companyId: row.company_id,
           companyName: company.name,
         },
@@ -1801,7 +1801,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     req: FastifyRequest,
     companyId: string,
     delegate: { id: string; name: string; email: string },
-    permissions: readonly string[],
+    access: { permissions: readonly string[]; writePermissions: readonly string[] },
   ) {
     const company = await loadCompany(pool, companyCache, companyId);
     return {
@@ -1818,11 +1818,12 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       companyLogoUrl: await signCompanyLogo(req, company?.logoKey),
       timezone: company?.timezone ?? env.DEFAULT_TIMEZONE,
       /**
-       * Which console areas they may read. Carried on the access token already — this
-       * only hands the same list to the client so the navigation can stop offering
-       * screens the server is going to refuse.
+       * Which console areas they may open, and on which they may also change things —
+       * handed to the client so the navigation stops offering screens the server will
+       * refuse, and so a screen they may only view can say so before they try.
        */
-      permissions,
+      permissions: access.permissions,
+      writePermissions: access.writePermissions,
     };
   }
 
@@ -1857,7 +1858,13 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
           name: string;
           email: string;
           is_active: boolean;
-        }>(`SELECT id, name, email, is_active FROM delegates WHERE id = $1`, [tenant.userId]);
+          permissions: string[];
+          write_permissions: string[];
+        }>(
+          `SELECT id, name, email, is_active, permissions, write_permissions
+             FROM delegates WHERE id = $1`,
+          [tenant.userId],
+        );
         return rows[0] ?? null;
       });
 
@@ -1868,7 +1875,15 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       }
 
       return {
-        user: await sessionDelegate(req, tenant.companyId, delegate, tenant.permissions ?? []),
+        /*
+         * From the row, not the token — the guard decides on the row, so the menu built
+         * from this must agree with it rather than with a token up to fifteen minutes old.
+         * Filtered to screens that exist, as the guard does.
+         */
+        user: await sessionDelegate(req, tenant.companyId, delegate, {
+          permissions: knownAreas(delegate.permissions),
+          writePermissions: knownAreas(delegate.write_permissions),
+        }),
         today: localDateFor(req.company?.timezone ?? env.DEFAULT_TIMEZONE),
       };
     }

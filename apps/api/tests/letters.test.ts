@@ -433,11 +433,13 @@ describe('the signature and the stamp', () => {
   /**
    * THE POLICY, asked directly — the layer that holds if a route guard is ever wrong.
    *
-   * The signing row points at an image of the owner's signature. A read-only delegate or
-   * a member of staff able to fetch it has what they need to produce a letter the company
-   * never wrote, so neither role may see the row at all, and no other company may either.
+   * The signing row points at an image of the owner's signature. A member of staff able
+   * to fetch it has what they need to produce a letter the company never wrote, so staff
+   * may not see the row at all, and no other company may either. A delegate's VIEWER role
+   * may read it since 0038 — the owner decides, screen by screen, who sees the letters —
+   * but never writes it: a delegate's change runs as the owner, through the route guard.
    */
-  it('shows the signing row to the owner and to no other role or company', async () => {
+  it('shows the signing row to the owner and a delegate, writable by the owner alone', async () => {
     const visibleTo = async (companyId: string, role: string) => {
       const client = await h.pool.connect();
       try {
@@ -452,9 +454,14 @@ describe('the signature and the stamp', () => {
         const templates = await client.query(
           `SELECT count(*)::int AS n FROM letter_templates`,
         );
+        // A no-op write: how many rows this role's policy lets it touch.
+        const touched = await client.query(
+          `UPDATE letter_signing SET company_id = company_id`,
+        );
         return {
           signing: signing.rows[0].n as number,
           templates: templates.rows[0].n as number,
+          writable: touched.rowCount ?? 0,
         };
       } finally {
         await client.query('ROLLBACK').catch(() => {});
@@ -462,10 +469,19 @@ describe('the signature and the stamp', () => {
       }
     };
 
-    expect(await visibleTo(alpha.companyId, 'owner')).toEqual({ signing: 1, templates: 2 });
-    expect(await visibleTo(alpha.companyId, 'viewer')).toEqual({ signing: 0, templates: 0 });
-    expect(await visibleTo(alpha.companyId, 'employee')).toEqual({ signing: 0, templates: 0 });
-    expect(await visibleTo(beta.companyId, 'owner')).toEqual({ signing: 0, templates: 0 });
+    const none = { signing: 0, templates: 0, writable: 0 };
+    expect(await visibleTo(alpha.companyId, 'owner')).toEqual({
+      signing: 1,
+      templates: 2,
+      writable: 1,
+    });
+    expect(await visibleTo(alpha.companyId, 'viewer')).toEqual({
+      signing: 1,
+      templates: 2,
+      writable: 0,
+    });
+    expect(await visibleTo(alpha.companyId, 'employee')).toEqual(none);
+    expect(await visibleTo(beta.companyId, 'owner')).toEqual(none);
   });
 });
 
@@ -830,8 +846,12 @@ describe('saving a letter made for an employee', () => {
     expect((await list(alpha, 'offer')).length).toBe(mine.length);
   });
 
-  /** The policy, asked directly — a saved letter is one person's pay and address. */
-  it('shows saved letters to the owner and to no other role', async () => {
+  /**
+   * The policy, asked directly — a saved letter is one person's pay and address. Staff
+   * never see one; a delegate's viewer role reads them (0038 — the route guard decides
+   * which delegate) and deletes none.
+   */
+  it('shows saved letters to the owner and a delegate, and to no other role', async () => {
     const visibleTo = async (companyId: string, role: string) => {
       const client = await h.pool.connect();
       try {
@@ -851,7 +871,26 @@ describe('saving a letter made for an employee', () => {
     };
 
     expect(await visibleTo(alpha.companyId, 'owner')).toBeGreaterThan(0);
-    expect(await visibleTo(alpha.companyId, 'viewer')).toBe(0);
+    expect(await visibleTo(alpha.companyId, 'viewer')).toBe(
+      await visibleTo(alpha.companyId, 'owner'),
+    );
+
+    // Read is all the viewer role gets: its DELETE matches nothing (rolled back anyway).
+    const client = await h.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `SELECT set_config('app.company_id', $1, true),
+                set_config('app.user_id', $2, true),
+                set_config('app.role', 'viewer', true)`,
+        [alpha.companyId, alpha.ownerId],
+      );
+      expect((await client.query(`DELETE FROM saved_letters`)).rowCount).toBe(0);
+    } finally {
+      await client.query('ROLLBACK').catch(() => {});
+      client.release();
+    }
+
     expect(await visibleTo(alpha.companyId, 'employee')).toBe(0);
     expect(await visibleTo(beta.companyId, 'owner')).toBe(0);
   });

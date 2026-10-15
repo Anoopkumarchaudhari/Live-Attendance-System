@@ -1,21 +1,42 @@
 import { z } from 'zod';
-import { DelegateArea } from '../enums.js';
+import { DELEGATE_CHANGEABLE_AREAS, DelegateArea } from '../enums.js';
 import { Email, Password, Uuid } from './common.js';
 
 /**
- * Delegate accounts — people who may LOOK at the owner console and change nothing.
+ * Delegate accounts ("Designate Owner") — people who may use parts of the owner console.
  *
  * WHY THEY EXIST. An owner is one person, and the console holds things others
- * legitimately need to see: a supervisor checking who is in, a clerk reading the
- * attendance a payroll run is built on. The alternative people actually use is sharing
- * the owner's password, which shares everything — salaries, the roster, the power to
- * correct attendance — and leaves an audit trail that says the owner did it.
+ * legitimately need: a supervisor checking who is in, a clerk reading the attendance a
+ * payroll run is built on, a manager approving leave while the owner is away. The
+ * alternative people actually use is sharing the owner's password, which shares
+ * everything — salaries, the roster, the power to correct attendance — and leaves an
+ * audit trail that says the owner did it.
  *
- * WHAT A PERMISSION IS: one console screen, readable. Not an action, not a record. A
- * delegate cannot write at all, so there is no "can approve leave" to grant — and that
- * is enforced three ways over (route guard, RLS, and a read-only transaction), not by
- * this schema.
+ * WHAT A PERMISSION IS: one console screen, at one of two levels.
+ *
+ *   permissions       the screens they may OPEN and read.
+ *   writePermissions  the screens on which they may also CHANGE things. Always a subset
+ *                     of the first — the server adds any missing screen to `permissions`
+ *                     rather than storing an account that may change what it cannot see.
+ *
+ * A screen with no write permission is read-only in the strong sense: the transaction is
+ * opened READ ONLY and the role satisfies no owner-gated policy. A change is made with
+ * the owner's authority and recorded in the audit trail under the delegate's own name.
+ * None of that is enforced by this schema — see requireOwner.
  */
+
+/**
+ * The change list, refused when it names a screen with nothing on it to change. Saying
+ * so beats storing a grant that does nothing and then showing it on the account.
+ */
+const CHANGEABLE: ReadonlySet<string> = new Set(DELEGATE_CHANGEABLE_AREAS);
+
+const WritePermissions = z
+  .array(DelegateArea)
+  .refine((areas) => areas.every((area) => CHANGEABLE.has(area)), {
+    message:
+      'Dashboard, Live and Salary can only be viewed — there is nothing on them to change.',
+  });
 
 /**
  * THERE IS NO USERNAME (migration 0034), and there used to be.
@@ -41,6 +62,7 @@ export const DelegateCreateRequest = z.object({
   email: Email,
   password: Password,
   permissions: z.array(DelegateArea).default([]),
+  writePermissions: WritePermissions.default([]),
 });
 
 /**
@@ -52,6 +74,12 @@ export const DelegateUpdateRequest = z.object({
   name: z.string().trim().min(2).max(80).optional(),
   email: Email.optional(),
   permissions: z.array(DelegateArea).optional(),
+  /**
+   * Sent WITH `permissions` by the console, which always saves the whole grid. Sent
+   * alone, it replaces the change list and leaves the view list as it was — plus any
+   * screen it names, since a screen somebody may change is one they must be able to see.
+   */
+  writePermissions: WritePermissions.optional(),
   isActive: z.boolean().optional(),
 });
 
@@ -78,6 +106,8 @@ export const Delegate = z.object({
   name: z.string(),
   email: Email,
   permissions: z.array(DelegateArea),
+  /** The screens they may change as well as view. Always within `permissions`. */
+  writePermissions: z.array(DelegateArea),
   isActive: z.boolean(),
   lastLoginAt: z.string().nullable(),
   /** Set while too many wrong passwords have the account locked; null otherwise. */

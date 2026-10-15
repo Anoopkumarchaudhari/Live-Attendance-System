@@ -84,8 +84,8 @@ export async function syncRoutes(fastify: FastifyInstance, opts: Options): Promi
    * whole control, and `requireAuth` was the wrong one: it admits an account whose
    * status is still `pending` — somebody who has asked to join a company and been
    * approved by nobody — and §3.5's rule is that such an account reaches nothing but
-   * its own status page. It admits a delegate too, whose entire contract is that they
-   * can view and not change.
+   * its own status page. It admits a delegate too, whose contract is the owner-console
+   * screens they were given and nothing outside them.
    *
    * The limit is the second half. Clearing the backoff repeatedly is a retry storm
    * across every tenant in the deployment, and a person pressing "retry now" needs

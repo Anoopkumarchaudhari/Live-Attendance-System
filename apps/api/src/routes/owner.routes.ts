@@ -45,6 +45,11 @@ import { writeAudit, diff } from '../services/audit.service.js';
 import { endOfMonth, localDayOfWeek } from '../services/attendance.service.js';
 import { hashPassword } from '../services/crypto.service.js';
 import {
+  ROSTER_PAY_AREAS,
+  delegateAccessLists,
+  delegateActorName,
+} from '../services/delegateAccess.service.js';
+import {
   MIN_RANKED_DAYS,
   WEIGHTS,
   rankAll,
@@ -349,16 +354,27 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     }
   }
 
-  /** Actor identity for the audit trail, read once per mutating request. */
+  /**
+   * Actor identity for the audit trail, read once per mutating request.
+   *
+   * A DELEGATE'S CHANGE IS RECORDED UNDER THEIR NAME. It runs with the owner's id —
+   * `actor_id` and every `*_by` column reference `users`, where a delegate has no row —
+   * so reading the name from that id would write "Ravi Sharma" against a leave Ravi never
+   * approved, which is precisely the false trail delegates exist to end. The audit row
+   * also carries the delegate's id, by default, from the transaction (0038).
+   */
   async function actor(req: FastifyRequest) {
     const { tenant } = context(req);
-    const name = await fastify.withTenant(tenant, async (client) => {
-      const { rows } = await client.query<{ name: string }>(
-        `SELECT name FROM users WHERE id = $1`,
-        [tenant.userId],
-      );
-      return rows[0]?.name ?? '';
-    });
+    const delegate = tenant.delegate;
+    const name = delegate
+      ? delegateActorName(delegate.name)
+      : await fastify.withTenant(tenant, async (client) => {
+          const { rows } = await client.query<{ name: string }>(
+            `SELECT name FROM users WHERE id = $1`,
+            [tenant.userId],
+          );
+          return rows[0]?.name ?? '';
+        });
     return {
       id: tenant.userId,
       name,
@@ -689,9 +705,20 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       fetchRoster(client, localDateFor(company.timezone), { includeRemoved }),
     );
 
+    /*
+     * PAY ONLY FOR THOSE WHO SEE PAY ANYWAY. Six screens read this roster, and a
+     * delegate given Attendance — to filter the register by person — has not been given
+     * everybody's salary. Blanked rather than omitted, so the row keeps one shape.
+     */
+    const tenantPermissions = tenant.permissions ?? [];
+    const withoutPay =
+      tenant.role === 'viewer' &&
+      !ROSTER_PAY_AREAS.some((area) => tenantPermissions.includes(area));
+
     const employees = await Promise.all(
       roster.map(async ({ photoKey, ...rest }) => ({
         ...rest,
+        ...(withoutPay ? { monthlySalary: null } : {}),
         photoUrl: photoKey ? await signPhoto(req, photoKey) : null,
       })),
     );
@@ -3282,7 +3309,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
    * WHAT THIS REPLACES is sharing the owner's password, which is what people do when
    * a supervisor needs to see a rota. That shares everything — salaries, the roster,
    * the power to correct attendance — and leaves an audit trail saying the owner did
-   * it. A delegate is named, scoped to screens, second-factored, and cannot write.
+   * it. A delegate is named, scoped to screens, second-factored, and changes only the
+   * screens they were given change access to — under their own name in the audit trail.
    *
    * `delegates` is owner-only at the database (0019), so a delegate cannot read this
    * screen even if somebody grants them every area on the list: the access-control
@@ -3306,8 +3334,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     new AppError(
       409,
       'EMAIL_TAKEN',
-      'That email address already has a viewing account, and one address can only hold ' +
-        'one. Use a different address for this account.',
+      'That email address already has a Designate Owner account, and one address can ' +
+        'only hold one. Use a different address for this account.',
     );
 
   fastify.get('/owner/permissions', owner, async (req) => {
@@ -3318,7 +3346,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         // No password_hash, ever. Nothing on this screen needs it, and a column that is
         // never selected cannot be logged, cached or serialised into a response by
         // accident later.
-        `SELECT id, name, email, permissions, is_active,
+        `SELECT id, name, email, permissions, write_permissions, is_active,
                 last_login_at, created_at,
                 -- Only while it is still in force. A lock that has run out is not a
                 -- state the account is in, and showing it would send an owner to fix
@@ -3334,6 +3362,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           name: row.name,
           email: row.email,
           permissions: row.permissions as string[],
+          writePermissions: row.write_permissions as string[],
           isActive: row.is_active as boolean,
           lastLoginAt: row.last_login_at
             ? new Date(row.last_login_at).toISOString()
@@ -3355,6 +3384,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     const { tenant } = context(req);
     const body = DelegateCreateRequest.parse(req.body);
     const who = await actor(req);
+    const access = delegateAccessLists(body.permissions, body.writePermissions);
 
     const hash = await hashPassword(body.password);
 
@@ -3362,10 +3392,19 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       try {
         const { rows } = await client.query<{ id: string }>(
           `INSERT INTO delegates
-             (company_id, name, email, password_hash, permissions, created_by)
-           VALUES ($1, $2, $3, $4, $5, $6)
+             (company_id, name, email, password_hash, permissions, write_permissions,
+              created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id`,
-          [tenant.companyId, body.name, body.email, hash, body.permissions, who.id],
+          [
+            tenant.companyId,
+            body.name,
+            body.email,
+            hash,
+            access.permissions,
+            access.writePermissions,
+            who.id,
+          ],
         );
         return rows[0]?.id ?? null;
       } catch (err) {
@@ -3387,7 +3426,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         before: null,
         // The permission list is the interesting part of this record: "who could see
         // what, when" is the question an audit trail gets asked about access control.
-        after: { email: body.email, permissions: body.permissions },
+        after: { email: body.email, ...access },
         ip: who.ip,
         userAgent: who.userAgent,
       }),
@@ -3403,14 +3442,34 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     const who = await actor(req);
 
     const result = await fastify.withTenant(tenant, async (client) => {
+      // FOR UPDATE: the new lists are worked out from these, and a second save racing
+      // this one must not write lists computed from a version neither of them saw.
       const { rows: before } = await client.query<{
         email: string;
         permissions: string[];
+        write_permissions: string[];
         is_active: boolean;
-      }>(`SELECT email, permissions, is_active FROM delegates WHERE id = $1`, [id]);
+      }>(
+        `SELECT email, permissions, write_permissions, is_active
+           FROM delegates WHERE id = $1 FOR UPDATE`,
+        [id],
+      );
 
       const previous = before[0];
       if (!previous) return null;
+
+      /*
+       * THE TWO LISTS MOVE TOGETHER. A change list sent alone keeps the view list and
+       * adds what it names; a view list sent alone keeps whatever change access is still
+       * on a screen they can see — unticking a screen must not leave the power to change
+       * it behind (the CHECK in 0038 would refuse that row anyway).
+       */
+      const viewList = body.permissions ?? previous.permissions;
+      const access = delegateAccessLists(
+        viewList,
+        body.writePermissions ??
+          previous.write_permissions.filter((area) => viewList.includes(area)),
+      );
 
       /*
        * THE ADDRESS IS THE SIGN-IN NOW (0034), so changing it is no longer a detail of
@@ -3430,15 +3489,17 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           `UPDATE delegates
               SET name = COALESCE($2, name),
                   email = COALESCE($3, email),
-                  permissions = COALESCE($4::text[], permissions),
-                  is_active = COALESCE($5, is_active),
+                  permissions = $4::text[],
+                  write_permissions = $5::text[],
+                  is_active = COALESCE($6, is_active),
                   updated_at = now()
             WHERE id = $1`,
           [
             id,
             body.name ?? null,
             body.email ?? null,
-            body.permissions ?? null,
+            access.permissions,
+            access.writePermissions,
             body.isActive ?? null,
           ],
         ));
@@ -3458,13 +3519,14 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         entityId: id,
         before: {
           permissions: previous.permissions,
+          writePermissions: previous.write_permissions,
           isActive: previous.is_active,
           // Only when it moved: "which inbox could open this account, and when" is the
           // question this trail gets asked after something has gone wrong.
           ...(emailChanged ? { email: previous.email } : {}),
         },
         after: {
-          permissions: body.permissions ?? previous.permissions,
+          ...access,
           isActive: body.isActive ?? previous.is_active,
           ...(emailChanged ? { email: body.email } : {}),
         },
@@ -3499,9 +3561,9 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
      * on a suspicion needs to know which they just did.
      *
      *   turning it OFF   the delegate's very next request, because `is_active` is read
-     *                    live on every one of them (see requireApproved).
-     *   changing SCREENS within fifteen minutes, when their access token is refreshed
-     *                    from the row.
+     *                    live on every one of them (see requireOwner).
+     *   changing SCREENS also their next request — the lists are read in the same
+     *                    query. Only their MENU waits, until the console next loads.
      */
     return {
       ok: true,
@@ -3513,7 +3575,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
               // here is the only place they will be told before that person is.
               `Saved. This account now signs in with ${body.email}, and any session it ` +
               'had has been ended.'
-            : 'Saved. Changes to which screens they can see apply within fifteen minutes.',
+            : 'Saved. The new access applies from their next action — their menu updates ' +
+              'the next time they open the console.',
     };
   });
 

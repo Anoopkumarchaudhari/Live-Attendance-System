@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DELEGATE_AREAS } from '@liveattendance/shared';
-import { areaOf, permittedNav } from '../lib/delegateNav';
+import { areaOf, permittedNav, viewOnlyHere } from '../lib/delegateNav';
 
 /**
  * The owner console's navigation, as ConsoleShell declares it.
@@ -22,6 +22,7 @@ const NAV = [
   { href: '/owner/announcements', label: 'Notifications' },
   { href: '/owner/offer-letter', label: 'Offer letter' },
   { href: '/owner/leaving-letter', label: 'Leaving letter' },
+  { href: '/owner/subscriptions', label: 'Subscriptions' },
 ] as const;
 
 /**
@@ -36,11 +37,12 @@ const SETTINGS_NAV = [
 const labels = (items: readonly { label: string }[]) => items.map((i) => i.label);
 
 describe('areaOf', () => {
-  it('takes the area from the href, exactly as the server takes it from the path', () => {
+  it('takes the area from the href', () => {
     expect(areaOf('/owner/attendance')).toBe('attendance');
-    // The guard maps deeper paths to the same area; the nav only ever holds roots, but
-    // agreeing on both is what makes "same rule, two places" true rather than a claim.
+    // A deeper page belongs to the screen it sits under — the "view only" note reads the
+    // current pathname, which is not always a nav root.
     expect(areaOf('/owner/attendance/abc/evidence')).toBe('attendance');
+    expect(areaOf('/owner/offer-letter')).toBe('offer-letter');
     expect(areaOf('/owner/salary?period=2026-08')).toBe('salary');
   });
 
@@ -84,14 +86,12 @@ describe('permittedNav', () => {
     ]);
   });
 
-  it('NEVER offers the letter screens either, whatever is in the list', () => {
-    // Not in DELEGATE_AREAS, for the reason 0029 gives on its policies: the screens hold
-    // the owner's signature and the company stamp, and a read-only account able to open
-    // them has the two images needed to produce a letter the company never wrote.
-    const overreaching = [...DELEGATE_AREAS, 'offer-letter', 'leaving-letter'];
-    const shown = labels(permittedNav(NAV, overreaching));
-    expect(shown).not.toContain('Offer letter');
-    expect(shown).not.toContain('Leaving letter');
+  it('offers the letters and Subscriptions once the owner grants them', () => {
+    // Owner-only until 0038; now the owner's call, screen by screen, like the rest.
+    expect(labels(permittedNav(NAV, ['offer-letter', 'subscriptions']))).toEqual([
+      'Offer letter',
+      'Subscriptions',
+    ]);
   });
 
   it('NEVER offers Permissions or Profile, whatever is in the list', () => {
@@ -138,15 +138,41 @@ describe('permittedNav', () => {
       expect(navAreas, `${area} is grantable but has no nav entry`).toContain(area);
     }
 
-    // The two in the sidebar that are deliberately unreachable, and nothing else.
+    // Every sidebar screen is grantable now; only the two Settings screens are owner-only.
     const notGrantable = navAreas.filter(
       (area) => !(DELEGATE_AREAS as readonly string[]).includes(area),
     );
-    expect(notGrantable).toEqual(['offer-letter', 'leaving-letter']);
+    expect(notGrantable).toEqual([]);
 
     // And neither settings screen is grantable either — they are owner-only by design.
     for (const item of SETTINGS_NAV) {
       expect(DELEGATE_AREAS as readonly string[]).not.toContain(areaOf(item.href));
     }
+  });
+});
+
+describe('viewOnlyHere', () => {
+  it('says nothing to an owner, who has no lists', () => {
+    expect(viewOnlyHere('/owner/holidays', undefined, undefined)).toBe(false);
+  });
+
+  it('warns a delegate who may view a screen but not change it', () => {
+    expect(viewOnlyHere('/owner/holidays', ['holidays'], [])).toBe(true);
+    // Including a page deeper inside that screen.
+    expect(viewOnlyHere('/owner/attendance/abc', ['attendance'], ['holidays'])).toBe(true);
+  });
+
+  it('says nothing where they may change it', () => {
+    expect(viewOnlyHere('/owner/holidays', ['holidays'], ['holidays'])).toBe(false);
+  });
+
+  it('says nothing on a report, where there is nothing to change', () => {
+    for (const report of ['/owner/dashboard', '/owner/live', '/owner/salary']) {
+      expect(viewOnlyHere(report, ['dashboard', 'live', 'salary'], [])).toBe(false);
+    }
+  });
+
+  it('says nothing on a screen they cannot open at all — the server answers that one', () => {
+    expect(viewOnlyHere('/owner/rules', ['holidays'], [])).toBe(false);
   });
 });

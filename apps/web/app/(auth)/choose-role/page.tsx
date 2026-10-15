@@ -97,11 +97,11 @@ export default function ChooseRolePage() {
       <div className="mt-6 flex flex-col gap-4 rounded-card border border-line bg-raised p-6 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="font-display text-xl font-bold uppercase tracking-wide text-brand-ink">
-            The owner set up a viewing account for me
+            The owner set up an account for me
           </h2>
           <p className="mt-1 text-body leading-relaxed text-ink2">
-            Sign in with your email and the password your employer gave you, to view
-            the company’s records.
+            Sign in with your email and the password your employer gave you, to use
+            the screens they shared with you.
           </p>
         </div>
         <Link href="/delegate/login" className="btn btn-secondary shrink-0">

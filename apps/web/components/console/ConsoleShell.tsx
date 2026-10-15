@@ -15,7 +15,7 @@ import {
   type NavItem,
 } from "./AppShell";
 import { isOfflineError } from "../../lib/api";
-import { permittedNav } from "../../lib/delegateNav";
+import { permittedNav, viewOnlyHere } from "../../lib/delegateNav";
 
 /**
  * §8.1 — the owner console.
@@ -47,14 +47,13 @@ const NAV: readonly NavItem[] = [
   // paper. Two entries rather than one "Letters" screen with tabs, because an owner
   // looking for the offer letter looks for those two words.
   //
-  // NEITHER IS GRANTABLE to a delegate — both areas are absent from DELEGATE_AREAS, like
-  // Permissions and Profile in SETTINGS_NAV below — because the screens hold the owner's
-  // signature and the company stamp. `permittedNav` therefore never offers them to one.
+  // Grantable to a delegate since 0038, each on its own — the Permissions screen says
+  // what they expose (the owner's signature and the company stamp) before it is ticked.
   { href: "/owner/offer-letter", label: "Offer letter", icon: "offerLetter" },
   { href: "/owner/leaving-letter", label: "Leaving letter", icon: "leavingLetter" },
-  // Last: not about the staff at all, but about what keeps the company running — and
-  // NOT GRANTABLE to a delegate, like the two letters above, because it holds the logins
-  // to the company's own accounts. `permittedNav` never offers it to one.
+  // Last: not about the staff at all, but about what keeps the company running. Also
+  // grantable since 0038; viewing shows the list, and only change access reveals a saved
+  // password.
   { href: "/owner/subscriptions", label: "Subscriptions", icon: "subscriptions" },
 ];
 
@@ -101,6 +100,8 @@ interface Session {
      * restricted by a list — that difference is load-bearing, see `permittedNav`.
      */
     permissions?: readonly string[];
+    /** The delegate's screens they may also change. See `viewOnlyHere`. */
+    writePermissions?: readonly string[];
   };
   company: {
     name: string;
@@ -133,14 +134,15 @@ const POLL_EVERY_WHEN_LIVE = 5;
 /**
  * What the header calls whoever is signed in.
  *
- * "Viewer" for a delegate rather than their email or "Delegate": the word has to answer
- * "what can this account do to what I am looking at", and read-only is the answer. It is
- * also the word the schema uses (`role: 'viewer'`), so the screen and the RLS policies
- * that enforce it say the same thing.
+ * "Designate Owner" for a delegate — the name on the sign-in button they used, and the
+ * one the owner gave the account on their Permissions screen. It was "Viewer" while a
+ * delegate could only look; that stopped being true once a screen could be granted with
+ * change access, and what each screen allows is now said on the screen itself (see
+ * `viewOnlyHere`) rather than once for the whole console.
  */
 const ROLE_LABEL: Record<string, string> = {
   owner: "Owner",
-  viewer: "Viewer",
+  viewer: "Designate Owner",
   employee: "Employee",
 };
 
@@ -187,6 +189,7 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
             timezone: string;
             /** Delegate only — see the note on Session.user.permissions. */
             permissions?: readonly string[];
+            writePermissions?: readonly string[];
           };
         }>("/auth/me");
         if (cancelled) return;
@@ -455,9 +458,37 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
       loginHref="/owner/login"
       {...(primary ? { primary } : {})}
       settingsNav={permittedNav(SETTINGS_NAV, session?.user.permissions)}
-      banner={<NoticeBanner data={notices} onRead={() => void refreshNotices()} />}
+      banner={
+        <>
+          {viewOnlyHere(
+            pathname,
+            session?.user.permissions,
+            session?.user.writePermissions,
+          ) && <ViewOnlyNote />}
+          <NoticeBanner data={notices} onRead={() => void refreshNotices()} />
+        </>
+      }
     >
       {children}
     </AppShell>
+  );
+}
+
+/**
+ * "You can look at this screen but not change it", said before they try.
+ *
+ * Quiet on purpose — a line, not an alarm. It is not a problem with what they are doing;
+ * it is what the owner chose, and the server refuses a change either way. What it saves
+ * is the person who fills in a form and only then learns it will not save.
+ */
+function ViewOnlyNote() {
+  return (
+    <p
+      role="note"
+      className="mb-5 border-y border-line bg-surface px-4 py-2 text-label text-ink2 print:hidden"
+    >
+      <span className="font-semibold text-ink">View only.</span> You can look at this screen
+      but not change anything on it. Ask the owner if you need to.
+    </p>
   );
 }

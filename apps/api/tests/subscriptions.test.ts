@@ -583,8 +583,12 @@ describe('who can see them', () => {
     expect(still?.name).toBe('Alpha only');
   });
 
-  /** The policy, asked directly — these rows are logins to the company's accounts. */
-  it('shows both tables to the owner and to no other role', async () => {
+  /**
+   * The policy, asked directly — these rows are logins to the company's accounts. Staff
+   * and other companies see none. A delegate's viewer role reads them since 0038 (the
+   * route guard decides which delegate) and changes none.
+   */
+  it('shows both tables to the owner and a delegate, and to no other role', async () => {
     const visibleTo = async (companyId: string, role: string, table: string) => {
       const client = await h.pool.connect();
       try {
@@ -603,84 +607,133 @@ describe('who can see them', () => {
       }
     };
 
+    // Reading is all the viewer role gets: its DELETE matches nothing (rolled back anyway).
+    {
+      const client = await h.pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `SELECT set_config('app.company_id', $1, true),
+                  set_config('app.user_id', $2, true),
+                  set_config('app.role', 'viewer', true)`,
+          [alpha.companyId, alpha.ownerId],
+        );
+        expect((await client.query(`DELETE FROM subscriptions`)).rowCount).toBe(0);
+      } finally {
+        await client.query('ROLLBACK').catch(() => {});
+        client.release();
+      }
+    }
+
     for (const table of ['subscriptions', 'subscription_renewals']) {
       expect(await visibleTo(alpha.companyId, 'owner', table)).toBeGreaterThan(0);
-      expect(await visibleTo(alpha.companyId, 'viewer', table)).toBe(0);
+      expect(await visibleTo(alpha.companyId, 'viewer', table)).toBe(
+        await visibleTo(alpha.companyId, 'owner', table),
+      );
       expect(await visibleTo(alpha.companyId, 'employee', table)).toBe(0);
       expect(await visibleTo(beta.companyId, 'owner', table)).toBe(0);
     }
   });
 
-  it('cannot be granted to a delegate, and refuses one granted everything else', async () => {
-    const DELEGATE = 'everything@subscriptions.test';
+  it('reaches a delegate only as far as the owner granted — view, then change', async () => {
     const DELEGATE_PASSWORD = 'delegate-password-long-enough';
 
-    const refused = await h.inject({
-      method: 'POST',
-      url: '/api/owner/permissions',
-      headers: as(alpha),
-      payload: {
-        name: 'Wants subscriptions',
-        email: 'wants@subscriptions.test',
-        password: DELEGATE_PASSWORD,
-        permissions: ['subscriptions'],
-      },
-    });
-    expect(refused.statusCode, refused.body).toBe(400);
+    /** Creates a delegate on alpha with the given access, signs them in, returns the token. */
+    const delegate = async (
+      email: string,
+      permissions: string[],
+      writePermissions: string[] = [],
+    ): Promise<string> => {
+      const grant = await h.inject({
+        method: 'POST',
+        url: '/api/owner/permissions',
+        headers: as(alpha),
+        payload: {
+          name: email,
+          email,
+          password: DELEGATE_PASSWORD,
+          permissions,
+          writePermissions,
+        },
+      });
+      expect(grant.statusCode, grant.body).toBe(201);
 
-    const grant = await h.inject({
-      method: 'POST',
-      url: '/api/owner/permissions',
-      headers: as(alpha),
-      payload: {
-        name: 'Granted everything',
-        email: DELEGATE,
-        password: DELEGATE_PASSWORD,
-        permissions: [
-          'dashboard',
-          'employees',
-          'attendance',
-          'live',
-          'salary',
-          'requests',
-          'holidays',
-          'announcements',
-          'leaderboard',
-          'rules',
-        ],
-      },
-    });
-    expect(grant.statusCode, grant.body).toBe(201);
-
-    const first = await h.inject({
-      method: 'POST',
-      url: '/api/auth/login/delegate',
-      payload: { email: DELEGATE, password: DELEGATE_PASSWORD },
-    });
-    expect(first.statusCode, first.body).toBe(200);
-    const second = await h.inject({
-      method: 'POST',
-      url: '/api/auth/login/delegate/verify',
-      payload: {
-        email: DELEGATE,
-        code: latestOtpFor(h, DELEGATE),
-        mfaToken: first.json().mfaToken,
-      },
-    });
-    expect(second.statusCode, second.body).toBe(200);
-    const token = second.json().accessToken as string;
-
-    const read = await h.inject({
-      method: 'GET',
-      url: '/api/owner/subscriptions',
-      headers: as(token),
-    });
-    expect(read.statusCode, read.body).toBe(403);
-    expect(read.json().error.code).toBe('NOT_PERMITTED');
+      const first = await h.inject({
+        method: 'POST',
+        url: '/api/auth/login/delegate',
+        payload: { email, password: DELEGATE_PASSWORD },
+      });
+      expect(first.statusCode, first.body).toBe(200);
+      const second = await h.inject({
+        method: 'POST',
+        url: '/api/auth/login/delegate/verify',
+        payload: { email, code: latestOtpFor(h, email), mfaToken: first.json().mfaToken },
+      });
+      expect(second.statusCode, second.body).toBe(200);
+      return second.json().accessToken as string;
+    };
 
     const someone = (await list(alpha)).subscriptions[0];
     if (!someone) throw new Error('the fixture has no subscription');
-    expect((await reveal(token, someone.id)).statusCode).toBe(403);
+
+    // Every other screen, at full change access — and still not this one.
+    const elsewhere = await delegate(
+      'everything-else@subscriptions.test',
+      ['dashboard', 'employees', 'attendance', 'live', 'salary', 'requests', 'holidays'],
+      ['employees', 'attendance', 'requests', 'holidays'],
+    );
+    const refused = await h.inject({
+      method: 'GET',
+      url: '/api/owner/subscriptions',
+      headers: as(elsewhere),
+    });
+    expect(refused.statusCode, refused.body).toBe(403);
+    expect(refused.json().error.code).toBe('NOT_PERMITTED');
+    expect((await reveal(elsewhere, someone.id)).statusCode).toBe(403);
+
+    /*
+     * VIEW opens the list — the database lets the viewer role read it since 0038 — but
+     * not a saved password. Revealing one is a POST, so it needs change access: "may look
+     * at what we pay for" is not "may log in to it".
+     */
+    const viewer = await delegate('views@subscriptions.test', ['subscriptions']);
+    const read = await h.inject({
+      method: 'GET',
+      url: '/api/owner/subscriptions',
+      headers: as(viewer),
+    });
+    expect(read.statusCode, read.body).toBe(200);
+    expect(
+      (read.json().subscriptions as { id: string }[]).some((sub) => sub.id === someone.id),
+    ).toBe(true);
+    const peek = await reveal(viewer, someone.id);
+    expect(peek.statusCode, peek.body).toBe(403);
+    expect(peek.json().error.code).toBe('READ_ONLY_ACCOUNT');
+
+    // VIEW & CHANGE reveals it, and the reveal is recorded under the delegate's name.
+    const manager = await delegate(
+      'manages@subscriptions.test',
+      ['subscriptions'],
+      ['subscriptions'],
+    );
+    const shown = await reveal(manager, someone.id);
+    expect(shown.statusCode, shown.body).toBe(200);
+
+    const { rows: trail } = await h.superuser.query<{
+      actor_id: string;
+      actor_name: string;
+      delegate_id: string | null;
+    }>(
+      `SELECT a.actor_id, a.actor_name, a.delegate_id
+         FROM audit_log a
+        WHERE a.company_id = $1 AND a.action = 'subscription.password.view'
+          AND a.delegate_id = (SELECT id FROM delegates WHERE email = $2)`,
+      [alpha.companyId, 'manages@subscriptions.test'],
+    );
+    expect(trail).toHaveLength(1);
+    // The owner's authority (every *_by references users), the delegate's hand.
+    expect(trail[0]?.actor_id).toBe(alpha.ownerId);
+    expect(trail[0]?.actor_name).toBe('manages@subscriptions.test (Designate Owner)');
   });
 
   it('refuses a request with no session', async () => {

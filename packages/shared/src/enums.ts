@@ -65,14 +65,20 @@ export const SESSION_ROLE = ['owner', 'employee', 'viewer'] as const;
 /**
  * The console areas a delegate can be granted, and the whole of what a permission is.
  *
- * Deliberately COARSE — one entry per screen, not per action, because a delegate cannot
- * act at all. "Can this person open Attendance" is a question an owner can answer while
- * setting the account up; "can this person read row 4 but not row 5" is one nobody can
- * maintain, and it is the shape that turns a permission list into a second, weaker copy
- * of the RLS policies.
+ * Deliberately COARSE — one entry per screen, not per action. "Can this person open
+ * Attendance, and may they change it" is a question an owner can answer while setting the
+ * account up; "can this person read row 4 but not row 5" is one nobody can maintain, and
+ * it is the shape that turns a permission list into a second, weaker copy of the RLS
+ * policies.
  *
- * The strings are URL segments, because the guard maps a request path straight to one:
- * /owner/attendance/... -> 'attendance'. A new screen appears here and nowhere else.
+ * The strings are the screens' URL segments (/owner/offer-letter -> 'offer-letter'), so
+ * the console's navigation can be filtered by href. The API does NOT derive an area from
+ * a request path — several screens share endpoints — and maps each route explicitly
+ * instead (apps/api/src/services/delegateAccess.service.ts).
+ *
+ * NOT HERE, AND NEVER GRANTABLE: Profile and Permissions. Permissions is the access-control
+ * configuration itself — a delegate who could change it could grant themselves anything —
+ * and Profile is the owner's own identity and sign-in.
  */
 export const DELEGATE_AREAS = [
   'dashboard',
@@ -85,7 +91,32 @@ export const DELEGATE_AREAS = [
   'announcements',
   'leaderboard',
   'rules',
+  'offer-letter',
+  'leaving-letter',
+  'subscriptions',
 ] as const;
+
+/**
+ * The areas with something on them a delegate could CHANGE — the ones an owner may grant
+ * "View & change" on, rather than "View" alone.
+ *
+ * Dashboard, Live and Salary are absent because they are reports: nothing on them writes
+ * through the owner console. (Live's one button is the owner's own punch, which goes
+ * through the staff routes a delegate has no access to; salaries are set from Employees.)
+ * Offering "change" on them would be a box that grants nothing.
+ */
+export const DELEGATE_CHANGEABLE_AREAS = [
+  'employees',
+  'attendance',
+  'requests',
+  'holidays',
+  'announcements',
+  'leaderboard',
+  'rules',
+  'offer-letter',
+  'leaving-letter',
+  'subscriptions',
+] as const satisfies readonly (typeof DELEGATE_AREAS)[number][];
 /**
  * Why an attendance day is waiting on a person, and NULL means it is not.
  *
@@ -142,6 +173,7 @@ export const HolidayType = z.enum(HOLIDAY_TYPE);
 export const AnnouncementAudience = z.enum(ANNOUNCEMENT_AUDIENCE);
 export const SessionRole = z.enum(SESSION_ROLE);
 export const DelegateArea = z.enum(DELEGATE_AREAS);
+export const DelegateChangeableArea = z.enum(DELEGATE_CHANGEABLE_AREAS);
 export const ReviewReason = z.enum(REVIEW_REASON);
 export const CheckoutClaimStatus = z.enum(CHECKOUT_CLAIM_STATUS);
 export const OtpPurpose = z.enum(OTP_PURPOSE);
@@ -160,6 +192,7 @@ export type HolidayType = z.infer<typeof HolidayType>;
 export type AnnouncementAudience = z.infer<typeof AnnouncementAudience>;
 export type SessionRole = z.infer<typeof SessionRole>;
 export type DelegateArea = z.infer<typeof DelegateArea>;
+export type DelegateChangeableArea = z.infer<typeof DelegateChangeableArea>;
 export type ReviewReason = z.infer<typeof ReviewReason>;
 export type CheckoutClaimStatus = z.infer<typeof CheckoutClaimStatus>;
 export type OtpPurpose = z.infer<typeof OtpPurpose>;

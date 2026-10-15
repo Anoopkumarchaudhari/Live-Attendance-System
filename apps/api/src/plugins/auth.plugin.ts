@@ -4,6 +4,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { AppError } from './errorHandler.plugin.js';
 import { TokenError, verifyAccessToken } from '../services/token.service.js';
+import { decideDelegate, knownAreas } from '../services/delegateAccess.service.js';
+import type { TenantContext } from './tenantContext.plugin.js';
 import {
   loadCompany,
   localDateFor,
@@ -111,22 +113,6 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
   }
 
   /**
-   * WHICH CONSOLE AREA A REQUEST BELONGS TO — `/owner/attendance/x/evidence` ->
-   * 'attendance'.
-   *
-   * The permission list is deliberately the URL segment (see DELEGATE_AREAS), so this
-   * is a lookup rather than a table of mappings that could drift from the routes. A
-   * path with no second segment, or one nobody has named, returns null and is refused:
-   * an area the list has never heard of is not one anybody has been granted.
-   */
-  function areaOf(url: string): string | null {
-    // Query string off first, then the leading /api prefix the app is mounted under.
-    const path = (url.split('?')[0] ?? '').replace(/^\/api/, '');
-    const match = /^\/owner\/([^/]+)/.exec(path);
-    return match?.[1] ?? null;
-  }
-
-  /**
    * §3.5 step 4: a pending employee reaches nothing but their own status page, and
    * that must be enforced server-side rather than by hiding routes in the UI.
    *
@@ -142,16 +128,6 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
     if (!tenant) throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
 
     /**
-     * A DELEGATE HAS NO ROW IN `users`, deliberately — see 0019. Their equivalent of
-     * "approved" is `delegates.is_active`, and it is read live for exactly the reason
-     * the user status is: an owner who disables an account expects that to bite on the
-     * next request, not whenever a fifteen-minute token happens to expire.
-     *
-     * Read under `withCompany`, whose 'system' context the `owner_or_system` policy
-     * admits. There is no owner in the picture at this point — the caller IS the
-     * delegate — so an owner-gated read would refuse the very check being made.
-     */
-    /**
      * A DELEGATE HAS NO STAFF CONSOLE.
      *
      * `requireApproved` guards every /me/ route, and a delegate has no row in `users` —
@@ -160,8 +136,8 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
      * attendance recorded" rather than "this is not your console".
      *
      * `requireOwner` does NOT reach this branch: it checks a delegate itself, with
-     * `assertDelegateActive` below, precisely so the owner console can admit them while
-     * the staff console never does.
+     * `admitDelegate` below, precisely so the owner console can admit them while the
+     * staff console never does.
      */
     if (tenant.role === 'viewer') {
       throw new AppError(
@@ -218,52 +194,21 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
    *
    * EVERY /owner ROUTE GOES THROUGH HERE, which is why the check lives here rather than
    * being spread across forty route definitions as a second argument somebody will
-   * forget on the forty-first. Two rules, both narrow:
+   * forget on the forty-first. For a delegate, three rules:
    *
-   *   1. A delegate may only READ. Any method other than GET is refused outright — not
-   *      "refused unless permitted", refused. They have no write permission to grant.
-   *   2. A delegate may only read an area on their list. An unrecognised path is
-   *      refused too: a screen nobody has named cannot have been granted.
+   *   1. The route must be one some screen of theirs uses — looked up route by route in
+   *      DELEGATE_ROUTES, never guessed from the URL. An unlisted route is owner-only.
+   *   2. A GET needs that screen on their VIEW list. It runs as 'viewer': no owner-gated
+   *      policy is satisfied and the transaction is READ ONLY, so a mistake in rule 1 is
+   *      caught twice more by PostgreSQL.
+   *   3. Anything else needs the screen on their CHANGE list. It then runs with the
+   *      owner's authority, and the audit trail names the delegate.
    *
-   * Neither of these is the last line of defence. `app_is_owner()` is false for them at
-   * every write policy in the schema, and their transaction is opened READ ONLY, so a
-   * mistake here is caught twice more by PostgreSQL. That is deliberate — this function
-   * is the one a future edit is most likely to get wrong.
+   * The permission lists are read from the delegate's row on THIS request — the same
+   * read that checks the account is still switched on — so taking a permission away
+   * bites on their very next request. This function is the one a future edit is most
+   * likely to get wrong; delegates.test.ts attacks it from every side.
    */
-  /**
-   * Is this delegate account still switched on?
-   *
-   * Read LIVE on every request, for the same reason a user's status is: an owner who
-   * turns an account off expects that to bite on the next request, not whenever a
-   * fifteen-minute token happens to lapse. Which screens they may see travels in the
-   * token instead — see the login — because changing scope is not an emergency and
-   * disabling an account is.
-   *
-   * Under `withCompany`, whose 'system' context the `owner_or_system` policy on
-   * delegates admits. There is no owner in the picture here: the caller IS the delegate,
-   * so an owner-gated read would refuse the very check being made.
-   */
-  async function assertDelegateActive(tenant: {
-    companyId: string;
-    userId: string;
-  }): Promise<void> {
-    const active = await fastify.withCompany(tenant.companyId, async (client) => {
-      const { rows } = await client.query<{ is_active: boolean }>(
-        `SELECT is_active FROM delegates WHERE id = $1`,
-        [tenant.userId],
-      );
-      return rows[0]?.is_active ?? false;
-    });
-
-    if (!active) {
-      throw new AppError(
-        403,
-        'ACCOUNT_NOT_ACTIVE',
-        'This account has been turned off. Ask the company owner about it.',
-      );
-    }
-  }
-
   async function requireOwner(req: FastifyRequest): Promise<void> {
     /*
      * A delegate is resolved and checked HERE rather than through requireApproved,
@@ -273,50 +218,118 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
     if (!req.tenant) await requireAuth(req);
 
     if (req.tenant?.role === 'viewer') {
-      await assertDelegateActive(req.tenant);
-    } else {
-      await requireApproved(req);
-    }
-    const tenant = req.tenant;
-
-    if (tenant?.role === 'owner') return;
-
-    if (tenant?.role === 'viewer') {
-      if (req.method !== 'GET') {
-        throw new AppError(
-          403,
-          'READ_ONLY_ACCOUNT',
-          'This account can view but not change anything. Ask the owner to make this change.',
-        );
-      }
-
-      /*
-       * A bare membership test is enough, and deliberately so.
-       *
-       * It looks like it should also check the area against DELEGATE_AREAS — `permissions`
-       * and `profile` are real /owner/ screens that are not grantable, so a permission list
-       * naming one would match a real destination. It cannot happen, and not merely because
-       * the write routes validate: `AccessTokenClaims` parses this claim as
-       * `z.array(DelegateArea)`, so a token carrying an ungrantable area FAILS VERIFICATION
-       * and the session is refused outright at requireAuth. A tampered `delegates.permissions`
-       * column therefore produces an account that cannot sign in at all, which is a safer
-       * failure than the one a second check here would produce.
-       *
-       * Left as one test on purpose. A redundant copy of the shared list here is the
-       * "second, weaker copy" 0019 warns about, and it would go stale quietly.
-       */
-      const area = areaOf(req.url);
-      if (!area || !tenant.permissions?.includes(area)) {
-        throw new AppError(
-          403,
-          'NOT_PERMITTED',
-          'This account has not been given access to that screen.',
-        );
-      }
+      await admitDelegate(req, req.tenant);
       return;
     }
 
+    await requireApproved(req);
+    if (req.tenant?.role === 'owner') return;
+
     throw new AppError(403, 'OWNER_ONLY', 'Only the company owner can do that.');
+  }
+
+  /**
+   * Is this delegate account still switched on, and what may it do right now?
+   *
+   * Read LIVE on every request: an owner who turns an account off, or takes a screen
+   * away, expects that to bite on the next request, not whenever a fifteen-minute token
+   * happens to lapse.
+   *
+   * Under `withCompany`, whose 'system' context the `owner_or_system` policy on
+   * delegates admits. There is no owner in the picture here: the caller IS the delegate,
+   * so an owner-gated read would refuse the very check being made. The owner's user id
+   * comes from owner_directory (one row per company, 0004) in the same round trip — it
+   * is what a change runs as, should this request be one.
+   */
+  async function loadDelegate(tenant: TenantContext) {
+    const row = await fastify.withCompany(tenant.companyId, async (client) => {
+      const { rows } = await client.query<{
+        name: string;
+        is_active: boolean;
+        permissions: string[];
+        write_permissions: string[];
+        owner_id: string | null;
+      }>(
+        `SELECT d.name, d.is_active, d.permissions, d.write_permissions,
+                (SELECT o.user_id FROM owner_directory o
+                  WHERE o.company_id = d.company_id) AS owner_id
+           FROM delegates d
+          WHERE d.id = $1`,
+        [tenant.userId],
+      );
+      return rows[0] ?? null;
+    });
+
+    if (!row?.is_active) {
+      throw new AppError(
+        403,
+        'ACCOUNT_NOT_ACTIVE',
+        'This account has been turned off. Ask the company owner about it.',
+      );
+    }
+
+    /*
+     * ONLY AREAS THAT EXIST, and that is not decoration now. The column is not validated
+     * against an enum (0019), and the token used to be what filtered it — a token naming
+     * an ungrantable area failed verification. The lists no longer come from the token,
+     * so the same filter is applied here: `permissions` or `profile` written into the
+     * column by hand grants nothing.
+     */
+    return {
+      name: row.name,
+      permissions: knownAreas(row.permissions),
+      writePermissions: knownAreas(row.write_permissions),
+      ownerId: row.owner_id,
+    };
+  }
+
+  async function admitDelegate(req: FastifyRequest, tenant: TenantContext): Promise<void> {
+    const delegate = await loadDelegate(tenant);
+    const decision = decideDelegate(req.method, req.routeOptions.url, req.params, delegate);
+
+    if (!decision.allowed) {
+      throw decision.code === 'READ_ONLY_ACCOUNT'
+        ? new AppError(
+            403,
+            'READ_ONLY_ACCOUNT',
+            'This account can view this screen but not change it. Ask the owner to give ' +
+              'you change access to it on their Permissions screen.',
+          )
+        : new AppError(
+            403,
+            'NOT_PERMITTED',
+            'This account has not been given access to that screen.',
+          );
+    }
+
+    if (!decision.change) {
+      // A read: stays 'viewer', READ ONLY, with the lists as they stand right now.
+      req.tenant = { ...tenant, permissions: delegate.permissions };
+      return;
+    }
+
+    if (!delegate.ownerId) {
+      // A company with no owner on record has nobody whose authority a change could run
+      // under. Not reachable through the product; refused rather than guessed at.
+      throw new AppError(403, 'NOT_PERMITTED', 'This change can only be made by the owner.');
+    }
+
+    /*
+     * A CHANGE, ADMITTED: from here the request is the owner's, made by this delegate.
+     *
+     * Every route below reads `req.tenant`, so swapping it is what makes forty write
+     * routes work for a delegate without one of them being edited — and what keeps the
+     * owner's own safeguards in force, since those compare against the owner's id
+     * (deactivating "yourself" is still refused when the target is the owner).
+     * `delegate` travels with it: it is what names them in the audit trail.
+     */
+    req.tenant = {
+      companyId: tenant.companyId,
+      userId: delegate.ownerId,
+      role: 'owner',
+      today: tenant.today,
+      delegate: { id: tenant.userId, name: delegate.name },
+    };
   }
 
   // Fastify passes (request, reply) to a preHandler; these guards only ever need the

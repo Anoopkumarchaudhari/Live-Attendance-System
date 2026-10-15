@@ -61,7 +61,7 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
     global: true,
     max: 240,
     timeWindow: 60_000,
-    keyGenerator: (req: FastifyRequest) => req.tenant?.userId ?? `ip:${req.ip}`,
+    keyGenerator: (req: FastifyRequest) => limitKey(req),
 
     /**
      * 'preHandler', NOT the default 'onRequest' — and without this every per-user
@@ -111,8 +111,20 @@ export const byIp = (max: number, windowMs: number) => ({
 export const byUser = (max: number, windowMs: number) => ({
   max,
   timeWindow: windowMs,
-  keyGenerator: (req: FastifyRequest) => req.tenant?.userId ?? `ip:${req.ip}`,
+  keyGenerator: (req: FastifyRequest) => limitKey(req),
 });
+
+/**
+ * Whose bucket a request comes out of.
+ *
+ * THE DELEGATE'S, when a delegate's change is running with the owner's authority. Their
+ * tenant then names the OWNER as the user (see requireOwner), so keying on `userId` alone
+ * would put a delegate revealing thirty saved passwords into the owner's own allowance —
+ * and lock the owner out of a screen for something they did not do.
+ */
+function limitKey(req: FastifyRequest): string {
+  return req.tenant?.delegate?.id ?? req.tenant?.userId ?? `ip:${req.ip}`;
+}
 
 /** §11: the join endpoint is 5 per IP per hour, to blunt company-code enumeration. */
 export const JOIN_LIMIT = byIp(5, 60 * 60 * 1000);

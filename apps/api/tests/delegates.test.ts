@@ -1,14 +1,23 @@
 /**
- * Delegate accounts — the ones that can look and not touch.
+ * Delegate accounts ("Designate Owner") — screen by screen, view or view & change.
  *
- * WHAT IS ACTUALLY ON TRIAL HERE is the claim "view only". It is made three times over
- * — a route guard, an RLS role that satisfies no write policy, and a transaction opened
+ * WHAT IS ACTUALLY ON TRIAL HERE is two claims. "View only" is made three times over —
+ * a route guard, an RLS role that satisfies no write policy, and a transaction opened
  * READ ONLY — and the tests below attack it from each side, including the one that
- * matters most: what happens if the route guard is wrong. A permission model nobody has
- * tried to break is a permission model nobody should trust.
+ * matters most: what happens if the route guard is wrong. "Change" is made once, by the
+ * route guard's table of which screen each route belongs to, so that table is attacked
+ * too: a change on one screen must not open another, and no route may be missing from
+ * it. A permission model nobody has tried to break is a permission model nobody should
+ * trust.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DELEGATE_AREAS, DELEGATE_CHANGEABLE_AREAS } from '@liveattendance/shared';
+import {
+  DELEGATE_ROUTES,
+  OWNER_ONLY_ROUTES,
+  areasFor,
+} from '../src/services/delegateAccess.service.js';
 import { latestOtpFor, startHarness, type Harness } from './helpers/harness.js';
 
 let h: Harness;
@@ -427,10 +436,11 @@ describe('what a delegate can reach', () => {
   });
 
   it('reads the screens it was granted', async () => {
-    for (const url of ['/api/owner/attendance', '/api/owner/rules']) {
+    for (const url of ['/api/owner/attendance', '/api/owner/rules', '/api/owner/holidays']) {
       const res = await h.inject({ method: 'GET', url, headers: as(token) });
-      // 'rules' was NOT granted; 'attendance' was.
-      const expected = url.includes('attendance') ? 200 : 403;
+      // 'attendance' was granted, and so was 'live' — whose screen reads the rules to
+      // know whether a punch needs a face. 'holidays' was not.
+      const expected = url.includes('holidays') ? 403 : 200;
       expect(res.statusCode, `${url}: ${res.body}`).toBe(expected);
     }
   });
@@ -445,11 +455,23 @@ describe('what a delegate can reach', () => {
     expect(res.json().error.code).toBe('NOT_PERMITTED');
   });
 
-  it('CANNOT WRITE ANYTHING, even on a screen it was granted', async () => {
+  it('CANNOT CHANGE A SCREEN IT MAY ONLY VIEW', async () => {
     /*
-     * The route guard's half of "view only": not "refused unless permitted", refused.
-     * There is no write permission to grant, so the method alone decides.
+     * The route guard's half of "view only". Attendance is on this account's view list
+     * and not its change list, so correcting a day is refused before the route runs —
+     * which is why any id will do here — and refused in words that say what would fix it.
      */
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/owner/attendance/00000000-0000-0000-0000-000000000000/status',
+      headers: as(token),
+      payload: { status: 'present' },
+    });
+    expect(res.statusCode, res.body).toBe(403);
+    expect(res.json().error.code).toBe('READ_ONLY_ACCOUNT');
+  });
+
+  it('cannot change a screen it was not given at all', async () => {
     const res = await h.inject({
       method: 'POST',
       url: '/api/owner/announcements',
@@ -457,7 +479,51 @@ describe('what a delegate can reach', () => {
       payload: { title: 'From a delegate', body: 'This should never be posted.' },
     });
     expect(res.statusCode, res.body).toBe(403);
-    expect(res.json().error.code).toBe('READ_ONLY_ACCOUNT');
+    expect(res.json().error.code).toBe('NOT_PERMITTED');
+  });
+
+  it("reads the roster for its person filter, without anybody's pay", async () => {
+    /*
+     * Attendance filters by person, so it may read the roster — and the roster carries
+     * each person's salary. Pay is blanked for a delegate holding no screen that shows
+     * pay anyway. A salary is set first, so a blank cannot be the fixture's doing.
+     */
+    const { rows: owner } = await h.superuser.query<{ id: string }>(
+      `SELECT id FROM users WHERE company_id = $1 AND role = 'owner'`,
+      [companyId],
+    );
+    const raise = await h.inject({
+      method: 'POST',
+      url: `/api/owner/employees/${theRow(owner, 'owner').id}/compensation`,
+      headers: as(ownerToken),
+      payload: {
+        monthlySalary: '45000.00',
+        pfPercent: '0',
+        allowance: '0.00',
+        effectiveFrom: '2026-01-01',
+      },
+    });
+    expect(raise.statusCode, raise.body).toBe(201);
+
+    const asOwner = await h.inject({
+      method: 'GET',
+      url: '/api/owner/employees',
+      headers: as(ownerToken),
+    });
+    const paid = (asOwner.json().employees as { monthlySalary: string | null }[]).filter(
+      (e) => e.monthlySalary !== null,
+    );
+    expect(paid.length).toBeGreaterThan(0);
+
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/employees',
+      headers: as(token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const employees = res.json().employees as { monthlySalary: string | null }[];
+    expect(employees.length).toBeGreaterThan(0);
+    expect(employees.every((e) => e.monthlySalary === null)).toBe(true);
   });
 
   it('CANNOT BE GRANTED AN UNGRANTABLE SCREEN, even by editing the column', async () => {
@@ -850,5 +916,323 @@ describe('the owner stays in control', () => {
       },
     });
     expect(res.statusCode, res.body).toBe(403);
+  });
+});
+
+/**
+ * CHANGE ACCESS — the owner's authority, lent screen by screen.
+ *
+ * A change a delegate makes runs as the owner (every `*_by` column references `users`,
+ * where a delegate has no row) and is recorded under the delegate's own name. What keeps
+ * that narrow is the route guard's table, so these tests lean on its edges: the screen
+ * next door, the routes that share a screen, the screens that are never delegated, and
+ * taking the access away again.
+ */
+describe('change access', () => {
+  const MANAGER = 'manager@delegate.test';
+  let managerId = '';
+  let token = '';
+
+  const grant = (payload: object) =>
+    h.inject({
+      method: 'PATCH',
+      url: `/api/owner/permissions/${managerId}`,
+      headers: as(ownerToken),
+      payload,
+    });
+
+  beforeAll(async () => {
+    const created = await h.inject({
+      method: 'POST',
+      url: '/api/owner/permissions',
+      headers: as(ownerToken),
+      payload: {
+        name: 'Office Manager',
+        email: MANAGER,
+        password: DELEGATE_PASSWORD,
+        // Holidays named only on the change list: the server adds it to the view list.
+        permissions: ['requests', 'offer-letter'],
+        writePermissions: ['holidays', 'requests'],
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    managerId = created.json().id as string;
+    token = await signIn(MANAGER);
+  });
+
+  it('stores a screen it may change as a screen it may see', async () => {
+    const listed = await h.inject({
+      method: 'GET',
+      url: '/api/owner/permissions',
+      headers: as(ownerToken),
+    });
+    const found = (
+      listed.json().delegates as {
+        email: string;
+        permissions: string[];
+        writePermissions: string[];
+      }[]
+    ).find((d) => d.email === MANAGER);
+    expect(found?.permissions).toEqual(['requests', 'holidays', 'offer-letter']);
+    expect(found?.writePermissions).toEqual(['requests', 'holidays']);
+
+    // And tells the console, which builds the "view only" notice from it.
+    const me = await h.inject({ method: 'GET', url: '/api/auth/me', headers: as(token) });
+    expect(me.json().user.writePermissions).toEqual(['requests', 'holidays']);
+  });
+
+  it('refuses change access on a screen with nothing to change', async () => {
+    const res = await grant({ permissions: ['dashboard'], writePermissions: ['dashboard'] });
+    expect(res.statusCode, res.body).toBe(400);
+  });
+
+  it("makes a change it was given — as the owner's authority, under its own name", async () => {
+    const res = await h.inject({
+      method: 'PUT',
+      url: '/api/owner/holidays/2026-12-25',
+      headers: as(token),
+      payload: { name: 'Christmas', holidayType: 'national' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const { rows } = await h.superuser.query<{
+      actor_id: string;
+      actor_name: string;
+      delegate_id: string | null;
+    }>(
+      `SELECT actor_id, actor_name, delegate_id FROM audit_log
+        WHERE company_id = $1 AND entity = 'holidays'
+        ORDER BY id DESC LIMIT 1`,
+      [companyId],
+    );
+    const row = theRow(rows, 'audit row');
+    const { rows: owner } = await h.superuser.query<{ id: string }>(
+      `SELECT id FROM users WHERE company_id = $1 AND role = 'owner'`,
+      [companyId],
+    );
+    // The owner's authority — `actor_id` references users…
+    expect(row.actor_id).toBe(theRow(owner, 'owner').id);
+    // …and the delegate's hand, by name and by id, so the owner never mistakes it for theirs.
+    expect(row.actor_name).toBe('Office Manager (Designate Owner)');
+    expect(row.delegate_id).toBe(managerId);
+  });
+
+  it("does not stamp the owner's own changes as a delegate's", async () => {
+    const res = await h.inject({
+      method: 'PUT',
+      url: '/api/owner/holidays/2026-12-31',
+      headers: as(ownerToken),
+      payload: { name: "New Year's Eve", holidayType: 'company' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const { rows } = await h.superuser.query<{ delegate_id: string | null }>(
+      `SELECT delegate_id FROM audit_log
+        WHERE company_id = $1 AND entity = 'holidays'
+        ORDER BY id DESC LIMIT 1`,
+      [companyId],
+    );
+    expect(theRow(rows, 'audit row').delegate_id).toBeNull();
+  });
+
+  it('reads Requests through every endpoint that screen actually calls', async () => {
+    /*
+     * None of these is under /owner/requests. While the guard read the area off the URL,
+     * a delegate granted Requests was refused the screen's own data.
+     */
+    for (const url of [
+      '/api/owner/leave',
+      '/api/owner/photo-requests',
+      '/api/owner/employees/pending',
+      '/api/owner/employees/decisions',
+      '/api/owner/requests/count',
+    ]) {
+      const res = await h.inject({ method: 'GET', url, headers: as(token) });
+      expect(res.statusCode, `${url}: ${res.body}`).toBe(200);
+    }
+  });
+
+  it('opens the letter it was given and not the other one', async () => {
+    const offer = await h.inject({
+      method: 'GET',
+      url: '/api/owner/letters/offer',
+      headers: as(token),
+    });
+    expect(offer.statusCode, offer.body).toBe(200);
+
+    // The letterhead comes from the company profile — read-only, whatever the grant.
+    const profile = await h.inject({
+      method: 'GET',
+      url: '/api/owner/profile',
+      headers: as(token),
+    });
+    expect(profile.statusCode, profile.body).toBe(200);
+
+    const leaving = await h.inject({
+      method: 'GET',
+      url: '/api/owner/letters/leaving',
+      headers: as(token),
+    });
+    expect(leaving.statusCode, leaving.body).toBe(403);
+    expect(leaving.json().error.code).toBe('NOT_PERMITTED');
+
+    // View only on the offer letter: saving it is refused.
+    const save = await h.inject({
+      method: 'PUT',
+      url: '/api/owner/letters/offer/design',
+      headers: as(token),
+      payload: {},
+    });
+    expect(save.statusCode, save.body).toBe(403);
+    expect(save.json().error.code).toBe('READ_ONLY_ACCOUNT');
+  });
+
+  it('NEVER REACHES PERMISSIONS OR PROFILE, whatever else it holds', async () => {
+    const everything = await grant({
+      permissions: [...DELEGATE_AREAS],
+      writePermissions: [...DELEGATE_CHANGEABLE_AREAS],
+    });
+    expect(everything.statusCode, everything.body).toBe(200);
+
+    const attempts = [
+      { method: 'GET' as const, url: '/api/owner/permissions' },
+      {
+        method: 'POST' as const,
+        url: '/api/owner/permissions',
+        payload: {
+          name: 'Escalated',
+          email: 'escalated@delegate.test',
+          password: DELEGATE_PASSWORD,
+        },
+      },
+      {
+        method: 'PATCH' as const,
+        url: `/api/owner/permissions/${managerId}`,
+        payload: { writePermissions: [...DELEGATE_CHANGEABLE_AREAS] },
+      },
+      { method: 'PATCH' as const, url: '/api/owner/profile', payload: { name: 'Taken Over' } },
+      { method: 'GET' as const, url: '/api/owner/audit' },
+    ];
+    for (const attempt of attempts) {
+      const res = await h.inject({ ...attempt, headers: as(token) });
+      expect(res.statusCode, `${attempt.method} ${attempt.url}: ${res.body}`).toBe(403);
+      expect(res.json().error.code).toBe('NOT_PERMITTED');
+    }
+  });
+
+  it('loses change access on its NEXT request, not when its token lapses', async () => {
+    const taken = await grant({ permissions: ['holidays'], writePermissions: [] });
+    expect(taken.statusCode, taken.body).toBe(200);
+
+    // The same token as before the change.
+    const res = await h.inject({
+      method: 'PUT',
+      url: '/api/owner/holidays/2026-12-26',
+      headers: as(token),
+      payload: { name: 'Boxing Day' },
+    });
+    expect(res.statusCode, res.body).toBe(403);
+    expect(res.json().error.code).toBe('READ_ONLY_ACCOUNT');
+
+    // And a screen taken away entirely is refused on the next request too.
+    const gone = await h.inject({
+      method: 'GET',
+      url: '/api/owner/leave',
+      headers: as(token),
+    });
+    expect(gone.statusCode, gone.body).toBe(403);
+    expect(gone.json().error.code).toBe('NOT_PERMITTED');
+  });
+
+  it('drops change access with the view, so no row can hold one without the other', async () => {
+    await grant({
+      permissions: ['holidays', 'rules'],
+      writePermissions: ['holidays', 'rules'],
+    });
+    // Only the view list is sent: Rules is unticked, and its change access goes with it.
+    const res = await grant({ permissions: ['holidays'] });
+    expect(res.statusCode, res.body).toBe(200);
+
+    const { rows } = await h.superuser.query<{
+      permissions: string[];
+      write_permissions: string[];
+    }>(`SELECT permissions, write_permissions FROM delegates WHERE id = $1`, [managerId]);
+    expect(theRow(rows, 'delegate').permissions).toEqual(['holidays']);
+    expect(theRow(rows, 'delegate').write_permissions).toEqual(['holidays']);
+
+    // And the database refuses the row the route would never write.
+    await expect(
+      h.superuser.query(
+        `UPDATE delegates SET write_permissions = ARRAY['rules'] WHERE id = $1`,
+        [managerId],
+      ),
+    ).rejects.toMatchObject({ code: '23514' });
+  });
+});
+
+/**
+ * THE GUARD'S TABLE AGAINST THE ROUTES THAT EXIST.
+ *
+ * A route missing from the table is refused to every delegate — safe, but a screen that
+ * half-works for somebody who was granted it. A table entry naming a route that does not
+ * exist is a grant that silently does nothing. Both are caught here, against the real
+ * application rather than a list somebody keeps by hand.
+ */
+describe('the route table', () => {
+  /** Every `METHOD /path` the application serves, rebuilt from Fastify's route tree. */
+  function servedRoutes(): string[] {
+    const served: string[] = [];
+    const stack: string[] = [];
+    for (const line of h.app.printRoutes({ commonPrefix: false }).split('\n')) {
+      const match = /^((?:│ {3}| {4})*)(?:├── |└── )(.*?)(?: \(([^)]*)\))?$/.exec(line);
+      if (!match) continue;
+      const depth = (match[1] ?? '').length / 4;
+      stack.length = depth;
+      stack[depth] = match[2] ?? '';
+      const methods = match[3];
+      if (!methods || methods === '-') continue;
+      for (const method of methods.split(', ')) {
+        if (method !== 'HEAD') served.push(`${method} ${stack.join('')}`);
+      }
+    }
+    return served;
+  }
+
+  it('reads the route tree correctly — or this whole block would pass by seeing nothing', () => {
+    const served = servedRoutes();
+    expect(served).toContain('GET /api/owner/dashboard');
+    expect(served).toContain('POST /api/owner/subscriptions/:id/password');
+    expect(served).toContain('PUT /api/owner/letters/signing');
+  });
+
+  it('names every /owner route, as delegable or as deliberately owner-only', () => {
+    const named = new Set([...Object.keys(DELEGATE_ROUTES), ...OWNER_ONLY_ROUTES]);
+    const unnamed = servedRoutes()
+      .filter((route) => route.includes(' /api/owner/'))
+      .map((route) => route.replace(' /api/', ' /'))
+      .filter((route) => !named.has(route));
+    expect(unnamed).toEqual([]);
+  });
+
+  it('names no route that does not exist', () => {
+    for (const route of [...Object.keys(DELEGATE_ROUTES), ...OWNER_ONLY_ROUTES]) {
+      const [method = '', url = ''] = route.split(' ');
+      expect(h.app.hasRoute({ method: method as 'GET', url: `/api${url}` }), route).toBe(true);
+    }
+  });
+
+  it('gives every screen something to view, and change only where change exists', () => {
+    const viewed = new Set<string>();
+    const changed = new Set<string>();
+    for (const route of Object.keys(DELEGATE_ROUTES)) {
+      const areas = [
+        ...areasFor(route, { kind: 'offer' }),
+        ...areasFor(route, { kind: 'leaving' }),
+      ];
+      for (const area of areas) (route.startsWith('GET ') ? viewed : changed).add(area);
+    }
+    // Every grantable screen opens; "View & change" is offered exactly where a route
+    // would honour it — never a box that grants nothing.
+    expect([...viewed].sort()).toEqual([...DELEGATE_AREAS].sort());
+    expect([...changed].sort()).toEqual([...DELEGATE_CHANGEABLE_AREAS].sort());
   });
 });
