@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import type { CompensationRow } from '../../services/payroll.service.js';
+import type { CompensationRow, OvertimeDay } from '../../services/payroll.service.js';
 
 /**
  * Payroll reads.
@@ -167,6 +167,48 @@ export async function fetchNonWorkingDays(
   return days;
 }
 
+/**
+ * The APPROVED overtime in a range, by date — see FORMULA_VERSION 3.
+ *
+ * `overtime_approved`, not `overtime_minutes > 0` alone: with approval switched on the
+ * minutes are a proposal until the owner agrees, and with it off the drain approves them
+ * as they are earned, so the one column answers both policies.
+ *
+ * THE DAY'S FULL-DAY LENGTH COMES OFF THE ROW. It is what the by-salary rate divides by,
+ * and reading the company's current figure instead would re-price every past month the
+ * day a full day is redefined — the exact thing rules_snapshot exists to prevent. Rows
+ * from before the snapshot carried it fall back to the schema default.
+ */
+export async function fetchApprovedOvertime(
+  client: PoolClient,
+  userId: string,
+  from: string,
+  to: string,
+): Promise<Map<string, OvertimeDay>> {
+  const { rows } = await client.query<{
+    work_date: string;
+    overtime_minutes: number;
+    full_day_minutes: number;
+  }>(
+    `SELECT work_date::text AS work_date, overtime_minutes,
+            COALESCE((rules_snapshot->>'minFullDayMinutes')::int, 480) AS full_day_minutes
+       FROM attendance
+      WHERE user_id = $1
+        AND work_date BETWEEN $2 AND $3
+        AND overtime_approved
+        AND overtime_minutes > 0
+      ORDER BY work_date`,
+    [userId, from, to],
+  );
+
+  return new Map(
+    rows.map((row) => [
+      row.work_date,
+      { minutes: Number(row.overtime_minutes), fullDayMinutes: Number(row.full_day_minutes) },
+    ]),
+  );
+}
+
 /** Approved PAID leave days in the period, before clamping to the monthly allowance. */
 export async function fetchPaidLeaveTaken(
   client: PoolClient,
@@ -204,15 +246,16 @@ export async function fetchCompensationSegments(
     monthly_salary: string | null;
     pf_percent: string;
     allowance: string;
+    overtime_rate: string | null;
     custom_fields: { label: string; amount: number | string; taxable: boolean }[];
   }>(
-    `(SELECT effective_from, monthly_salary, pf_percent, allowance, custom_fields
+    `(SELECT effective_from, monthly_salary, pf_percent, allowance, overtime_rate, custom_fields
         FROM compensation
        WHERE user_id = $1 AND effective_from <= $2
        ORDER BY effective_from DESC
        LIMIT 1)
      UNION ALL
-     (SELECT effective_from, monthly_salary, pf_percent, allowance, custom_fields
+     (SELECT effective_from, monthly_salary, pf_percent, allowance, overtime_rate, custom_fields
         FROM compensation
        WHERE user_id = $1 AND effective_from > $2 AND effective_from <= $3
        ORDER BY effective_from ASC)`,
@@ -224,6 +267,7 @@ export async function fetchCompensationSegments(
     monthlySalary: row.monthly_salary,
     pfPercent: row.pf_percent,
     allowance: row.allowance,
+    overtimeRate: row.overtime_rate,
     customAdditions: sumCustomFields(row.custom_fields),
   }));
 }
@@ -269,6 +313,8 @@ export interface SnapshotInput {
   allowance: string;
   customAdditions: string;
   pfAmount: string;
+  overtimeMinutes: number;
+  overtimePay: string;
   payable: string | null;
   warningFlags: string[];
   formulaVersion: number;
@@ -287,8 +333,10 @@ export async function insertSnapshot(client: PoolClient, input: SnapshotInput): 
     `INSERT INTO payroll_snapshots
        (company_id, user_id, period, month_days, present_days, half_days, absent_days,
         leave_days, paid_leave_days, full_days, gross_earned, allowance,
-        custom_additions, pf_amount, payable, warning_flags, formula_version, breakdown)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb)
+        custom_additions, pf_amount, payable, warning_flags, formula_version, breakdown,
+        overtime_minutes, overtime_pay)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,
+             $19,$20)
      ON CONFLICT (user_id, period) DO NOTHING`,
     [
       input.companyId,
@@ -311,6 +359,8 @@ export async function insertSnapshot(client: PoolClient, input: SnapshotInput): 
       input.warningFlags,
       input.formulaVersion,
       JSON.stringify(input.breakdown),
+      input.overtimeMinutes,
+      input.overtimePay,
     ],
   );
   return (rowCount ?? 0) > 0;

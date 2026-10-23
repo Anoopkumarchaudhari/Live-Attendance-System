@@ -38,7 +38,26 @@ const Money = Decimal.clone({
  * formula_version each frozen month was computed under, and a month already snapshotted
  * under 1 keeps its figures and its version.
  */
-export const FORMULA_VERSION = 2;
+/**
+ * 3 — APPROVED OVERTIME IS PAID.
+ *
+ * 0025 recorded overtime minutes and said plainly that paying them needed an hourly
+ * rate the product did not have. 0039 gave the compensation row one: a flat price per
+ * hour, or — the default — a rate DERIVED FROM THE SALARY the same way the daily rate
+ * is. Each approved overtime day contributes
+ *
+ *     minutes ÷ 60 × overtime_rate                      when a rate is set, else
+ *     minutes × (monthly ÷ days in month) ÷ full-day minutes
+ *
+ * where the full-day length is THE DAY'S OWN, from its rules_snapshot — somebody on a
+ * seven-hour shift earns a seventh of their daily rate per hour, not an eighth. Only
+ * APPROVED minutes count (`overtime_approved`), which is the switch the owner holds.
+ *
+ * Added to the payable AFTER PF: PF stays on gross earned, as note 1 says, because
+ * overtime is extra pay for extra hours and not part of the wage PF is reckoned on.
+ * Changing that would be another version.
+ */
+export const FORMULA_VERSION = 3;
 
 /**
  * The open decisions from §5.1, recorded here because payroll_snapshots stores
@@ -49,6 +68,8 @@ export const FORMULA_VERSION = 2;
  *   2. Allowance is flat monthly, NOT prorated by attendance.
  *   3. Week offs and holidays are PAID: they count toward full_days at the full daily
  *      rate. Absences are what reduce pay, not the calendar.
+ *   4. Approved overtime is paid per minute, at the row's rate or at the salary's
+ *      implied hourly rate, outside the PF base.
  *
  * Changing any of them is a version bump, not an edit.
  */
@@ -56,6 +77,8 @@ export const FORMULA_NOTES = {
   pfBasis: 'gross_earned',
   allowanceProrated: false,
   nonWorkingDaysPaid: true,
+  overtimePaid: 'approved_minutes',
+  overtimeDefaultRate: 'daily_rate_per_full_day_hour',
 } as const;
 
 export type WarningFlag =
@@ -88,6 +111,22 @@ export interface PayrollSegment {
   pfPercent: string;
   allowance: string;
   customAdditions: string;
+  /**
+   * The price of an hour of overtime under this row. NULL or absent: by salary — see
+   * FORMULA_VERSION 3. Optional so a caller with no overtime to pay need not say so.
+   */
+  overtimeRate?: string | null;
+  /**
+   * Each APPROVED overtime day in this segment: its minutes, and how long a full day
+   * was on that date (from the row's rules_snapshot). The day's own length is what the
+   * by-salary rate divides by, which is why this is a list and not a total.
+   */
+  overtimeDays?: readonly OvertimeDay[];
+}
+
+export interface OvertimeDay {
+  minutes: number;
+  fullDayMinutes: number;
 }
 
 export interface PayrollComputation {
@@ -109,6 +148,9 @@ export interface PayrollResult {
   paidLeaveDays: string;
   weekOffDays: string;
   holidayDays: string;
+  /** Approved overtime across the period, as minutes and as money (2 dp). */
+  overtimeMinutes: number;
+  overtimePay: string;
   warningFlags: WarningFlag[];
   formulaVersion: number;
   /**
@@ -122,9 +164,11 @@ export interface PayrollResult {
       fullDays: string;
       grossEarned: string;
       pfAmount: string;
+      overtimePay: string;
     }[];
     grossEarnedExact: string;
     pfAmountExact: string;
+    overtimePayExact: string;
     payableExact: string | null;
     notes: typeof FORMULA_NOTES;
   };
@@ -196,6 +240,8 @@ export function computePayroll(input: PayrollComputation): PayrollResult {
 
   let grossExact = new Money(0);
   let pfExact = new Money(0);
+  let overtimeExact = new Money(0);
+  let overtimeMinutes = 0;
   let fullDaysTotal = new Money(0);
 
   for (const segment of segments) {
@@ -226,14 +272,38 @@ export function computePayroll(input: PayrollComputation): PayrollResult {
     // changes the PF percentage applies the new rate only to days after it.
     const segmentPf = segmentGross.times(new Money(segment.pfPercent)).dividedBy(100);
 
+    /*
+     * OVERTIME, DAY BY DAY — see FORMULA_VERSION 3. A flat rate prices the minutes
+     * directly; the by-salary default divides the segment's daily rate by THAT DAY'S
+     * full-day length, so the rate is per hour of a normal day as it stood on the date.
+     * `fullDayMinutes` of zero cannot divide: a snapshot that says a full day is nothing
+     * is a snapshot nobody wrote, and the schema default stands in for it.
+     */
+    let segmentOvertime = new Money(0);
+    for (const day of segment.overtimeDays ?? []) {
+      overtimeMinutes += day.minutes;
+      if (segment.overtimeRate !== null && segment.overtimeRate !== undefined) {
+        segmentOvertime = segmentOvertime.plus(
+          new Money(day.minutes).times(new Money(segment.overtimeRate)).dividedBy(60),
+        );
+      } else {
+        const fullDay = day.fullDayMinutes > 0 ? day.fullDayMinutes : 480;
+        segmentOvertime = segmentOvertime.plus(
+          unitSalary.times(day.minutes).dividedBy(fullDay),
+        );
+      }
+    }
+
     grossExact = grossExact.plus(segmentGross);
     pfExact = pfExact.plus(segmentPf);
+    overtimeExact = overtimeExact.plus(segmentOvertime);
 
     perSegment.push({
       unitSalary: unitSalary.toString(),
       fullDays: fullDays.toString(),
       grossEarned: segmentGross.toString(),
       pfAmount: segmentPf.toString(),
+      overtimePay: segmentOvertime.toString(),
     });
   }
 
@@ -249,9 +319,13 @@ export function computePayroll(input: PayrollComputation): PayrollResult {
   const allowance = new Money(lastSegment.allowance);
   const customAdditions = new Money(lastSegment.customAdditions);
 
-  // payable = gross + allowance + custom − pf, from FULL-PRECISION gross and pf.
+  // payable = gross + allowance + custom + overtime − pf, from FULL-PRECISION terms.
   // Rounding the intermediates first would drift by a paisa or two per month.
-  const payableExact = grossExact.plus(allowance).plus(customAdditions).minus(pfExact);
+  const payableExact = grossExact
+    .plus(allowance)
+    .plus(customAdditions)
+    .plus(overtimeExact)
+    .minus(pfExact);
 
   let payable: Decimal | null = null;
   if (!salaryMissing) {
@@ -282,12 +356,17 @@ export function computePayroll(input: PayrollComputation): PayrollResult {
     paidLeaveDays: String(totalPaidLeave),
     weekOffDays: String(totalWeekOff),
     holidayDays: String(totalHoliday),
+    overtimeMinutes,
+    // Reported like gross: a month with no salary has no honest overtime figure either,
+    // even under a flat rate, because the payable it would feed is null.
+    overtimePay: salaryMissing ? '0.00' : round2(overtimeExact),
     warningFlags,
     formulaVersion: FORMULA_VERSION,
     breakdown: {
       perSegment,
       grossEarnedExact: grossExact.toString(),
       pfAmountExact: pfExact.toString(),
+      overtimePayExact: overtimeExact.toString(),
       payableExact: salaryMissing ? null : payableExact.toString(),
       notes: FORMULA_NOTES,
     },
@@ -315,6 +394,8 @@ export interface CompensationRow {
   pfPercent: string;
   allowance: string;
   customAdditions: string;
+  /** See PayrollSegment.overtimeRate. Absent means by salary. */
+  overtimeRate?: string | null;
 }
 
 export function buildSegments(
@@ -322,6 +403,12 @@ export function buildSegments(
   periodEnd: string,
   rows: CompensationRow[],
   dayStatuses: Map<string, PaidDayKind>,
+  /**
+   * Approved overtime by date, attributed to the segment the date falls in exactly as
+   * the paid days are — so a rate changed on the 16th prices the 15th's hours at the
+   * old figure. Optional: a caller with nothing to pay passes nothing.
+   */
+  overtimeDays: ReadonlyMap<string, OvertimeDay> = new Map(),
 ): PayrollSegment[] {
   if (rows.length === 0) {
     throw new Error('buildSegments needs at least one compensation row');
@@ -361,6 +448,12 @@ export function buildSegments(
         else paidLeaveDays += 1;
       }
 
+      const overtime: OvertimeDay[] = [];
+      for (const [date, day] of overtimeDays) {
+        if (date < start || date > end) continue;
+        overtime.push(day);
+      }
+
       return {
         days: daysBetween(start, end),
         presentDays,
@@ -372,6 +465,8 @@ export function buildSegments(
         pfPercent: row.pfPercent,
         allowance: row.allowance,
         customAdditions: row.customAdditions,
+        overtimeRate: row.overtimeRate ?? null,
+        overtimeDays: overtime,
       };
     });
 }

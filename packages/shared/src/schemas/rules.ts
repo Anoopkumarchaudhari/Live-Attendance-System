@@ -129,6 +129,120 @@ export const EmployeeIdScheme = z.object({
   empIdStart: z.number().int().min(1).max(9_999_999),
 });
 
+/**
+ * THE CARDS THAT CAN HAVE VARIANTS — see 0039.
+ *
+ * A variant is a copy of ONE Rules card, with its own values, for a named list of
+ * employees. Somebody is in at most one variant per card (the database enforces it) and
+ * on the company default otherwise. Employee IDs and Pay defaults are deliberately not
+ * here: the ID scheme numbers one roster, and the pay defaults seed a compensation row
+ * at approval, before anybody could have been put in a group.
+ */
+export const RULE_SECTIONS = [
+  'week',
+  'cutoffs',
+  'hours',
+  'check',
+  'area',
+  'leave',
+  'overtime',
+] as const;
+export const RuleSection = z.enum(RULE_SECTIONS);
+
+/** Each section's values — exactly the fields of the card it stands in for. */
+export const WeekRuleValues = z.object({
+  weekOffDays: z.array(WeekDay).max(6, 'At least one day must be a working day.'),
+});
+export const CutoffRuleValues = z
+  .object({
+    workdayStart: TimeOfDay,
+    halfDayAfter: TimeOfDay,
+    absentAfter: TimeOfDay,
+  })
+  .refine((r) => r.halfDayAfter < r.absentAfter, {
+    path: ['absentAfter'],
+    message: 'The absent cutoff must be later than the half-day cutoff.',
+  });
+export const HoursRuleValues = z
+  .object({
+    minFullDayMinutes: z.number().int().min(0).max(1440),
+    minHalfDayMinutes: z.number().int().min(0).max(1440),
+  })
+  .refine((r) => r.minHalfDayMinutes <= r.minFullDayMinutes, {
+    path: ['minHalfDayMinutes'],
+    message: 'A half day cannot require more time than a full day.',
+  });
+export const CheckRuleValues = z.object({ requireFacePunch: z.boolean() });
+export const AreaRuleValues = z.object({ geofence: GeofenceSchema });
+export const LeaveRuleValues = z.object({ paidLeavePerMonth: z.number().min(0).max(31) });
+export const OvertimeRuleValues = OvernightRules;
+
+/**
+ * Up to a hundred thousand members, which is the roster ceiling this product is sized
+ * for. A variant with NOBODY in it is refused rather than stored: it would judge no one
+ * and sit on the screen looking as though it did.
+ */
+const Members = z
+  .array(Uuid)
+  .min(1, 'Choose at least one employee for this group.')
+  .max(100_000);
+
+const VariantBase = z.object({
+  /** Present when editing an existing variant, so its id (and audit trail) is kept. */
+  id: Uuid.optional(),
+  label: z.string().trim().max(60).nullable().optional(),
+  memberIds: Members,
+});
+
+export const RuleVariant = z.discriminatedUnion('section', [
+  VariantBase.extend({ section: z.literal('week'), values: WeekRuleValues }),
+  VariantBase.extend({ section: z.literal('cutoffs'), values: CutoffRuleValues }),
+  VariantBase.extend({ section: z.literal('hours'), values: HoursRuleValues }),
+  VariantBase.extend({ section: z.literal('check'), values: CheckRuleValues }),
+  VariantBase.extend({ section: z.literal('area'), values: AreaRuleValues }),
+  VariantBase.extend({ section: z.literal('leave'), values: LeaveRuleValues }),
+  VariantBase.extend({ section: z.literal('overtime'), values: OvertimeRuleValues }),
+]);
+
+/**
+ * A section's variants, as the PATCH replaces them: the list sent is the list that
+ * stands afterwards. A section absent from the request is left alone; a section sent
+ * as `[]` loses every variant it had.
+ *
+ * ONE PERSON, ONE VARIANT PER SECTION — refused here as well as by the UNIQUE in 0039,
+ * because the database's refusal arrives as a 23505 with no field name and this one
+ * can say which section.
+ */
+const sectionList = <T extends z.ZodType<{ memberIds: string[] }>>(schema: T) =>
+  z
+    .array(schema)
+    .max(50)
+    .refine(
+      (variants) => {
+        const seen = new Set<string>();
+        for (const variant of variants) {
+          for (const id of variant.memberIds) {
+            if (seen.has(id)) return false;
+            seen.add(id);
+          }
+        }
+        return true;
+      },
+      { message: 'An employee can only be in one group for each rule.' },
+    );
+
+export const RuleOverridesUpdate = z
+  .object({
+    week: sectionList(RuleVariant.options[0]),
+    cutoffs: sectionList(RuleVariant.options[1]),
+    hours: sectionList(RuleVariant.options[2]),
+    check: sectionList(RuleVariant.options[3]),
+    area: sectionList(RuleVariant.options[4]),
+    leave: sectionList(RuleVariant.options[5]),
+    overtime: sectionList(RuleVariant.options[6]),
+  })
+  .partial();
+
 export const RulesUpdateRequest = z
   .object({
     weekOffDays: z.array(WeekDay).max(6, 'At least one day must be a working day.'),
@@ -161,6 +275,12 @@ export const RulesUpdateRequest = z
     defaultPfPercent: Percent,
     defaultAllowance: Money,
     paidLeavePerMonth: z.number().min(0).max(31),
+    /**
+     * The per-group variants, section by section — see RuleOverridesUpdate. In the same
+     * request as the defaults so one Save is one transaction: a default and the groups
+     * that depart from it are one decision, and half of it landing is the wrong state.
+     */
+    overrides: RuleOverridesUpdate,
   })
   .partial()
   .refine(
@@ -200,6 +320,14 @@ export const RulesSnapshot = z.object({
   nightCutoff: TimeOfDay.optional(),
   overtimeAfterMinutes: z.number().int().optional(),
   overtimeCapMinutes: z.number().int().optional(),
+  overtimeNeedsApproval: z.boolean().optional(),
+  /**
+   * Since 0039 the rules are the PERSON'S, not only the company's, so the reminder
+   * grace travels with the day too: the night job reads it off the row to decide when
+   * to ask "still at work?", rather than applying one company figure to a floor on two
+   * shift lengths.
+   */
+  checkoutReminderMinutes: z.number().int().optional(),
 });
 
 /**
@@ -291,6 +419,16 @@ export const CompanyDetailsRequest = z.object({
 
 export type AttendanceMode = z.infer<typeof AttendanceMode>;
 export type AttendanceRules = z.infer<typeof AttendanceRules>;
+export type RuleSection = z.infer<typeof RuleSection>;
+export type RuleVariant = z.infer<typeof RuleVariant>;
+export type RuleOverridesUpdate = z.infer<typeof RuleOverridesUpdate>;
+export type WeekRuleValues = z.infer<typeof WeekRuleValues>;
+export type CutoffRuleValues = z.infer<typeof CutoffRuleValues>;
+export type HoursRuleValues = z.infer<typeof HoursRuleValues>;
+export type CheckRuleValues = z.infer<typeof CheckRuleValues>;
+export type AreaRuleValues = z.infer<typeof AreaRuleValues>;
+export type LeaveRuleValues = z.infer<typeof LeaveRuleValues>;
+export type OvertimeRuleValues = z.infer<typeof OvertimeRuleValues>;
 export type CompanyAddressRequest = z.infer<typeof CompanyAddressRequest>;
 export type CompanyDetailsRequest = z.infer<typeof CompanyDetailsRequest>;
 export type CompanyLogoRequest = z.infer<typeof CompanyLogoRequest>;

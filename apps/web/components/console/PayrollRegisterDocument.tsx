@@ -12,9 +12,9 @@ import type { SalaryPayload, SalaryTotals } from "./SalaryBreakdown";
  * grand total, and behind that is a dated list of every day that cost somebody money.
  * Individual payslips are deliberately NOT part of this download: one person's slip is
  * a document you hand to that person, and thirty of them stapled together is a sheaf
- * where every employee can read every colleague's salary. The drill-down on the salary
- * screen prints the individual slip, one person at a time, which is the only way it
- * should ever leave the building.
+ * where every employee can read every colleague's salary. Individual slips are their
+ * own download — one at a time from the drill-down, or as a stack from the same menu
+ * as this (PayslipStackDocument), each slip on its own sheet so it can be handed out.
  *
  * THE EXCEPTIONS TABLE is what makes the register answerable. "4 half days" satisfies
  * an accountant and nobody else; four dates, each with a line saying why, is what an
@@ -57,6 +57,8 @@ export interface PayrollExport {
     grossEarned: string;
     pfAmount: string;
     allowance: string;
+    /** Approved overtime paid across the roster. */
+    overtimePay: string;
     payable: string | null;
   };
 }
@@ -224,6 +226,9 @@ export function PayrollRegisterDocument({ data }: { data: PayrollExport }) {
                     Allowance
                   </th>
                   <th scope="col" className="py-1.5 pr-2 text-right font-semibold">
+                    Overtime
+                  </th>
+                  <th scope="col" className="py-1.5 pr-2 text-right font-semibold">
                     PF
                   </th>
                   <th scope="col" className="py-1.5 text-right font-semibold">
@@ -252,6 +257,9 @@ export function PayrollRegisterDocument({ data }: { data: PayrollExport }) {
                       {formatMoney(row.totals.allowance)}
                     </td>
                     <td className="py-1.5 pr-2 text-right">
+                      {row.totals.overtimeMinutes > 0 ? formatMoney(row.totals.overtimePay) : "—"}
+                    </td>
+                    <td className="py-1.5 pr-2 text-right">
                       − {formatMoney(row.totals.pfAmount)}
                     </td>
                     <td className="py-1.5 text-right font-semibold">
@@ -262,7 +270,7 @@ export function PayrollRegisterDocument({ data }: { data: PayrollExport }) {
 
                 {data.employees.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="py-4 text-center">
+                    <td colSpan={10} className="py-4 text-center">
                       Nobody is on the roster for this period.
                     </td>
                   </tr>
@@ -281,6 +289,9 @@ export function PayrollRegisterDocument({ data }: { data: PayrollExport }) {
                     </td>
                     <td className="py-2 pr-2 text-right font-semibold">
                       {formatMoney(data.totals.allowance)}
+                    </td>
+                    <td className="py-2 pr-2 text-right font-semibold">
+                      {formatMoney(data.totals.overtimePay)}
                     </td>
                     <td className="py-2 pr-2 text-right font-semibold">
                       − {formatMoney(data.totals.pfAmount)}

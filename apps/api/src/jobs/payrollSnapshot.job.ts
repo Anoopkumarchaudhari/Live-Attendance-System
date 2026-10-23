@@ -7,6 +7,7 @@ import {
   type PaidDayKind,
 } from '../services/payroll.service.js';
 import {
+  fetchApprovedOvertime,
   fetchAttendanceCounts,
   fetchCompensationSegments,
   fetchDayStatuses,
@@ -15,6 +16,7 @@ import {
   insertSnapshot,
 } from '../db/queries/payroll.queries.js';
 import { activeDuringPeriod } from '../db/queries/employees.queries.js';
+import { queryRules, rulesForUser } from '../services/rules.service.js';
 
 /**
  * §5.6 — freeze the previous month.
@@ -79,12 +81,17 @@ export async function snapshotCompany(
     [to, from],
   );
 
-  const { rows: rulesRows } = await client.query<{
-    paid_leave_per_month: string;
-    week_off_days: number[];
-  }>(`SELECT paid_leave_per_month, week_off_days FROM attendance_rules`);
-  const paidLeavePerMonth = Number(rulesRows[0]?.paid_leave_per_month ?? 0);
-  const weekOffDaysRule = rulesRows[0]?.week_off_days ?? [];
+  /*
+   * THE RULES, READ FRESH AND RESOLVED PER PERSON (0039). Not through the cache: a
+   * freeze is the one read that must say what the database says this minute. The
+   * timezone only labels the object — nothing about pay depends on it — and `companies`
+   * sits outside RLS, so a plain lookup by id is the right read for it.
+   */
+  const { rows: companyRows } = await client.query<{ timezone: string }>(
+    `SELECT timezone FROM companies WHERE id = $1`,
+    [companyId],
+  );
+  const rules = await queryRules(client, companyId, companyRows[0]?.timezone ?? 'UTC');
 
   let written = 0;
   let skipped = 0;
@@ -101,9 +108,18 @@ export async function snapshotCompany(
       continue;
     }
 
+    // THEIR week and THEIR leave cap — the group's where they are in one, the
+    // company's otherwise. A company with no rules row at all pays nobody for Sundays
+    // and caps paid leave at zero, which is what it always did.
+    const personal = rules ? rulesForUser(rules, user.id) : null;
+    const paidLeavePerMonth = personal?.paidLeavePerMonth ?? 0;
+    const weekOffDaysRule = personal?.weekOffDays ?? [];
+
     const counts = await fetchAttendanceCounts(client, user.id, from, to);
     const paidLeaveTaken = await fetchPaidLeaveTaken(client, user.id, from, to);
     const paidLeaveDays = clampPaidLeave(paidLeaveTaken, paidLeavePerMonth);
+    // Approved overtime, dated, so a mid-month rate change splits it like the days.
+    const overtime = await fetchApprovedOvertime(client, user.id, from, to);
 
     /*
      * Week offs and holidays are paid days (formula version 2), and they come from the
@@ -152,6 +168,8 @@ export async function snapshotCompany(
               pfPercent: compensation[0]?.pfPercent ?? '0',
               allowance: compensation[0]?.allowance ?? '0',
               customAdditions: compensation[0]?.customAdditions ?? '0',
+              overtimeRate: compensation[0]?.overtimeRate ?? null,
+              overtimeDays: [...overtime.values()],
             },
           ]
         : buildSegments(
@@ -159,6 +177,7 @@ export async function snapshotCompany(
             to,
             compensation,
             new Map<string, PaidDayKind>([...nonWorking, ...attended]),
+            overtime,
           );
 
     const result = computePayroll({ daysInMonth: monthDays, segments });
@@ -178,6 +197,8 @@ export async function snapshotCompany(
       allowance: result.allowance,
       customAdditions: result.customAdditions,
       pfAmount: result.pfAmount,
+      overtimeMinutes: result.overtimeMinutes,
+      overtimePay: result.overtimePay,
       payable: result.payable,
       warningFlags: result.warningFlags,
       formulaVersion: result.formulaVersion,

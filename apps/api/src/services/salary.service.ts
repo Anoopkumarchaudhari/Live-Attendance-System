@@ -11,6 +11,7 @@ import {
   type WarningFlag,
 } from './payroll.service.js';
 import {
+  fetchApprovedOvertime,
   fetchAttendanceCounts,
   fetchCompensationSegments,
   fetchDayStatuses,
@@ -56,6 +57,13 @@ export interface SalaryMonth {
   monthlySalary: string | null;
   pfPercent: string;
   allowance: string;
+  /**
+   * Approved overtime this month and what it paid (FORMULA_VERSION 3). `overtimeRate` is
+   * the row in force at the end of the month: a price per hour, or null for "by salary".
+   */
+  overtimeMinutes: number;
+  overtimePay: string;
+  overtimeRate: string | null;
 
   /** monthly_salary / daysInMonth, at full precision — the workings, not a rounding. */
   unitSalary: string;
@@ -80,6 +88,8 @@ export interface SalaryResult {
     paidLeaveDays: number;
     weekOffDays: number;
     holidayDays: number;
+    overtimeMinutes: number;
+    overtimePay: string;
     grossEarned: string;
     pfAmount: string;
     allowance: string;
@@ -164,6 +174,7 @@ export async function computeSalary(
   let grossTotal = new Decimal(0);
   let pfTotal = new Decimal(0);
   let allowanceTotal = new Decimal(0);
+  let overtimeTotal = new Decimal(0);
   let payableTotal = new Decimal(0);
   let anyPayable = false;
 
@@ -175,6 +186,10 @@ export async function computeSalary(
       window.from,
       window.to,
     );
+    // Approved overtime, dated, so a rate changed mid-month prices each day under the
+    // row that was in force on it — the same split the paid days get.
+    const overtime = await fetchApprovedOvertime(client, input.userId, window.from, window.to);
+    const overtimeMinutes = [...overtime.values()].reduce((sum, day) => sum + day.minutes, 0);
 
     // The allowance cap is monthly, so it is applied per month rather than once
     // across a year — otherwise eleven months of leave would ride on January's cap.
@@ -214,6 +229,11 @@ export async function computeSalary(
         monthlySalary: null,
         pfPercent: '0',
         allowance: '0.00',
+        // The minutes are a fact about the month; the money is not, with no salary to
+        // derive a rate from and no payable for it to join.
+        overtimeMinutes,
+        overtimePay: '0.00',
+        overtimeRate: null,
         unitSalary: '0',
         fullDays: String(counts.presentDays - counts.halfDays + paidLeaveDays),
         grossEarned: '0.00',
@@ -244,7 +264,7 @@ export async function computeSalary(
       dayStatuses.set(date, kind);
     }
 
-    const segments = buildSegments(window.from, window.to, compensation, dayStatuses);
+    const segments = buildSegments(window.from, window.to, compensation, dayStatuses, overtime);
     const monthDays = daysInMonth(window.period);
     const result = computePayroll({ daysInMonth: monthDays, segments });
 
@@ -268,6 +288,9 @@ export async function computeSalary(
       monthlySalary: effective?.monthlySalary ?? null,
       pfPercent: effective?.pfPercent ?? '0',
       allowance: result.allowance,
+      overtimeMinutes: result.overtimeMinutes,
+      overtimePay: result.overtimePay,
+      overtimeRate: effective?.overtimeRate ?? null,
       unitSalary,
       fullDays: result.fullDays,
       grossEarned: result.grossEarned,
@@ -279,6 +302,7 @@ export async function computeSalary(
     grossTotal = grossTotal.plus(result.grossEarned);
     pfTotal = pfTotal.plus(result.pfAmount);
     allowanceTotal = allowanceTotal.plus(result.allowance);
+    overtimeTotal = overtimeTotal.plus(result.overtimePay);
     if (result.payable !== null) {
       payableTotal = payableTotal.plus(result.payable);
       anyPayable = true;
@@ -300,6 +324,8 @@ export async function computeSalary(
       paidLeaveDays: sum((m) => m.paidLeaveDays),
       weekOffDays: sum((m) => m.weekOffDays),
       holidayDays: sum((m) => m.holidayDays),
+      overtimeMinutes: sum((m) => m.overtimeMinutes),
+      overtimePay: round2(overtimeTotal),
       grossEarned: round2(grossTotal),
       pfAmount: round2(pfTotal),
       allowance: round2(allowanceTotal),

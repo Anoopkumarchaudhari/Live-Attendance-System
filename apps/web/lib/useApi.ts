@@ -401,12 +401,6 @@ export function useApi<T>(path: string | null, options?: { silent?: boolean }): 
  * session belongs to one company, but keyed properly so a screen that ever shows two
  * does not thrash a single slot.
  */
-const MONEY = new Intl.NumberFormat('en-IN', {
-  style: 'currency',
-  currency: 'INR',
-  minimumFractionDigits: 2,
-});
-
 const TIME_BY_ZONE = new Map<string, Intl.DateTimeFormat>();
 
 function timeFormatter(timezone: string): Intl.DateTimeFormat {
@@ -437,11 +431,10 @@ function timeFormatter(timezone: string): Intl.DateTimeFormat {
 }
 
 /** Formats money the way the whole product does: Indian digit grouping, 2 dp. */
-export function formatMoney(value: string | null): string {
-  // NULL means "not configured" and renders as an em dash — never as zero (§5.5).
-  if (value === null) return '—';
-  return MONEY.format(Number(value));
-}
+// Lives in lib/money so node-tested helpers can print an amount without loading this
+// module (and, through it, the environment check). Re-exported so screens keep
+// importing it from here.
+export { formatMoney } from './money';
 
 export function formatTime(iso: string | null, timezone: string): string {
   if (!iso) return '—';

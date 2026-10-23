@@ -31,6 +31,7 @@ import {
   LetterTemplateRequest,
   OwnerProfileRequest,
   PhotoChangeDecisionRequest,
+  RULE_SECTIONS,
   RulesUpdateRequest,
   SavedLetterEditRequest,
   SavedLetterRequest,
@@ -40,7 +41,17 @@ import {
 import { AppError } from '../plugins/errorHandler.plugin.js';
 import type { Env } from '../env.js';
 import { localDateFor, invalidateCompany, type CompanyCache } from '../services/company.service.js';
-import { invalidateRules, loadRules, type RulesCache } from '../services/rules.service.js';
+import {
+  invalidateRules,
+  loadRules,
+  rulesForUser,
+  type RulesCache,
+} from '../services/rules.service.js';
+import {
+  UnknownMemberError,
+  fetchOverrideSnapshot,
+  replaceSectionOverrides,
+} from '../db/queries/ruleOverrides.queries.js';
 import { writeAudit, diff } from '../services/audit.service.js';
 import { endOfMonth, localDayOfWeek } from '../services/attendance.service.js';
 import { hashPassword } from '../services/crypto.service.js';
@@ -534,6 +545,10 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       return fetchDayDetail(client, date, {
         today: localDateFor(company.timezone),
         weekOffDays: rules?.weekOffDays ?? [],
+        // Each person's own week decides whether THEIR empty cell is an absence (0039).
+        ...(rules
+          ? { weekOffDaysFor: (userId: string) => rulesForUser(rules, userId).weekOffDays }
+          : {}),
       });
     });
   });
@@ -718,7 +733,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     const employees = await Promise.all(
       roster.map(async ({ photoKey, ...rest }) => ({
         ...rest,
-        ...(withoutPay ? { monthlySalary: null } : {}),
+        ...(withoutPay ? { monthlySalary: null, overtimeRate: null } : {}),
         photoUrl: photoKey ? await signPhoto(req, photoKey) : null,
       })),
     );
@@ -903,6 +918,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           monthlySalary: body.monthlySalary,
           pfPercent: body.pfPercent,
           allowance: body.allowance,
+          // Omitted is "by salary", the same as an explicit null (0039).
+          overtimeRate: body.overtimeRate ?? null,
           customFields: body.customFields,
           effectiveFrom: body.effectiveFrom,
           note: body.note,
@@ -966,12 +983,14 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
 
       const employees = [];
       for (const person of staff) {
+        // Their own week and leave cap (0039), resolved in memory from the cached rules.
+        const personal = rulesForUser(rules, person.id);
         const salary = await computeSalary(client, {
           userId: person.id,
           from,
           to,
-          weekOffDays: rules.weekOffDays,
-          paidLeavePerMonth: rules.paidLeavePerMonth,
+          weekOffDays: personal.weekOffDays,
+          paidLeavePerMonth: personal.paidLeavePerMonth,
         });
 
         employees.push({
@@ -1118,6 +1137,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       let grossTotal = new Decimal(0);
       let pfTotal = new Decimal(0);
       let allowanceTotal = new Decimal(0);
+      let overtimeTotal = new Decimal(0);
       let payableTotal = new Decimal(0);
       let anyPayable = false;
       let unconfigured = 0;
@@ -1125,12 +1145,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
 
       const employees = [];
       for (const person of staff) {
+        const personal = rulesForUser(rules, person.id);
         const salary = await computeSalary(client, {
           userId: person.id,
           from,
           to,
-          weekOffDays: rules.weekOffDays,
-          paidLeavePerMonth: rules.paidLeavePerMonth,
+          weekOffDays: personal.weekOffDays,
+          paidLeavePerMonth: personal.paidLeavePerMonth,
         });
 
         const days = (exceptionsFor.get(person.id) ?? []).map((day) => ({
@@ -1166,6 +1187,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         grossTotal = grossTotal.plus(salary.totals.grossEarned);
         pfTotal = pfTotal.plus(salary.totals.pfAmount);
         allowanceTotal = allowanceTotal.plus(salary.totals.allowance);
+        overtimeTotal = overtimeTotal.plus(salary.totals.overtimePay);
         if (salary.totals.payable === null) {
           unconfigured += 1;
         } else {
@@ -1206,9 +1228,91 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           grossEarned: round2(grossTotal),
           pfAmount: round2(pfTotal),
           allowance: round2(allowanceTotal),
+          overtimePay: round2(overtimeTotal),
           // Null, not zero, when NOBODY on the roster has a salary configured (§5.5).
           payable: anyPayable ? round2(payableTotal) : null,
         },
+      };
+    });
+  });
+
+  /**
+   * EVERY SLIP AT ONCE — each person's full workings, for the download that prints a
+   * stack of payslips one to a sheet.
+   *
+   * THE REGISTER IS NOT THIS. `/owner/salary/export` is one document for the owner's
+   * file: a row per person and a grand total. This is thirty documents, each for the
+   * person named on it, produced in one go because an owner printing payday slips from
+   * the drill-down was pressing the same two buttons thirty times. The screen hands
+   * over what its table is showing — the ticked people, or everyone — and the same
+   * `employees=` narrows it here, so the stack and the screen cannot disagree about who
+   * is in it.
+   *
+   * The shape is `/owner/salary/:id` repeated, with the company block sent once: the
+   * screen puts it back on each slip, so a slip in the stack and a slip from the
+   * drill-down are drawn by the same component from the same fields and cannot differ.
+   */
+  fastify.get('/owner/salary/slips', owner, async (req) => {
+    const { tenant, company } = context(req);
+    const query = req.query as Record<string, string | undefined>;
+    const { from, to } = resolveSalaryRange(query, localDateFor(company.timezone));
+    const only = query.employees
+      ? query.employees.split(',').map((id) => Uuid.parse(id))
+      : null;
+
+    return fastify.withTenant(tenant, async (client) => {
+      const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+      const { rows: staff } = await client.query<{
+        id: string;
+        name: string;
+        employee_code: string | null;
+        department: string | null;
+        joining_date: string | null;
+      }>(
+        // The register's roster, in the table's order, so the stack comes out of the
+        // printer in the order the screen lists people.
+        `SELECT id, name, employee_code, department, joining_date::text AS joining_date
+           FROM users WHERE ${activeDuringPeriod(1)}
+            AND ($2::uuid[] IS NULL OR id = ANY($2::uuid[]))
+          ORDER BY employee_code NULLS LAST, name`,
+        [from, only],
+      );
+
+      const slips = [];
+      for (const person of staff) {
+        const personal = rulesForUser(rules, person.id);
+        const salary = await computeSalary(client, {
+          userId: person.id,
+          from,
+          to,
+          weekOffDays: personal.weekOffDays,
+          paidLeavePerMonth: personal.paidLeavePerMonth,
+        });
+        slips.push({
+          employee: {
+            id: person.id,
+            name: person.name,
+            employeeCode: person.employee_code,
+            department: person.department,
+            joiningDate: person.joining_date,
+          },
+          // The month-by-month workings included, unlike the register: a slip is the
+          // document that shows the arithmetic, and that is what each of these is.
+          ...salary,
+        });
+      }
+
+      return {
+        period: { from, to },
+        company: {
+          name: company.name,
+          companyCode: company.companyCode,
+          timezone: company.timezone,
+          logoUrl: company.logoKey ? await signPhoto(req, company.logoKey) : null,
+        },
+        slips,
       };
     });
   });
@@ -1246,12 +1350,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         throw new AppError(404, 'EMPLOYEE_NOT_FOUND', 'No such employee on this roster.');
       }
 
+      const personal = rulesForUser(rules, id);
       const salary = await computeSalary(client, {
         userId: id,
         from,
         to,
-        weekOffDays: rules.weekOffDays,
-        paidLeavePerMonth: rules.paidLeavePerMonth,
+        weekOffDays: personal.weekOffDays,
+        paidLeavePerMonth: personal.paidLeavePerMonth,
       });
 
       return {
@@ -1600,17 +1705,20 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       }
 
       const { rows: before } = await client.query<{
+        user_id: string;
         work_date: string;
         first_in: string | null;
         last_out: string | null;
         day_status: string;
         status_override: StatusOverride | null;
       }>(
-        `SELECT work_date, first_in, last_out, day_status, status_override
+        `SELECT user_id, work_date, first_in, last_out, day_status, status_override
            FROM attendance WHERE id = $1`,
         [id],
       );
       const previous = before[0];
+      // The PERSON'S rules as they stand (0039) — their group's cutoffs, not the floor's.
+      const personal = previous ? rulesForUser(rules, previous.user_id) : rules;
 
       const field = body.firstIn !== undefined ? 'first_in' : 'last_out';
       const oldValue = previous
@@ -1637,7 +1745,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       const correctedFirstIn = body.firstIn ?? previous?.first_in ?? null;
       const correctedLastOut = body.lastOut ?? previous?.last_out ?? null;
       const derived = previous
-        ? rederiveCorrectedDay(previous, rules, correctedFirstIn, correctedLastOut)
+        ? rederiveCorrectedDay(previous, personal, correctedFirstIn, correctedLastOut)
         : null;
 
       const { rowCount } = await client.query(
@@ -1685,7 +1793,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           derived?.workedMinutes ?? null,
           derived?.isLate ?? null,
           derived?.lateByMinutes ?? null,
-          derived ? JSON.stringify(toRulesSnapshot(rules)) : null,
+          derived ? JSON.stringify(toRulesSnapshot(personal)) : null,
           derived?.overtimeMinutes ?? null,
           derived?.reviewReason ?? null,
         ],
@@ -1979,6 +2087,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       );
       const row = found[0];
       if (!row) throw new AppError(404, 'NOT_FOUND', 'That attendance day was not found.');
+      // Their own rules (0039), for the fallbacks and the re-derivation below.
+      const personal = rulesForUser(rules, row.user_id);
 
       if (body.decision === 'ask') {
         if (!row.first_in) {
@@ -2027,7 +2137,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
        * day, an overtime figure, and an attribution. Only the times and the minutes differ.
        */
       const fullDay =
-        Number(row.rules_snapshot?.minFullDayMinutes) || rules.minFullDayMinutes || 480;
+        Number(row.rules_snapshot?.minFullDayMinutes) || personal.minFullDayMinutes || 480;
 
       let lastOut: string | null = null;
       let derived: Derived | null = null;
@@ -2052,7 +2162,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           );
         }
         lastOut = new Date(new Date(row.first_in).getTime() + fullDay * 60_000).toISOString();
-        derived = rederiveCorrectedDay(row, rules, row.first_in, lastOut);
+        derived = rederiveCorrectedDay(row, personal, row.first_in, lastOut);
         overtimeMinutes = 0;
       } else if (body.decision === 'worked_until') {
         if (!row.first_in) {
@@ -2227,7 +2337,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
             day_status: claim.day_status,
             status_override: claim.status_override,
           },
-          rules,
+          // The employee's own rules (0039), since the day being re-judged is theirs.
+          rulesForUser(rules, claim.user_id),
           claim.first_in,
           claimedOut,
         );
@@ -3702,6 +3813,24 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     };
   });
 
+  /**
+   * The per-group variants (0039), with their members, for the Rules screen.
+   *
+   * ITS OWN ROUTE rather than a field on GET /owner/rules, which the Live screen also
+   * reads: a company that has put most of its roster in groups would otherwise send the
+   * membership of every group to a page that wants two booleans and a cutoff.
+   *
+   * Read from the tables, not the cache, so the screen shows what was last SAVED — the
+   * cache may be a minute behind on another instance, and this is the page that edits
+   * the thing.
+   */
+  fastify.get('/owner/rules/overrides', owner, async (req) => {
+    const { tenant } = context(req);
+    return fastify.withTenant(tenant, async (client) => ({
+      overrides: await fetchOverrideSnapshot(client),
+    }));
+  });
+
   fastify.patch('/owner/rules', owner, async (req) => {
     const { tenant, company } = context(req);
     const body = RulesUpdateRequest.parse(req.body);
@@ -3846,6 +3975,55 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         ip: who.ip,
         userAgent: who.userAgent,
       });
+
+      /**
+       * THE PER-GROUP VARIANTS (0039), section by section, in the same transaction as
+       * the defaults above. Each section sent is replaced whole — see
+       * replaceSectionOverrides — and audited as its own entry, before and after, so the
+       * change history can say "the Saturday crew gained two people" rather than bury it
+       * inside a diff of the company row.
+       */
+      if (body.overrides) {
+        for (const section of RULE_SECTIONS) {
+          const variants = body.overrides[section];
+          if (!variants) continue;
+
+          const beforeVariants = await fetchOverrideSnapshot(client, section);
+          try {
+            await replaceSectionOverrides(client, {
+              companyId: tenant.companyId,
+              section,
+              variants,
+              actorId: who.id,
+            });
+          } catch (err) {
+            if (err instanceof UnknownMemberError) {
+              throw new AppError(
+                400,
+                'UNKNOWN_EMPLOYEE',
+                'One of the people chosen for a group is not on this roster. Reload the ' +
+                  'page and pick them again.',
+                { section, missing: err.ids },
+              );
+            }
+            throw err;
+          }
+          const afterVariants = await fetchOverrideSnapshot(client, section);
+
+          await writeAudit(client, tenant.companyId, {
+            actorId: who.id,
+            actorName: who.name,
+            actorRole: 'owner',
+            action: 'rules.overrides.update',
+            entity: 'rule_overrides',
+            entityId: null,
+            before: { section, variants: beforeVariants },
+            after: { section, variants: afterVariants },
+            ip: who.ip,
+            userAgent: who.userAgent,
+          });
+        }
+      }
     });
 
     /**
@@ -3901,7 +4079,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           note: body.note,
           actorId: who.id,
           actorName: who.name,
-          rules,
+          // Resolved for whoever the request turns out to belong to (0039).
+          rulesFor: (userId) => rulesForUser(rules, userId),
           ip: who.ip,
           userAgent: who.userAgent,
         }),

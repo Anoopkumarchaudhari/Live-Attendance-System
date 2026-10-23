@@ -27,6 +27,9 @@ export const PayrollBreakdown = z.object({
   pfAmount: Money,
   allowance: Money,
   customAdditions: Money,
+  /** Approved overtime, as minutes and as money. Optional: snapshots before 0039 have neither. */
+  overtimeMinutes: z.number().int().min(0).optional(),
+  overtimePay: Money.optional(),
   payable: Money,
   /** e.g. NEGATIVE_PAYABLE_CLAMPED, NO_SALARY_CONFIGURED. */
   warningFlags: z.array(z.string()),
@@ -46,12 +49,24 @@ export const CompensationSegment = z.object({
   allowance: Money,
 });
 
+/**
+ * WHAT AN HOUR OF OVERTIME IS WORTH — see 0039.
+ *
+ * NULL is the default and means "by salary": derived on each overtime day from the
+ * monthly salary — monthly ÷ days in that month ÷ hours in a full day. A figure here is
+ * a flat price per hour that replaces the derivation. Zero is a real price (time off in
+ * lieu, not money) and is not the same as unset, which is why this is nullable rather
+ * than defaulted.
+ */
+export const OvertimeRate = Money.refine((s) => !s.startsWith('-'), 'A rate cannot be negative.');
+
 export const CompensationRow = z.object({
   id: Uuid,
   userId: Uuid,
   monthlySalary: Money.nullable(),
   pfPercent: Percent,
   allowance: Money,
+  overtimeRate: OvertimeRate.nullable(),
   customFields: z.array(
     z.object({
       label: z.string().trim().min(1).max(60),
@@ -73,6 +88,8 @@ export const CompensationCreateRequest = z.object({
   monthlySalary: Money.nullable(),
   pfPercent: Percent,
   allowance: Money,
+  /** Omitted or null: by salary. See OvertimeRate. */
+  overtimeRate: OvertimeRate.nullable().optional(),
   customFields: CompensationRow.shape.customFields.default([]),
   effectiveFrom: IsoDate,
   note: z.string().trim().max(500).optional(),
@@ -91,6 +108,8 @@ export const PayrollSnapshot = z.object({
   grossEarned: Money,
   allowance: Money,
   customAdditions: Money,
+  overtimeMinutes: z.number().int().min(0).optional(),
+  overtimePay: Money.optional(),
   pfAmount: Money,
   /** Null when monthly_salary was never configured. Never 0 in that case. */
   payable: Money.nullable(),

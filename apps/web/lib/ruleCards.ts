@@ -1,0 +1,348 @@
+/**
+ * The Rules screen's CARDS — what each one owns, what its Save sends, and the one line
+ * it shows while it is folded shut.
+ *
+ * The screen used to be one form with one Save at the bottom: every field on the page
+ * went in one PATCH, and a rejected PF percentage cost the working week its save too.
+ * Each card now saves ITSELF, and the server has always allowed that — every field in
+ * RulesUpdateRequest is optional and the UPDATE coalesces what is absent — so the pure
+ * part of "which fields are this card's, and which of them moved" lives here, where it
+ * can be tested without a DOM.
+ */
+
+import type { GeofenceValue } from '../components/console/GeofencePicker';
+import { formatHhMm, formatWorkedDuration } from './dates';
+import { formatMoney } from './money';
+import type { RuleSection } from './ruleOverrides';
+
+export type Geofence = GeofenceValue & { strict: boolean };
+
+/** The company's rules as GET /owner/rules sends them. */
+export interface Rules {
+  weekOffDays: number[];
+  workdayStart: string;
+  halfDayAfter: string;
+  absentAfter: string;
+  /**
+   * How long somebody has to actually WORK, as opposed to when they have to arrive.
+   * Both are snapshotted onto every attendance row and read by `deriveDayStatus`.
+   */
+  minFullDayMinutes: number;
+  minHalfDayMinutes: number;
+  geofence: Geofence;
+  requireFacePunch: boolean;
+  empIdPrefix: string;
+  empIdStart: number;
+  empIdNext: number;
+  defaultPfPercent: string;
+  defaultAllowance: string;
+  paidLeavePerMonth: number;
+  /**
+   * NIGHT SHIFTS AND OVERTIME — the five settings that make a shift running past
+   * midnight and a forgotten check-out tellable apart. See migration 0025.
+   */
+  nightCutoff: string;
+  overtimeAfterMinutes: number;
+  overtimeCapMinutes: number;
+  overtimeNeedsApproval: boolean;
+  checkoutReminderMinutes: number;
+  employeeIdLocked: boolean;
+}
+
+/** The nine cards, in the order they are drawn. */
+export const RULE_CARDS = [
+  'week',
+  'cutoffs',
+  'hours',
+  'check',
+  'area',
+  'ids',
+  'pay',
+  'leave',
+  'overtime',
+] as const;
+
+export type RuleCard = (typeof RULE_CARDS)[number];
+
+export const CARD_TITLE: Record<RuleCard, string> = {
+  week: 'Working week',
+  cutoffs: 'Day cutoffs',
+  hours: 'Working hours',
+  check: 'Attendance check',
+  area: 'Office area',
+  ids: 'Employee IDs',
+  pay: 'Pay defaults',
+  leave: 'Paid leave',
+  overtime: 'Night shifts and overtime',
+};
+
+/**
+ * The fields each card owns. A card is dirty when any of these differ from what was
+ * loaded, and its Save sends ALL of them — not only the ones that moved — because the
+ * server's cross-field checks (half day before absent, half day shorter than full day)
+ * only run when both halves of a pair arrive together.
+ */
+export const CARD_FIELDS: { readonly [C in RuleCard]: readonly (keyof Rules)[] } = {
+  week: ['weekOffDays'],
+  cutoffs: ['workdayStart', 'halfDayAfter', 'absentAfter'],
+  hours: ['minFullDayMinutes', 'minHalfDayMinutes'],
+  check: ['requireFacePunch'],
+  area: ['geofence'],
+  ids: ['empIdPrefix', 'empIdStart'],
+  pay: ['defaultPfPercent', 'defaultAllowance'],
+  leave: ['paidLeavePerMonth'],
+  overtime: [
+    'nightCutoff',
+    'overtimeAfterMinutes',
+    'overtimeCapMinutes',
+    'overtimeNeedsApproval',
+    'checkoutReminderMinutes',
+  ],
+};
+
+/**
+ * The group section a card carries, if it has one. Employee IDs and Pay defaults have
+ * none — see migration 0039 for why those two are one-per-company by nature.
+ */
+export const CARD_SECTION: { readonly [C in RuleCard]: RuleSection | null } = {
+  week: 'week',
+  cutoffs: 'cutoffs',
+  hours: 'hours',
+  check: 'check',
+  area: 'area',
+  ids: null,
+  pay: null,
+  leave: 'leave',
+  overtime: 'overtime',
+};
+
+/**
+ * The two working weeks nearly every company uses, plus an escape hatch.
+ *
+ * Presets rather than seven bare checkboxes: "Monday to Friday" is the question an
+ * owner is actually answering, and deriving it from which boxes are ticked is work
+ * the screen should do for them.
+ */
+export const WEEK_PRESETS = {
+  mon_fri: [0, 6],
+  mon_sat: [0],
+} as const;
+
+export type WeekMode = 'mon_fri' | 'mon_sat' | 'custom';
+
+export function weekModeOf(days: readonly number[]): WeekMode {
+  const sorted = [...days].sort().join(',');
+  if (sorted === WEEK_PRESETS.mon_fri.join(',')) return 'mon_fri';
+  if (sorted === WEEK_PRESETS.mon_sat.join(',')) return 'mon_sat';
+  return 'custom';
+}
+
+export const DAY_NAMES = [
+  'Sunday',
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+];
+
+/**
+ * Money and percentages cross the wire as DECIMAL STRINGS, never JS numbers.
+ *
+ * schemas/common.ts is explicit about why: an IEEE double cannot represent 0.1, and
+ * the payroll engine works in decimal.js against NUMERIC(12,2). `toFixed(2)` also
+ * normalises what a number input hands over: '', '12', '12.5' and '12.505' all have to
+ * arrive as something matching /^\d{1,3}(\.\d{1,2})?$/.
+ */
+export function decimalString(value: string | number): string {
+  const parsed = Number(String(value).trim());
+  return Number.isFinite(parsed) ? parsed.toFixed(2) : '0.00';
+}
+
+/**
+ * A field's value in the form the API takes it — so two values that only differ in
+ * how they were typed ('12' and '12.00', or days ticked in a different order) compare
+ * equal and do not leave a card looking unsaved.
+ */
+function encode<K extends keyof Rules>(key: K, value: Rules[K]): unknown {
+  switch (key) {
+    case 'defaultPfPercent':
+    case 'defaultAllowance':
+      return decimalString(value as string);
+    case 'weekOffDays':
+      return [...(value as number[])].sort((a, b) => a - b);
+    case 'geofence': {
+      const fence = value as Geofence;
+      return {
+        label: fence.label,
+        lat: fence.lat,
+        lng: fence.lng,
+        radiusM: fence.radiusM,
+        strict: fence.strict,
+      };
+    }
+    default:
+      return value;
+  }
+}
+
+/** Which of a card's fields the draft moves away from what was loaded. */
+export function changedFields(
+  data: Rules,
+  draft: Partial<Rules> | null,
+  card: RuleCard,
+): (keyof Rules)[] {
+  if (!draft) return [];
+  return CARD_FIELDS[card].filter((key) => {
+    if (!(key in draft)) return false;
+    const drafted = draft[key] as Rules[typeof key];
+    return JSON.stringify(encode(key, drafted)) !== JSON.stringify(encode(key, data[key]));
+  });
+}
+
+/** Has the owner changed any of this card's own values? Groups are counted separately. */
+export function cardFieldsDirty(
+  data: Rules,
+  draft: Partial<Rules> | null,
+  card: RuleCard,
+): boolean {
+  return changedFields(data, draft, card).length > 0;
+}
+
+/**
+ * The PATCH body that saves these cards' values: every field of each card that is
+ * dirty, encoded the way the API takes it. A card that has not moved sends nothing,
+ * and the Employee ID scheme is never sent once codes are issued — the API refuses the
+ * fields then, so posting them would 409 forever.
+ */
+export function cardsPayload(
+  data: Rules,
+  draft: Partial<Rules> | null,
+  cards: readonly RuleCard[],
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  const current: Rules = { ...data, ...draft };
+  for (const card of cards) {
+    if (!cardFieldsDirty(data, draft, card)) continue;
+    if (card === 'ids' && data.employeeIdLocked) continue;
+    for (const key of CARD_FIELDS[card]) body[key] = encode(key, current[key]);
+  }
+  return body;
+}
+
+/** The draft with these cards' fields taken out — null once nothing is left in it. */
+export function dropCards(
+  draft: Partial<Rules> | null,
+  cards: readonly RuleCard[],
+): Partial<Rules> | null {
+  if (!draft) return null;
+  const dropped = new Set<keyof Rules>(cards.flatMap((card) => CARD_FIELDS[card]));
+  const rest = Object.fromEntries(
+    Object.entries(draft).filter(([key]) => !dropped.has(key as keyof Rules)),
+  ) as Partial<Rules>;
+  return Object.keys(rest).length === 0 ? null : rest;
+}
+
+/**
+ * The one line a folded card shows: its values, in words, so an owner scanning the
+ * page can see what each rule says without opening any of them. `groups` is how many
+ * groups the card has, named at the end because a rule with groups is a rule where
+ * the line above is not the whole story.
+ */
+export function cardSummary(card: RuleCard, rules: Rules, groups = 0): string {
+  const parts: string[] = [];
+  switch (card) {
+    case 'week': {
+      const mode = weekModeOf(rules.weekOffDays);
+      if (mode === 'mon_fri') parts.push('Monday to Friday');
+      else if (mode === 'mon_sat') parts.push('Monday to Saturday');
+      else if (rules.weekOffDays.length === 0) parts.push('No days off');
+      else
+        parts.push(
+          `Off on ${[...rules.weekOffDays]
+            .sort((a, b) => a - b)
+            .map((day) => DAY_NAMES[day])
+            .filter(Boolean)
+            .join(', ')}`,
+        );
+      break;
+    }
+    case 'cutoffs':
+      parts.push(
+        `Starts ${formatHhMm(rules.workdayStart)}`,
+        `Half day after ${formatHhMm(rules.halfDayAfter)}`,
+        `Absent after ${formatHhMm(rules.absentAfter)}`,
+      );
+      break;
+    case 'hours':
+      parts.push(
+        `Full day ${formatWorkedDuration(rules.minFullDayMinutes)}`,
+        `Half day ${formatWorkedDuration(rules.minHalfDayMinutes)}`,
+      );
+      break;
+    case 'check':
+      parts.push(rules.requireFacePunch ? 'Face + location' : 'Location only');
+      break;
+    case 'area': {
+      const fence = rules.geofence;
+      parts.push(
+        fence.label?.trim() || (fence.lat === null ? 'No location set' : 'Location set'),
+        `${fence.radiusM} m`,
+        fence.strict ? 'punches outside are refused' : 'punches outside are flagged',
+      );
+      break;
+    }
+    case 'ids':
+      parts.push(`${rules.empIdPrefix}${rules.empIdStart} onward`);
+      if (rules.employeeIdLocked)
+        parts.push(`next ${rules.empIdPrefix}${rules.empIdNext}`, 'locked');
+      break;
+    case 'pay':
+      parts.push(
+        `PF ${decimalString(rules.defaultPfPercent)}%`,
+        `Allowance ${formatMoney(decimalString(rules.defaultAllowance))} per month`,
+      );
+      break;
+    case 'leave':
+      parts.push(
+        rules.paidLeavePerMonth === 0
+          ? 'No paid leave'
+          : `${rules.paidLeavePerMonth} paid ${rules.paidLeavePerMonth === 1 ? 'day' : 'days'} per month`,
+      );
+      break;
+    case 'overtime':
+      parts.push(
+        `Shift may run until ${formatHhMm(rules.nightCutoff)}`,
+        `Overtime after ${formatWorkedDuration(rules.overtimeAfterMinutes)}`,
+        `up to ${formatWorkedDuration(rules.overtimeCapMinutes)}`,
+      );
+      if (rules.overtimeNeedsApproval) parts.push('needs approval');
+      break;
+  }
+  if (groups > 0) parts.push(`${groups} ${groups === 1 ? 'group' : 'groups'}`);
+  return parts.join(' · ');
+}
+
+/**
+ * The line a folded group shows under its name: what it says, then who it applies to.
+ *
+ * A named group lists its people, up to three, because the name alone does not say who
+ * is in it. An unnamed group is already titled by its people (variantTitle), so it
+ * carries a count instead of saying the same names twice.
+ */
+export function groupSummary(
+  section: RuleSection,
+  rules: Rules,
+  group: { label: string; values: Partial<Rules>; memberIds: readonly string[] },
+  nameOf: (userId: string) => string | undefined,
+): string {
+  const values = cardSummary(section, { ...rules, ...group.values });
+  const count = group.memberIds.length;
+  const counted = `${count} ${count === 1 ? 'employee' : 'employees'}`;
+  if (count === 0) return `${values} · nobody yet`;
+  if (group.label.trim() === '') return `${values} · ${counted}`;
+  const names = group.memberIds.map(nameOf).filter((name): name is string => Boolean(name));
+  if (names.length === 0 || names.length > 3) return `${values} · ${counted}`;
+  return `${values} · ${names.join(', ')}`;
+}

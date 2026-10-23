@@ -517,3 +517,112 @@ describe('the engine is genuinely pure', () => {
     expect(input).toEqual(snapshot);
   });
 });
+
+/**
+ * FORMULA VERSION 3 — approved overtime is paid.
+ *
+ * Two rates, and the by-salary one is the interesting case: it divides THE DAY'S OWN
+ * full-day length into the daily rate, so a seven-hour shift's hour is worth more than an
+ * eight-hour shift's from the same monthly salary. PF stays on gross earned; overtime is
+ * extra pay outside it.
+ */
+describe('FORMULA_VERSION 3: approved overtime is paid', () => {
+  // 31,000 over 31 days: a daily rate of exactly 1,000, so every figure below is legible.
+  const base = { days: 31, presentDays: 1, monthlySalary: '31000' };
+
+  it('prices a flat rate per hour', () => {
+    const result = computePayroll({
+      daysInMonth: 31,
+      segments: [
+        oneSegment({
+          ...base,
+          overtimeRate: '100.00',
+          overtimeDays: [{ minutes: 90, fullDayMinutes: 480 }],
+        }),
+      ],
+    });
+    expect(result.overtimeMinutes).toBe(90);
+    expect(result.overtimePay).toBe('150.00');
+    expect(result.payable).toBe('1150.00');
+    expect(result.formulaVersion).toBe(3);
+  });
+
+  it('derives the rate from the salary and the day’s own full-day length', () => {
+    const eightHour = computePayroll({
+      daysInMonth: 31,
+      segments: [
+        oneSegment({ ...base, overtimeRate: null, overtimeDays: [{ minutes: 120, fullDayMinutes: 480 }] }),
+      ],
+    });
+    // 1,000 a day over eight hours is 125 an hour; two hours is 250.
+    expect(eightHour.overtimePay).toBe('250.00');
+
+    const sevenHour = computePayroll({
+      daysInMonth: 31,
+      segments: [
+        oneSegment({ ...base, overtimeDays: [{ minutes: 120, fullDayMinutes: 420 }] }),
+      ],
+    });
+    // The same two hours on a seven-hour day: 1,000 ÷ 7 × 2 = 285.714…, rounded once.
+    expect(sevenHour.overtimePay).toBe('285.71');
+    expect(sevenHour.payable).toBe('1285.71');
+  });
+
+  it('keeps PF on gross earned, not on overtime', () => {
+    const result = computePayroll({
+      daysInMonth: 31,
+      segments: [
+        oneSegment({
+          ...base,
+          pfPercent: '12',
+          overtimeDays: [{ minutes: 120, fullDayMinutes: 480 }],
+        }),
+      ],
+    });
+    expect(result.pfAmount).toBe('120.00'); // 12% of 1,000, untouched by the 250
+    expect(result.payable).toBe('1130.00'); // 1,000 + 250 − 120
+  });
+
+  it('pays nothing, and reports null, when no salary is set — even under a flat rate', () => {
+    const result = computePayroll({
+      daysInMonth: 31,
+      segments: [
+        oneSegment({
+          ...base,
+          monthlySalary: null,
+          overtimeRate: '100.00',
+          overtimeDays: [{ minutes: 60, fullDayMinutes: 480 }],
+        }),
+      ],
+    });
+    expect(result.payable).toBeNull();
+    expect(result.overtimePay).toBe('0.00');
+    // The minutes are still a fact about the month.
+    expect(result.overtimeMinutes).toBe(60);
+  });
+
+  it('attributes each overtime day to the pay record in force on it', () => {
+    const segments = buildSegments(
+      '2026-07-01',
+      '2026-07-31',
+      [
+        { effectiveFrom: '2026-01-01', monthlySalary: '31000', pfPercent: '0', allowance: '0', customAdditions: '0', overtimeRate: null },
+        { effectiveFrom: '2026-07-16', monthlySalary: '31000', pfPercent: '0', allowance: '0', customAdditions: '0', overtimeRate: '200.00' },
+      ],
+      new Map(),
+      new Map([
+        ['2026-07-10', { minutes: 60, fullDayMinutes: 480 }],
+        ['2026-07-20', { minutes: 60, fullDayMinutes: 480 }],
+      ]),
+    );
+    expect(at(segments, 0).overtimeDays).toEqual([{ minutes: 60, fullDayMinutes: 480 }]);
+    expect(at(segments, 0).overtimeRate).toBeNull();
+    expect(at(segments, 1).overtimeDays).toEqual([{ minutes: 60, fullDayMinutes: 480 }]);
+    expect(at(segments, 1).overtimeRate).toBe('200.00');
+
+    const result = computePayroll({ daysInMonth: 31, segments });
+    // One hour by salary (31,000 ÷ 31 ÷ 8 = 125) plus one hour at the new flat 200.
+    expect(result.overtimePay).toBe('325.00');
+    expect(result.overtimeMinutes).toBe(120);
+  });
+});

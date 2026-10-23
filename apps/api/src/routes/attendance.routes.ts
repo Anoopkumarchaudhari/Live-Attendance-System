@@ -7,7 +7,12 @@ import { byUser } from '../plugins/rateLimit.plugin.js';
 import { localDateFor } from '../services/company.service.js';
 import { geofenceMessage, verifyPunch } from '../services/geo.service.js';
 import { localMinutes, parseHhMm, toRulesSnapshot } from '../services/attendance.service.js';
-import { loadRules, staleRules, type RulesCache } from '../services/rules.service.js';
+import {
+  loadRules,
+  rulesForUser,
+  staleRules,
+  type RulesCache,
+} from '../services/rules.service.js';
 import {
   PhotoKeyError,
   assertKeyBelongsToCompany,
@@ -169,9 +174,9 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
      * Read through withTenant so RLS scopes it, and cached so the 09:00 spike does
      * not become one rules query per punch.
      */
-    let rules;
+    let companyRules;
     try {
-      rules = await fastify.withTenant(tenant, (client) =>
+      companyRules = await fastify.withTenant(tenant, (client) =>
         loadRules(client, rulesCache, tenant.companyId, company.timezone),
       );
     } catch (err) {
@@ -179,18 +184,27 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
       // than inside loadRules. Falling back keeps the offline outbox reachable — a
       // punch that 500s on the way to being queued is a punch lost, which is exactly
       // what invariant 3 forbids.
-      rules = staleRules(rulesCache, tenant.companyId);
-      if (!rules) throw err;
+      companyRules = staleRules(rulesCache, tenant.companyId);
+      if (!companyRules) throw err;
       req.log.warn({ err }, 'serving cached attendance rules; database unreachable');
     }
 
-    if (!rules) {
+    if (!companyRules) {
       throw new AppError(
         500,
         'RULES_MISSING',
         'This company has no attendance rules configured. Ask the owner to open the Rules page.',
       );
     }
+
+    /*
+     * THIS PERSON'S RULES (0039): the company default with their own group's variants
+     * laid over it. Resolved in memory from the cached entry — stale or fresh — so a
+     * per-person cutoff, fence or face check adds nothing to the punch path's cost and
+     * nothing that an outage can take away. Everything below, including the snapshot
+     * frozen onto the day, is theirs rather than the company's.
+     */
+    const rules = rulesForUser(companyRules, tenant.userId);
 
     // §6.3 — verify BEFORE recording, and always report the measured distance. This
     // comes first because an unreadable fix or a punch outside a strict fence makes
@@ -676,13 +690,18 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
   /** Read-only rules, so the client can show accuracy and the radius before punching. */
   fastify.get('/attendance/rules', { preHandler: fastify.requireApproved }, async (req) => {
     const { tenant, company } = requireContext(req);
-    const rules = await fastify.withTenant(tenant, (client) =>
+    const companyRules = await fastify.withTenant(tenant, (client) =>
       loadRules(client, rulesCache, tenant.companyId, company.timezone, {
         onStale: (err) =>
           req.log.warn({ err }, 'serving cached attendance rules; database unreachable'),
       }),
     );
-    if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+    if (!companyRules) {
+      throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+    }
+    // The person's own, so the radius and cutoff the client shows are the ones the
+    // punch is about to be judged by.
+    const rules = rulesForUser(companyRules, tenant.userId);
 
     return {
       weekOffDays: rules.weekOffDays,

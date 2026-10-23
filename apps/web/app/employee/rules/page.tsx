@@ -2,6 +2,7 @@
 
 import { formatHhMm, formatWorkedDuration } from '../../../lib/dates';
 import { useApi } from '../../../lib/useApi';
+import type { RuleSection } from '../../../lib/ruleOverrides';
 
 /**
  * §9 Rules — read-only. "Exists to make disputes rarer."
@@ -29,9 +30,25 @@ interface Rules {
   defaultPfPercent: string;
   defaultAllowance: string;
   timezone: string;
+  /**
+   * The cards whose values were set for THIS PERSON'S GROUP rather than the whole
+   * company (0039). Named so the screen can say so: a week that differs from the
+   * colleague at the next desk is a surprise unless somebody says it was meant.
+   */
+  customised?: RuleSection[];
 }
 
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** "Set for your group" — on the cards it is true of, in the group's own words. */
+function GroupMark({ on }: { on: boolean }) {
+  if (!on) return null;
+  return (
+    <span className="ml-2 inline-flex items-center rounded-pill border border-brand/40 bg-brand-wash px-2 py-0.5 align-middle font-mono text-[11px] uppercase tracking-[0.08em] text-brand-ink">
+      Set for your group
+    </span>
+  );
+}
 
 export default function EmployeeRulesPage() {
   const { data, error, loading } = useApi<Rules>('/me/rules');
@@ -41,6 +58,8 @@ export default function EmployeeRulesPage() {
   if (!data) return null;
 
   const weekOff = data.weekOffDays.map((day) => DAYS[day]).filter(Boolean).join(', ') || 'None';
+  const custom = new Set(data.customised ?? []);
+  const weekIsCustom = custom.has('week') || custom.has('cutoffs') || custom.has('hours');
 
   return (
     <div className="space-y-6">
@@ -50,10 +69,19 @@ export default function EmployeeRulesPage() {
           How your attendance is judged. Set by your employer, and shown here so there
           is nothing to guess about.
         </p>
+        {custom.size > 0 && (
+          <p className="mt-2 text-label text-ink3">
+            Some of these were set for your group rather than for everybody, and are
+            marked below. Colleagues in other groups may be judged by different ones.
+          </p>
+        )}
       </header>
 
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Your week</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
+          Your week
+          <GroupMark on={weekIsCustom} />
+        </h2>
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Days off" value={weekOff} />
           {/* Through formatHhMm, not raw. The API sends these as 'HH:MM', and printing
@@ -103,7 +131,10 @@ export default function EmployeeRulesPage() {
         able to find out why here instead of assuming the app is broken.
       */}
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">How you punch</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
+          How you punch
+          <GroupMark on={custom.has('check')} />
+        </h2>
         {data.requireFacePunch ? (
           <>
             <p className="mt-3 text-body text-ink2">
@@ -131,7 +162,10 @@ export default function EmployeeRulesPage() {
       </section>
 
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Where you can punch</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
+          Where you can punch
+          <GroupMark on={custom.has('area')} />
+        </h2>
         {data.geofence.lat === null ? (
           <p className="mt-3 text-body text-ink3">
             No office area has been set, so your location is not checked.
@@ -160,7 +194,10 @@ export default function EmployeeRulesPage() {
       </section>
 
       <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Leave and pay</h2>
+        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
+          Leave and pay
+          <GroupMark on={custom.has('leave')} />
+        </h2>
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Paid leave per month" value={`${data.paidLeavePerMonth} days`} />
           <Row label="Default PF" value={`${data.defaultPfPercent}%`} />

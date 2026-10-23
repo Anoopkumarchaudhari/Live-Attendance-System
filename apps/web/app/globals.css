@@ -2187,6 +2187,23 @@
   }
 
   /* -------------------------------------------------------------------------
+   * A stack of payslips — one person to a sheet.
+   *
+   * Each slip in the stack is a different person's document, handed to a different
+   * person, so each starts a fresh page: the foot of one person's pay must never
+   * share a sheet with the next person's name. The last slip does NOT ask for a
+   * break after itself, or the printer ends on a blank sheet — the same rule the
+   * letters follow.
+   * ---------------------------------------------------------------------- */
+  .payslip-stack .payslip-sheet {
+    break-after: page;
+  }
+
+  .payslip-stack .payslip-sheet:last-child {
+    break-after: auto;
+  }
+
+  /* -------------------------------------------------------------------------
    * The payroll register — every employee on one document.
    *
    * A ROSTER IS LONGER THAN A SHEET, which is the one way it differs from a payslip.

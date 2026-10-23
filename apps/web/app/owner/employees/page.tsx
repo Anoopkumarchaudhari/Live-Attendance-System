@@ -6,6 +6,7 @@ import { useAlert } from '../../../components/ui/AlertDialog';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { Avatar } from '../../../components/console/Avatar';
 import { Drawer } from '../../../components/ui/Drawer';
+import { Segmented } from '../../../components/ui/Segmented';
 import { Button, Field } from '../../../components/ui/primitives';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
 import { useLiveReload } from '../../../lib/live';
@@ -49,6 +50,8 @@ interface Employee {
   status: string;
   joiningDate: string | null;
   monthlySalary: string | null;
+  /** Price per hour of overtime on the current pay record; null is "by salary". */
+  overtimeRate: string | null;
   deactivatedAt: string | null;
   deletedAt: string | null;
 }
@@ -490,6 +493,14 @@ function EmployeeRecord({
               />
             )}
             <Field label="Monthly salary" value={formatMoney(employee.monthlySalary)} />
+            <Field
+              label="Overtime"
+              value={
+                employee.overtimeRate === null
+                  ? 'By salary'
+                  : `${formatMoney(employee.overtimeRate)} / hour`
+              }
+            />
           </dl>
 
           {employee.monthlySalary === null && !removed && (
@@ -691,9 +702,29 @@ function SalaryDialog({
   const [department, setDepartment] = useState(employee.department ?? '');
   const [pfPercent, setPfPercent] = useState('0');
   const [allowance, setAllowance] = useState('0');
+  /**
+   * WHAT AN HOUR OF OVERTIME IS WORTH — 'salary' derives it, 'custom' names a price.
+   *
+   * Two controls rather than one box that may be empty, because an empty box reads as
+   * "not set" and the default here is not "nothing": it is a real rate, worked out from
+   * the salary, and the owner should see that it is one before choosing to replace it.
+   */
+  const [overtimeMode, setOvertimeMode] = useState<'salary' | 'custom'>(
+    employee.overtimeRate === null ? 'salary' : 'custom',
+  );
+  const [overtimeRate, setOvertimeRate] = useState(employee.overtimeRate ?? '');
   const [effectiveFrom, setEffectiveFrom] = useState(new Date().toISOString().slice(0, 10));
   const alert = useAlert();
   const [saving, setSaving] = useState(false);
+
+  /*
+   * The company's full-day length, for the "by salary" estimate underneath. Cached by
+   * useApi and already loaded by the Rules screen in most sessions, so this is rarely a
+   * request; silent because an estimate that fails to load is not an error worth a
+   * dialog over a salary form.
+   */
+  const rules = useApi<{ minFullDayMinutes: number }>('/owner/rules', { silent: true });
+  const estimate = hourlyBySalary(salary, rules.data?.minFullDayMinutes ?? 480);
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -726,6 +757,11 @@ function SalaryDialog({
           monthlySalary: salary.trim() === '' ? null : Number(salary).toFixed(2),
           pfPercent,
           allowance: Number(allowance).toFixed(2),
+          // Null is "by salary"; a figure replaces the derivation with a flat price.
+          overtimeRate:
+            overtimeMode === 'custom' && overtimeRate.trim() !== ''
+              ? Number(overtimeRate).toFixed(2)
+              : null,
           customFields: [],
           effectiveFrom,
         },
@@ -801,6 +837,47 @@ function SalaryDialog({
             className="w-full border border-line bg-surface px-3 py-2 text-body"
           />
         </Labelled>
+
+        <div className="block text-body">
+          <span className="mb-1 block font-medium text-ink2">Overtime price per hour</span>
+          <Segmented
+            label="How overtime is priced"
+            options={OVERTIME_MODE_OPTIONS}
+            value={overtimeMode}
+            onChange={setOvertimeMode}
+          />
+          {overtimeMode === 'salary' ? (
+            <span className="mt-1.5 block text-label text-ink3">
+              Worked out from the salary: the daily rate spread over a full day&rsquo;s
+              hours.
+              {estimate !== null && (
+                <>
+                  {' '}
+                  About <span className="tnum">{formatMoney(estimate)}</span> an hour this
+                  month.
+                </>
+              )}
+            </span>
+          ) : (
+            <>
+              <input
+                type="number"
+                step="0.01"
+                min={0}
+                value={overtimeRate}
+                onChange={(e) => setOvertimeRate(e.target.value)}
+                placeholder="0.00"
+                aria-label="Overtime price per hour"
+                className="mt-2 w-full border border-line bg-surface px-3 py-2 text-body"
+              />
+              <span className="mt-1.5 block text-label text-ink3">
+                Paid for every approved hour of overtime. Leave it blank to go back to
+                pricing by salary.
+              </span>
+            </>
+          )}
+        </div>
+
         <Labelled label="Effective from">
           <input
             type="date"
@@ -834,6 +911,29 @@ function SalaryDialog({
       </form>
     </div>
   );
+}
+
+const OVERTIME_MODE_OPTIONS = [
+  { value: 'salary' as const, label: 'By salary' },
+  { value: 'custom' as const, label: 'Custom' },
+];
+
+/**
+ * The "by salary" overtime rate for THIS month, as a decimal string, or null while there
+ * is no salary to derive it from.
+ *
+ * AN ESTIMATE, AND SAID TO BE ONE. The engine prices each overtime day by the length of a
+ * full day on that date and the days in that month; this uses today's month and the
+ * company's current full-day length, which is what the owner is looking at while they
+ * decide. A payslip never reads this figure.
+ */
+function hourlyBySalary(salary: string, fullDayMinutes: number): string | null {
+  const monthly = Number(salary);
+  if (salary.trim() === '' || !Number.isFinite(monthly) || monthly <= 0) return null;
+  const now = new Date();
+  const daysInMonth = new Date(Date.UTC(now.getFullYear(), now.getMonth() + 1, 0)).getUTCDate();
+  const hours = (fullDayMinutes > 0 ? fullDayMinutes : 480) / 60;
+  return (monthly / daysInMonth / hours).toFixed(2);
 }
 
 function Labelled({ label, children }: { label: string; children: React.ReactNode }) {

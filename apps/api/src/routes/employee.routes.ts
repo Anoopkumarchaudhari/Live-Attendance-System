@@ -22,7 +22,7 @@ import {
 import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
 import { endOfMonth, localDayOfWeek, unrecordedDay } from '../services/attendance.service.js';
 import { localDateFor } from '../services/company.service.js';
-import { loadRules, type RulesCache } from '../services/rules.service.js';
+import { loadRules, rulesForUser, type RulesCache } from '../services/rules.service.js';
 import { computeSalary, resolveSalaryRange } from '../services/salary.service.js';
 import { createLeaveRequest, fetchLeaveRequests } from '../db/queries/leave.queries.js';
 import {
@@ -699,6 +699,9 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
 
     return fastify.withTenant(tenant, async (client) => {
       const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      // THEIR rules (0039): the week drawn on this calendar and the leave cap applied to
+      // this pay are the ones their own group sets, not the company's default.
+      const personal = rules ? rulesForUser(rules, tenant.userId) : null;
 
       const { rows: todayRows } = await client.query(
         `SELECT day_status, live_status, first_in, last_out, worked_minutes
@@ -719,8 +722,8 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         userId: tenant.userId,
         from,
         to,
-        weekOffDays: rules?.weekOffDays ?? [],
-        paidLeavePerMonth: rules?.paidLeavePerMonth ?? 0,
+        weekOffDays: personal?.weekOffDays ?? [],
+        paidLeavePerMonth: personal?.paidLeavePerMonth ?? 0,
       });
       const totals = salary.totals;
 
@@ -767,7 +770,7 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         [from, to, tenant.userId],
       );
 
-      const weekOffDays = new Set(rules?.weekOffDays ?? []);
+      const weekOffDays = new Set(personal?.weekOffDays ?? []);
 
       const leave = await fetchLeaveRequests(client, tenant.userId);
 
@@ -1736,10 +1739,19 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
   // -------------------------------------------------------------------------
   fastify.get('/me/rules', approved, async (req) => {
     const { tenant, company } = context(req);
-    const rules = await fastify.withTenant(tenant, (client) =>
+    const companyRules = await fastify.withTenant(tenant, (client) =>
       loadRules(client, rulesCache, tenant.companyId, company.timezone),
     );
-    if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+    if (!companyRules) {
+      throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+    }
+    /*
+     * THEIRS, NOT THE COMPANY'S (0039). This screen exists so nothing about how a person
+     * is judged is a surprise, and since groups can differ the only honest answer is the
+     * one resolved for this account. `customised` names the cards that came from a group,
+     * so the screen can say so rather than leave them to compare notes with a colleague.
+     */
+    const rules = rulesForUser(companyRules, tenant.userId);
 
     // Deliberately a SUBSET. The employee-facing view answers "what am I judged by",
     // so it carries the cutoffs and the fence — and not emp_id_next or the company
@@ -1771,6 +1783,7 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       defaultPfPercent: rules.defaultPfPercent,
       defaultAllowance: rules.defaultAllowance,
       timezone: rules.timezone,
+      customised: rules.customised,
     };
   });
 
@@ -1789,13 +1802,14 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
     return fastify.withTenant(tenant, async (client) => {
       const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
       if (!rules) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+      const personal = rulesForUser(rules, tenant.userId);
 
       const salary = await computeSalary(client, {
         userId: tenant.userId,
         from,
         to,
-        weekOffDays: rules.weekOffDays,
-        paidLeavePerMonth: rules.paidLeavePerMonth,
+        weekOffDays: personal.weekOffDays,
+        paidLeavePerMonth: personal.paidLeavePerMonth,
       });
 
       const { rows } = await client.query<{

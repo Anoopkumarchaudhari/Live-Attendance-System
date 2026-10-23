@@ -2,6 +2,7 @@
 
 import { Card } from "../ui/primitives";
 import { formatMoney } from "../../lib/useApi";
+import { formatWorkedDuration } from "../../lib/dates";
 
 /**
  * The salary summary, shared by the employee's own screen and the owner's drill-down.
@@ -40,6 +41,13 @@ export interface SalaryMonth {
   monthlySalary: string | null;
   pfPercent: string;
   allowance: string;
+  /**
+   * Approved overtime this month and what it paid. `overtimeRate` is the price per hour
+   * on the pay record, or null for "by salary" — the daily rate spread over a full day.
+   */
+  overtimeMinutes: number;
+  overtimePay: string;
+  overtimeRate: string | null;
   unitSalary: string;
   fullDays: string;
   grossEarned: string;
@@ -56,6 +64,8 @@ export interface SalaryTotals {
   paidLeaveDays: number;
   weekOffDays: number;
   holidayDays: number;
+  overtimeMinutes: number;
+  overtimePay: string;
   grossEarned: string;
   pfAmount: string;
   allowance: string;
@@ -119,6 +129,7 @@ export function SalaryOverview({ data }: { data: Pick<SalaryPayload, "months" | 
     <div className="space-y-6">
       <SalaryNotices months={months} />
       <SalarySummary totals={totals} />
+      {totals.overtimeMinutes > 0 && <OvertimeLine totals={totals} months={months} />}
       {months.length > 1 && <SalaryByMonth months={months} />}
       {/* No total over no months: a dash under "nothing to show" is a second empty state. */}
       {months.length > 0 && <SalaryTotal totals={totals} months={months} />}
@@ -237,6 +248,40 @@ function SalarySummary({ totals }: { totals: SalaryTotals }) {
 }
 
 /**
+ * Approved overtime, as hours and as money — drawn only when there is some.
+ *
+ * NOT A NINTH CELL in the grid above: that grid is two full rows of four from lg up, and
+ * a ninth cell leaves a hole drawn in the hairline colour. A line of its own also lets it
+ * say how the figure was priced, which a cell has no room for — and "by salary" versus a
+ * flat rate is exactly the thing somebody checking their slip wants to know.
+ */
+function OvertimeLine({ totals, months }: { totals: SalaryTotals; months: SalaryMonth[] }) {
+  // The rate in force at the end of the period: the month the owner most recently set.
+  const latest = months[months.length - 1];
+  const configured = totals.payable !== null;
+  const how =
+    latest?.overtimeRate === null || latest?.overtimeRate === undefined
+      ? "by salary — the daily rate spread over a full day"
+      : `at ${formatMoney(latest.overtimeRate)} an hour`;
+
+  return (
+    <div className="flex flex-wrap items-baseline justify-between gap-3 rounded-ctl border border-line bg-surface px-5 py-3">
+      <div>
+        <span className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+          Overtime
+        </span>
+        <span className="block text-label text-ink3">
+          {formatWorkedDuration(totals.overtimeMinutes)} approved · {how}
+        </span>
+      </div>
+      <span className="tnum text-h1 font-semibold text-ink">
+        {configured ? `+ ${formatMoney(totals.overtimePay)}` : "—"}
+      </span>
+    </div>
+  );
+}
+
+/**
  * The same four figures, month by month, for a period that covers several.
  *
  * A TABLE, where there used to be a card of workings per month. A year was twelve
@@ -269,6 +314,9 @@ function SalaryByMonth({ months }: { months: SalaryMonth[] }) {
                 Allowance
               </th>
               <th scope="col" className="hidden px-4 py-2.5 text-right sm:table-cell">
+                Overtime
+              </th>
+              <th scope="col" className="hidden px-4 py-2.5 text-right sm:table-cell">
                 PF
               </th>
               <th scope="col" className="px-4 py-2.5 text-right">
@@ -289,6 +337,9 @@ function SalaryByMonth({ months }: { months: SalaryMonth[] }) {
                   <td className="tnum px-4 py-3 text-right text-ink2">{month.presentDays}</td>
                   <td className="tnum hidden px-4 py-3 text-right text-ink2 sm:table-cell">
                     {set ? formatMoney(month.allowance) : "—"}
+                  </td>
+                  <td className="tnum hidden px-4 py-3 text-right text-ink2 sm:table-cell">
+                    {set && month.overtimeMinutes > 0 ? formatMoney(month.overtimePay) : "—"}
                   </td>
                   <td className="tnum hidden px-4 py-3 text-right text-ink2 sm:table-cell">
                     {set ? formatMoney(month.pfAmount) : "—"}
@@ -327,7 +378,7 @@ function SalaryTotal({ totals, months }: { totals: SalaryTotals; months: SalaryM
         </span>
         <span className="block text-label text-ink3">
           {only ? monthName(only.period) : `Across ${months.length} months`} · after allowance
-          and PF
+          {totals.overtimeMinutes > 0 ? ", overtime" : ""} and PF
         </span>
       </div>
       {/* `formatMoney` draws NULL as a dash: not configured is not ₹0.00. */}

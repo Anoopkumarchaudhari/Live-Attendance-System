@@ -1,5 +1,6 @@
 import { LRUCache } from 'lru-cache';
 import type { PoolClient } from 'pg';
+import { RULE_SECTIONS, type RuleSection } from '@liveattendance/shared';
 import type { DerivationRules } from './attendance.service.js';
 import type { GeofenceRules } from './geo.service.js';
 import { localBus, type CacheBus } from './cacheBus.js';
@@ -27,7 +28,46 @@ import { localBus, type CacheBus } from './cacheBus.js';
  *   2. Every entry stores its own company_id, and reading one for a different
  *      company throws rather than returning the wrong row. A key collision would
  *      otherwise be indistinguishable from a cache hit.
+ *
+ * SINCE 0039 AN ENTRY IS THE COMPANY'S WHOLE RULE SET: the default row AND every
+ * per-group variant with its members. Resolving one person's rules is then a pure
+ * in-memory step (`rulesForUser`), which is what lets the punch path — cached, and
+ * served stale during an outage — gain a per-person rule without gaining a query.
  */
+
+/** The values a variant of each Rules card carries. Mirrors the CHECK in 0039. */
+export interface RuleSectionValues {
+  week: { weekOffDays: number[] };
+  cutoffs: { workdayStart: string; halfDayAfter: string; absentAfter: string };
+  hours: { minFullDayMinutes: number; minHalfDayMinutes: number };
+  check: { requireFacePunch: boolean };
+  area: { geofence: GeofenceRules & { label: string | null } };
+  leave: { paidLeavePerMonth: number };
+  overtime: {
+    nightCutoff: string;
+    overtimeAfterMinutes: number;
+    overtimeCapMinutes: number;
+    overtimeNeedsApproval: boolean;
+    checkoutReminderMinutes: number;
+  };
+}
+
+/** One variant of one card, and who it applies to. */
+export type RuleOverride = {
+  [S in RuleSection]: {
+    id: string;
+    section: S;
+    label: string | null;
+    position: number;
+    values: RuleSectionValues[S];
+    /**
+     * A Set rather than an array because the resolver asks "is this person in it" once
+     * per section per punch, and a company of a hundred thousand people may legitimately
+     * put half of them in one variant.
+     */
+    members: ReadonlySet<string>;
+  };
+}[RuleSection];
 
 export interface CompanyRules extends DerivationRules {
   companyId: string;
@@ -53,6 +93,22 @@ export interface CompanyRules extends DerivationRules {
   defaultAllowance: string;
   paidLeavePerMonth: number;
   autoAbsentHour: number;
+  /**
+   * The per-group variants (0039), in display order. The fields above are the COMPANY
+   * DEFAULT — what anybody named in no variant is judged by. Anything that judges a
+   * particular person must go through `rulesForUser` rather than read these directly.
+   */
+  overrides: RuleOverride[];
+}
+
+/**
+ * One person's rules: the company default with their variants applied, section by
+ * section. Structurally a `CompanyRules` minus the variant list, so every function that
+ * took the company's rules takes these unchanged.
+ */
+export interface EffectiveRules extends Omit<CompanyRules, 'overrides'> {
+  /** The sections whose values came from a variant rather than the default. */
+  customised: RuleSection[];
 }
 
 export type RulesCache = LRUCache<string, CompanyRules>;
@@ -98,14 +154,102 @@ interface RulesRow {
   checkout_reminder_minutes: number;
 }
 
-function toRules(row: RulesRow, timezone: string): CompanyRules {
+/** A rule_overrides row. Every value column nullable; the section says which are filled. */
+export interface OverrideRow {
+  id: string;
+  company_id: string;
+  section: RuleSection;
+  label: string | null;
+  position: number;
+  week_off_days: number[] | null;
+  workday_start: string | null;
+  half_day_after: string | null;
+  absent_after: string | null;
+  min_full_day_minutes: number | null;
+  min_half_day_minutes: number | null;
+  require_face_punch: boolean | null;
+  geofence_label: string | null;
+  geofence_lat: string | null;
+  geofence_lng: string | null;
+  geofence_radius_m: number | null;
+  geofence_strict: boolean | null;
+  paid_leave_per_month: string | null;
+  night_cutoff: string | null;
+  overtime_after_minutes: number | null;
+  overtime_cap_minutes: number | null;
+  overtime_needs_approval: boolean | null;
+  checkout_reminder_minutes: number | null;
+}
+
+export const OVERRIDE_COLUMNS = `id, company_id, section, label, position, week_off_days,
+          workday_start::text, half_day_after::text, absent_after::text,
+          min_full_day_minutes, min_half_day_minutes, require_face_punch,
+          geofence_label, geofence_lat, geofence_lng, geofence_radius_m, geofence_strict,
+          paid_leave_per_month, night_cutoff::text, overtime_after_minutes,
+          overtime_cap_minutes, overtime_needs_approval, checkout_reminder_minutes`;
+
+/** 'HH:MM:SS' from a `time` column, read as the 'HH:MM' every comparison uses. */
+const hhmm = (value: string): string => value.slice(0, 5);
+
+/**
+ * A row's value group, as the section says it should be read.
+ *
+ * The CHECK in 0039 guarantees the section's columns are present, so the `?? ` fallbacks
+ * below cannot fire on a row the database accepted. They are there so a row this code
+ * has not yet been taught about fails to a safe value rather than to `undefined`
+ * reaching the derivation.
+ */
+export function overrideValues<S extends RuleSection>(
+  row: OverrideRow & { section: S },
+): RuleSectionValues[S];
+export function overrideValues(row: OverrideRow): RuleSectionValues[RuleSection] {
+  switch (row.section) {
+    case 'week':
+      return { weekOffDays: row.week_off_days ?? [] };
+    case 'cutoffs':
+      return {
+        workdayStart: hhmm(row.workday_start ?? '09:00'),
+        halfDayAfter: hhmm(row.half_day_after ?? '09:15'),
+        absentAfter: hhmm(row.absent_after ?? '13:00'),
+      };
+    case 'hours':
+      return {
+        minFullDayMinutes: row.min_full_day_minutes ?? 480,
+        minHalfDayMinutes: row.min_half_day_minutes ?? 240,
+      };
+    case 'check':
+      return { requireFacePunch: row.require_face_punch ?? false };
+    case 'area':
+      return {
+        geofence: {
+          label: row.geofence_label,
+          lat: row.geofence_lat === null ? null : Number(row.geofence_lat),
+          lng: row.geofence_lng === null ? null : Number(row.geofence_lng),
+          radiusM: row.geofence_radius_m ?? 50,
+          strict: row.geofence_strict ?? false,
+        },
+      };
+    case 'leave':
+      return { paidLeavePerMonth: Number(row.paid_leave_per_month ?? 0) };
+    case 'overtime':
+      return {
+        nightCutoff: hhmm(row.night_cutoff ?? '04:00'),
+        overtimeAfterMinutes: row.overtime_after_minutes ?? 510,
+        overtimeCapMinutes: row.overtime_cap_minutes ?? 240,
+        overtimeNeedsApproval: row.overtime_needs_approval ?? true,
+        checkoutReminderMinutes: row.checkout_reminder_minutes ?? 30,
+      };
+  }
+}
+
+function toRules(row: RulesRow, timezone: string, overrides: RuleOverride[]): CompanyRules {
   return {
     companyId: row.company_id,
     weekOffDays: row.week_off_days,
     // `time` comes back as 'HH:MM:SS'; every comparison works in 'HH:MM'.
-    workdayStart: row.workday_start.slice(0, 5),
-    halfDayAfter: row.half_day_after.slice(0, 5),
-    absentAfter: row.absent_after.slice(0, 5),
+    workdayStart: hhmm(row.workday_start),
+    halfDayAfter: hhmm(row.half_day_after),
+    absentAfter: hhmm(row.absent_after),
     minFullDayMinutes: row.min_full_day_minutes,
     minHalfDayMinutes: row.min_half_day_minutes,
     timezone,
@@ -127,19 +271,206 @@ function toRules(row: RulesRow, timezone: string): CompanyRules {
     paidLeavePerMonth: Number(row.paid_leave_per_month),
     autoAbsentHour: row.auto_absent_hour,
     // `time` comes back as 'HH:MM:SS' here too; every comparison works in 'HH:MM'.
-    nightCutoff: row.night_cutoff.slice(0, 5),
+    nightCutoff: hhmm(row.night_cutoff),
     overtimeAfterMinutes: row.overtime_after_minutes,
     overtimeCapMinutes: row.overtime_cap_minutes,
     overtimeNeedsApproval: row.overtime_needs_approval,
     checkoutReminderMinutes: row.checkout_reminder_minutes,
+    overrides,
   };
+}
+
+/**
+ * The company's rules, read fresh — the default row, every variant, every membership.
+ *
+ * The client must already carry a tenant or system context: RLS supplies the company
+ * predicate, which is why no query here has a `WHERE company_id`. Exported for the one
+ * caller that must not go through the cache at all — the payroll snapshot job, which
+ * freezes a month and has to do so from what the database says this minute.
+ */
+export async function queryRules(
+  client: PoolClient,
+  companyId: string,
+  timezone: string,
+): Promise<CompanyRules | null> {
+  const { rows } = await client.query<RulesRow>(
+    `SELECT company_id, week_off_days, workday_start::text, half_day_after::text,
+            absent_after::text, min_full_day_minutes, min_half_day_minutes,
+            geofence_label, geofence_lat, geofence_lng, geofence_radius_m,
+            geofence_strict, require_face_punch, emp_id_prefix, emp_id_start, emp_id_next,
+            default_pf_percent, default_allowance, paid_leave_per_month, auto_absent_hour,
+            night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,
+            overtime_needs_approval, checkout_reminder_minutes
+       FROM attendance_rules`,
+  );
+
+  const row = rows[0];
+  if (!row) return null;
+
+  if (row.company_id !== companyId) {
+    // RLS should make this impossible. If it ever happens, the tenant context is
+    // wrong and continuing would write one company's data under another's id.
+    throw new Error(
+      `attendance_rules returned company ${row.company_id} under context ${companyId}.`,
+    );
+  }
+
+  /*
+   * THE VARIANTS AND THEIR MEMBERS, in two statements rather than a join: a variant with
+   * five thousand members would otherwise arrive as five thousand copies of its values.
+   * Ordered as the owner arranged them, so the screen and the resolver agree on which is
+   * "first" — not that order decides anything, since a person is in at most one per
+   * section (UNIQUE in 0039).
+   */
+  const { rows: overrideRows } = await client.query<OverrideRow>(
+    `SELECT ${OVERRIDE_COLUMNS}
+       FROM rule_overrides
+      ORDER BY section, position, created_at`,
+  );
+  const { rows: memberRows } = await client.query<{ override_id: string; user_id: string }>(
+    `SELECT override_id, user_id FROM rule_override_members`,
+  );
+
+  const members = new Map<string, Set<string>>();
+  for (const member of memberRows) {
+    const set = members.get(member.override_id);
+    if (set) set.add(member.user_id);
+    else members.set(member.override_id, new Set([member.user_id]));
+  }
+
+  const overrides: RuleOverride[] = overrideRows.map((override) => {
+    if (override.company_id !== companyId) {
+      throw new Error(
+        `rule_overrides returned company ${override.company_id} under context ${companyId}.`,
+      );
+    }
+    return toOverride(override, members.get(override.id) ?? new Set());
+  });
+
+  return toRules(row, timezone, overrides);
+}
+
+/** One row plus its member set, as the resolver holds it. */
+export function toOverride(row: OverrideRow, members: ReadonlySet<string>): RuleOverride {
+  const base = { id: row.id, label: row.label, position: row.position, members };
+  // Written out per section so TypeScript ties each `values` to its `section` — a
+  // single `{ ...base, section: row.section, values: overrideValues(row) }` loses the
+  // pairing and the resolver's switch stops being checked.
+  switch (row.section) {
+    case 'week':
+      return { ...base, section: 'week', values: overrideValues({ ...row, section: 'week' }) };
+    case 'cutoffs':
+      return {
+        ...base,
+        section: 'cutoffs',
+        values: overrideValues({ ...row, section: 'cutoffs' }),
+      };
+    case 'hours':
+      return {
+        ...base,
+        section: 'hours',
+        values: overrideValues({ ...row, section: 'hours' }),
+      };
+    case 'check':
+      return {
+        ...base,
+        section: 'check',
+        values: overrideValues({ ...row, section: 'check' }),
+      };
+    case 'area':
+      return { ...base, section: 'area', values: overrideValues({ ...row, section: 'area' }) };
+    case 'leave':
+      return {
+        ...base,
+        section: 'leave',
+        values: overrideValues({ ...row, section: 'leave' }),
+      };
+    case 'overtime':
+      return {
+        ...base,
+        section: 'overtime',
+        values: overrideValues({ ...row, section: 'overtime' }),
+      };
+  }
+}
+
+/**
+ * ONE PERSON'S RULES — the company default with every variant they belong to laid over
+ * it, a whole card at a time.
+ *
+ * Pure and synchronous, deliberately. It runs on the punch path, where the rules may be
+ * a stale cache entry served during an outage, and anything here that needed the
+ * database would make a per-person rule the thing that stops people clocking in.
+ *
+ * `userId` may be anyone's: the owner's, who can be in a group like anybody else; a
+ * leaver's, whose old days are still re-derived by corrections; or an id in no variant,
+ * which is the common case and simply returns the default.
+ */
+export function rulesForUser(rules: CompanyRules, userId: string): EffectiveRules {
+  const { overrides, ...defaults } = rules;
+  const effective: EffectiveRules = { ...defaults, customised: [] };
+
+  for (const override of overrides) {
+    if (!override.members.has(userId)) continue;
+    effective.customised.push(override.section);
+    switch (override.section) {
+      case 'week':
+        effective.weekOffDays = override.values.weekOffDays;
+        break;
+      case 'cutoffs':
+        effective.workdayStart = override.values.workdayStart;
+        effective.halfDayAfter = override.values.halfDayAfter;
+        effective.absentAfter = override.values.absentAfter;
+        break;
+      case 'hours':
+        effective.minFullDayMinutes = override.values.minFullDayMinutes;
+        effective.minHalfDayMinutes = override.values.minHalfDayMinutes;
+        break;
+      case 'check':
+        effective.requireFacePunch = override.values.requireFacePunch;
+        break;
+      case 'area':
+        effective.geofence = override.values.geofence;
+        break;
+      case 'leave':
+        effective.paidLeavePerMonth = override.values.paidLeavePerMonth;
+        break;
+      case 'overtime':
+        effective.nightCutoff = override.values.nightCutoff;
+        effective.overtimeAfterMinutes = override.values.overtimeAfterMinutes;
+        effective.overtimeCapMinutes = override.values.overtimeCapMinutes;
+        effective.overtimeNeedsApproval = override.values.overtimeNeedsApproval;
+        effective.checkoutReminderMinutes = override.values.checkoutReminderMinutes;
+        break;
+    }
+  }
+
+  // In the order the Rules screen draws the cards, not the order the rows loaded in —
+  // so "set for your group" reads top to bottom wherever it is shown.
+  effective.customised.sort((a, b) => RULE_SECTIONS.indexOf(a) - RULE_SECTIONS.indexOf(b));
+
+  return effective;
+}
+
+/**
+ * The people whose rules are NOT the company default — everybody named in any variant.
+ *
+ * For the jobs that sweep a whole company: the default can be applied to "everyone not
+ * in this set" in one statement, and only these need resolving one by one.
+ */
+export function customisedUserIds(rules: CompanyRules): Set<string> {
+  const ids = new Set<string>();
+  for (const override of rules.overrides) {
+    for (const id of override.members) ids.add(id);
+  }
+  return ids;
 }
 
 /**
  * Reads a company's rules, through the cache.
  *
  * The client must already carry the tenant context — RLS supplies the company
- * predicate, which is why the query has no `WHERE company_id`.
+ * predicate, which is why the queries have no `WHERE company_id`.
  */
 export async function loadRules(
   client: PoolClient,
@@ -163,18 +494,9 @@ export async function loadRules(
     return cached;
   }
 
-  let rows: RulesRow[];
+  let rules: CompanyRules | null;
   try {
-    ({ rows } = await client.query<RulesRow>(
-      `SELECT company_id, week_off_days, workday_start::text, half_day_after::text,
-              absent_after::text, min_full_day_minutes, min_half_day_minutes,
-              geofence_label, geofence_lat, geofence_lng, geofence_radius_m,
-              geofence_strict, require_face_punch, emp_id_prefix, emp_id_start, emp_id_next,
-              default_pf_percent, default_allowance, paid_leave_per_month, auto_absent_hour,
-              night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,
-              overtime_needs_approval, checkout_reminder_minutes
-         FROM attendance_rules`,
-    ));
+    rules = await queryRules(client, companyId, timezone);
   } catch (err) {
     // PostgreSQL is unreachable. The punch path reads rules on every punch, so
     // without this the whole offline outbox is unreachable: the request 500s before
@@ -193,18 +515,7 @@ export async function loadRules(
     throw err;
   }
 
-  const row = rows[0];
-  if (!row) return null;
-
-  if (row.company_id !== companyId) {
-    // RLS should make this impossible. If it ever happens, the tenant context is
-    // wrong and continuing would write one company's data under another's id.
-    throw new Error(
-      `attendance_rules returned company ${row.company_id} under context ${companyId}.`,
-    );
-  }
-
-  const rules = toRules(row, timezone);
+  if (!rules) return null;
   cache.set(companyId, rules);
   return rules;
 }
@@ -256,4 +567,3 @@ export function invalidateRules(
     // Nothing to do and nowhere useful to report it: the write stands either way.
   }
 }
-

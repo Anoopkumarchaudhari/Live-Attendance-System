@@ -292,7 +292,10 @@ export async function fetchRoster(
             u.deactivated_at, u.deleted_at,
             (SELECT c.monthly_salary FROM compensation c
               WHERE c.user_id = u.id AND c.effective_from <= $1
-              ORDER BY c.effective_from DESC LIMIT 1) AS monthly_salary
+              ORDER BY c.effective_from DESC LIMIT 1) AS monthly_salary,
+            (SELECT c.overtime_rate FROM compensation c
+              WHERE c.user_id = u.id AND c.effective_from <= $1
+              ORDER BY c.effective_from DESC LIMIT 1) AS overtime_rate
        FROM users u
       WHERE u.status IN ('approved','inactive')
          OR ($2 AND u.status = 'deleted')
@@ -324,6 +327,8 @@ export async function fetchRoster(
     status: row.status as string,
     joiningDate: row.joining_date as string | null,
     monthlySalary: row.monthly_salary as string | null,
+    /** The row in force today; null is "by salary" (0039). */
+    overtimeRate: row.overtime_rate as string | null,
     deactivatedAt: row.deactivated_at ? new Date(row.deactivated_at).toISOString() : null,
     deletedAt: row.deleted_at ? new Date(row.deleted_at).toISOString() : null,
   }));
@@ -332,7 +337,7 @@ export async function fetchRoster(
 /** Every compensation row for one person, newest first — the salary history panel. */
 export async function fetchCompensationHistory(client: PoolClient, userId: string) {
   const { rows } = await client.query(
-    `SELECT c.id, c.monthly_salary, c.pf_percent, c.allowance, c.custom_fields,
+    `SELECT c.id, c.monthly_salary, c.pf_percent, c.allowance, c.overtime_rate, c.custom_fields,
             c.effective_from, c.note, c.created_at, u.name AS created_by_name
        FROM compensation c
        LEFT JOIN users u ON u.id = c.created_by
@@ -346,6 +351,7 @@ export async function fetchCompensationHistory(client: PoolClient, userId: strin
     monthlySalary: row.monthly_salary as string | null,
     pfPercent: String(row.pf_percent),
     allowance: String(row.allowance),
+    overtimeRate: row.overtime_rate === null ? null : String(row.overtime_rate),
     customFields: row.custom_fields as unknown[],
     effectiveFrom: row.effective_from as string,
     note: row.note as string | null,
@@ -374,6 +380,8 @@ export async function insertCompensation(
     monthlySalary: string | null;
     pfPercent: string;
     allowance: string;
+    /** Price per hour of overtime, or null for "by salary" (0039). */
+    overtimeRate: string | null;
     customFields: unknown[];
     effectiveFrom: string;
     note?: string | undefined;
@@ -382,7 +390,7 @@ export async function insertCompensation(
   },
 ): Promise<string> {
   const { rows: previous } = await client.query(
-    `SELECT monthly_salary, pf_percent, allowance FROM compensation
+    `SELECT monthly_salary, pf_percent, allowance, overtime_rate FROM compensation
       WHERE user_id = $1 AND effective_from <= $2
       ORDER BY effective_from DESC LIMIT 1`,
     [input.userId, input.effectiveFrom],
@@ -390,8 +398,9 @@ export async function insertCompensation(
 
   const { rows } = await client.query<{ id: string }>(
     `INSERT INTO compensation (company_id, user_id, monthly_salary, pf_percent,
-                               allowance, custom_fields, effective_from, note, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9)
+                               allowance, custom_fields, effective_from, note, created_by,
+                               overtime_rate)
+     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)
      /*
       * The conflict target is the PLACEHOLDER, and nothing else.
       *
@@ -411,6 +420,7 @@ export async function insertCompensation(
         SET monthly_salary = EXCLUDED.monthly_salary,
             pf_percent     = EXCLUDED.pf_percent,
             allowance      = EXCLUDED.allowance,
+            overtime_rate  = EXCLUDED.overtime_rate,
             custom_fields  = EXCLUDED.custom_fields,
             note           = EXCLUDED.note,
             created_by     = EXCLUDED.created_by
@@ -426,6 +436,7 @@ export async function insertCompensation(
       input.effectiveFrom,
       input.note ?? null,
       input.actorId,
+      input.overtimeRate,
     ],
   );
 
@@ -454,6 +465,7 @@ export async function insertCompensation(
       monthlySalary: input.monthlySalary,
       pfPercent: input.pfPercent,
       allowance: input.allowance,
+      overtimeRate: input.overtimeRate,
       effectiveFrom: input.effectiveFrom,
     },
     ip: input.ip ?? null,

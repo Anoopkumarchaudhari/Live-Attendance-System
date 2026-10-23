@@ -35,6 +35,12 @@ export interface DerivationRules {
   overtimeCapMinutes?: number;
   /** On: overtime waits for the owner. Off: the minutes stand on their own. */
   overtimeNeedsApproval?: boolean;
+  /**
+   * Minutes past a full day before "still at work?" is sent; 0 disables it. Nothing
+   * here reads it either — it is frozen so the night job can ask each person at THEIR
+   * grace (0039 lets groups differ) rather than at one company-wide figure.
+   */
+  checkoutReminderMinutes?: number;
 }
 
 export interface PunchLike {
@@ -285,6 +291,7 @@ export const OVERTIME_DEFAULTS = {
   overtimeAfterMinutes: 510,
   overtimeCapMinutes: 240,
   overtimeNeedsApproval: true,
+  checkoutReminderMinutes: 30,
 } as const;
 
 /**
@@ -546,5 +553,7 @@ export function toRulesSnapshot(rules: DerivationRules): Record<string, unknown>
     overtimeCapMinutes: rules.overtimeCapMinutes ?? OVERTIME_DEFAULTS.overtimeCapMinutes,
     overtimeNeedsApproval:
       rules.overtimeNeedsApproval ?? OVERTIME_DEFAULTS.overtimeNeedsApproval,
+    checkoutReminderMinutes:
+      rules.checkoutReminderMinutes ?? OVERTIME_DEFAULTS.checkoutReminderMinutes,
   };
 }

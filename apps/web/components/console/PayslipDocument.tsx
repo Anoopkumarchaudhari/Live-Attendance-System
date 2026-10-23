@@ -1,7 +1,7 @@
 "use client";
 
 import { formatMoney } from "../../lib/useApi";
-import { formatDate } from "../../lib/dates";
+import { formatDate, formatWorkedDuration } from "../../lib/dates";
 import type { SalaryPayload } from "./SalaryBreakdown";
 
 /**
@@ -117,6 +117,9 @@ export function PayslipDocument({ data }: { data: SalaryPayload }) {
             <Stat label="Paid leave" value={data.totals.paidLeaveDays} />
             <Stat label="Week offs" value={data.totals.weekOffDays} />
             <Stat label="Holidays" value={data.totals.holidayDays} />
+            {/* Hours, not days: overtime is the one attendance figure measured by the
+                clock, and it is here because the money for it is in the table below. */}
+            <Stat label="Overtime" value={formatWorkedDuration(data.totals.overtimeMinutes)} />
           </div>
         </section>
 
@@ -161,6 +164,22 @@ export function PayslipDocument({ data }: { data: SalaryPayload }) {
                   )}
                   <Cell label="Earned" value={formatMoney(month.grossEarned)} />
                   <Cell label="Allowance" value={`+ ${formatMoney(month.allowance)}`} />
+                  {/*
+                   * How the overtime was priced is on the slip, because it is the line
+                   * most likely to be asked about: "by salary" is the daily rate spread
+                   * over a full day's hours, and a flat rate is the figure on the pay
+                   * record. Omitted entirely on a month with none, rather than a zero.
+                   */}
+                  {month.overtimeMinutes > 0 && (
+                    <Cell
+                      label={`Overtime (${formatWorkedDuration(month.overtimeMinutes)}${
+                        month.overtimeRate === null
+                          ? ", by salary"
+                          : ` at ${formatMoney(month.overtimeRate)}/hour`
+                      })`}
+                      value={`+ ${formatMoney(month.overtimePay)}`}
+                    />
+                  )}
                   <Cell
                     label={`PF (${month.pfPercent}% of earned)`}
                     value={`− ${formatMoney(month.pfAmount)}`}
@@ -282,7 +301,7 @@ function Line({ label, value }: { label: string; value: string }) {
   );
 }
 
-function Stat({ label, value }: { label: string; value: number }) {
+function Stat({ label, value }: { label: string; value: number | string }) {
   return (
     <div className="border border-[#c9d2d8] px-2 py-1.5">
       <span className="block text-[10px] uppercase tracking-wide text-[#4a5a66]">

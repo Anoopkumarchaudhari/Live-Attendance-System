@@ -2344,3 +2344,109 @@ describe('the holiday calendar', () => {
     }
   });
 });
+
+/**
+ * The stack of slips: every person's workings in one response, for the download that
+ * prints them one to a sheet. Each slip must be what the drill-down would have shown
+ * for that person — the stack is a shortcut for pressing that button thirty times,
+ * not a second way of computing pay.
+ */
+describe('GET /owner/salary/slips', () => {
+  interface SlipsBody {
+    period: { from: string; to: string };
+    company: { name: string; companyCode: string; logoUrl: string | null };
+    slips: {
+      employee: { id: string; name: string };
+      from: string;
+      to: string;
+      months: { period: string; payable: string | null }[];
+      totals: { payable: string | null; grossEarned: string };
+    }[];
+  }
+
+  const slipsFor = async (query: string) => {
+    const res = await h.inject({
+      method: 'GET',
+      url: `/api/owner/salary/slips${query}`,
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json() as SlipsBody;
+  };
+
+  it('carries one slip per person, in the order the screen lists them', async () => {
+    const roster = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary?period=2026-07',
+      headers: auth(),
+    });
+    const body = await slipsFor('?period=2026-07');
+
+    const onScreen = roster.json().employees as { id: string; payable: string | null }[];
+    expect(onScreen.length).toBeGreaterThan(0);
+    expect(body.slips.map((slip) => slip.employee.id)).toEqual(onScreen.map((row) => row.id));
+    for (const [i, slip] of body.slips.entries()) {
+      expect(slip.totals.payable).toBe(onScreen[i]?.payable);
+      // A month's slip has that month's workings on it — the register leaves these out.
+      expect(slip.months.map((month) => month.period)).toEqual(['2026-07']);
+    }
+
+    // The letterhead once, for the stack; never a company block per slip.
+    expect(body.company.name).toBeTruthy();
+    expect(body.company).toHaveProperty('logoUrl');
+    expect(body.period).toEqual({ from: '2026-07-01', to: '2026-07-31' });
+  });
+
+  /** Figure for figure, each slip is the one the drill-down prints for that person. */
+  it("is each person's own slip", async () => {
+    const stack = await slipsFor('?period=2026-07');
+    expect(stack.slips.length).toBeGreaterThan(0);
+
+    for (const slip of stack.slips) {
+      const single = await h.inject({
+        method: 'GET',
+        url: `/api/owner/salary/${slip.employee.id}?period=2026-07`,
+        headers: auth(),
+      });
+      expect(single.statusCode, single.body).toBe(200);
+      const own = single.json() as Record<string, unknown>;
+      expect(slip).toEqual({
+        employee: own.employee,
+        from: own.from,
+        to: own.to,
+        months: own.months,
+        totals: own.totals,
+      });
+    }
+  });
+
+  it('narrows to the people asked for, as the register does', async () => {
+    const all = await slipsFor('?period=2026-07');
+    const chosen = all.slips.slice(0, 1).map((slip) => slip.employee.id);
+    expect(chosen).toHaveLength(1);
+
+    const some = await slipsFor(`?period=2026-07&employees=${chosen.join(',')}`);
+    expect(some.slips.map((slip) => slip.employee.id)).toEqual(chosen);
+  });
+
+  /** 'slips' is a static segment beside '/owner/salary/:id', like 'export'. */
+  it('is not mistaken for an employee id', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary/slips',
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toHaveProperty('slips');
+    expect(res.json()).not.toHaveProperty('employee');
+  });
+
+  it('refuses a range that runs backwards', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/salary/slips?from=2026-07-31&to=2026-07-01',
+      headers: auth(),
+    });
+    expect(res.statusCode).toBe(400);
+  });
+});

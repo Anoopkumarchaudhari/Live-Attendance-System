@@ -416,7 +416,18 @@ export async function fetchCalendar(
 export async function fetchDayDetail(
   client: PoolClient,
   workDate: string,
-  calendar: { today: string; weekOffDays: readonly number[] },
+  calendar: {
+    today: string;
+    /** The company default — what the calendar cell was drawn with. */
+    weekOffDays: readonly number[];
+    /**
+     * One person's week-off days, since 0039 not necessarily the company's. Decides
+     * whether THEIR empty cell is an absence; the default above decides the day's own
+     * label. Optional so a caller with no per-person rules in hand still gets the
+     * company-wide answer.
+     */
+    weekOffDaysFor?: (userId: string) => readonly number[];
+  },
 ) {
   const { rows } = await client.query<{
     id: string;
@@ -454,7 +465,8 @@ export async function fetchDayDetail(
     [workDate],
   );
 
-  const isWeekOff = calendar.weekOffDays.includes(localDayOfWeek(workDate));
+  const dayOfWeek = localDayOfWeek(workDate);
+  const isWeekOff = calendar.weekOffDays.includes(dayOfWeek);
   const isHoliday = holidayRows.length > 0;
 
   const monthDays = daysInMonthOf(workDate);
@@ -468,7 +480,11 @@ export async function fetchDayDetail(
             date: workDate,
             today: calendar.today,
             joiningDate: row.joining_date,
-            isWeekOff,
+            // THEIR week, not the company's: somebody whose group has Monday off is
+            // not absent on a Monday the rest of the floor worked.
+            isWeekOff: (calendar.weekOffDaysFor?.(row.id) ?? calendar.weekOffDays).includes(
+              dayOfWeek,
+            ),
             isHoliday,
             onLeave: row.on_leave,
           })

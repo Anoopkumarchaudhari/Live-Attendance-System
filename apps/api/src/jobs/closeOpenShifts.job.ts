@@ -95,11 +95,6 @@ async function whoToRemind(
   localDate: string,
   rules: CompanyRules,
 ): Promise<{ userId: string; minutes: number }[]> {
-  const grace = rules.checkoutReminderMinutes;
-  // 0 is the documented way to switch the nudge off. A company whose staff clock out on
-  // a wall-mounted tablet has no use for it.
-  if (grace <= 0) return [];
-
   const { rows } = await client.query<{ user_id: string; minutes: string }>(
     /*
      * `$1::timestamptz` THROUGHOUT, never `now()`. The job takes its clock as an argument
@@ -112,6 +107,13 @@ async function whoToRemind(
      * `work_date >= $2 - 1` rather than `= $2`: at 00:30 the local date has already rolled
      * over and the shift that needs the nudge started yesterday. One day back is enough —
      * anything older belongs to the close sweep, not to a reminder.
+     *
+     * THE THRESHOLD IS THE ROW'S OWN (0039). A full day and the grace after it come off
+     * the rules_snapshot frozen with the shift, so a seven-hour group is asked after seven
+     * hours and the eight-hour group after eight; the company's current figures stand in
+     * only for a row written before the snapshot carried them. A grace of 0 is the
+     * documented way to switch the nudge off, per row for the same reason — a company
+     * whose floor clocks out on a wall tablet can keep it for the field team alone.
      */
     `SELECT user_id,
             (extract(epoch FROM ($1::timestamptz - first_in)) / 60)::int AS minutes
@@ -119,9 +121,21 @@ async function whoToRemind(
       WHERE live_status = 'live'
         AND first_in IS NOT NULL
         AND work_date >= $2::date - 1
-        AND $1::timestamptz >= first_in + make_interval(mins => $3::int)
-        AND $1::timestamptz <  first_in + make_interval(mins => $3::int + $4::int)`,
-    [now.toISOString(), localDate, rules.minFullDayMinutes + grace, TICK_MINUTES],
+        AND COALESCE((rules_snapshot->>'checkoutReminderMinutes')::int, $4::int) > 0
+        AND $1::timestamptz >= first_in + make_interval(mins =>
+              COALESCE((rules_snapshot->>'minFullDayMinutes')::int, $3::int)
+            + COALESCE((rules_snapshot->>'checkoutReminderMinutes')::int, $4::int))
+        AND $1::timestamptz <  first_in + make_interval(mins =>
+              COALESCE((rules_snapshot->>'minFullDayMinutes')::int, $3::int)
+            + COALESCE((rules_snapshot->>'checkoutReminderMinutes')::int, $4::int)
+            + $5::int)`,
+    [
+      now.toISOString(),
+      localDate,
+      rules.minFullDayMinutes,
+      rules.checkoutReminderMinutes,
+      TICK_MINUTES,
+    ],
   );
 
   return rows.map((row) => ({ userId: row.user_id, minutes: Number(row.minutes) }));
@@ -143,7 +157,10 @@ async function whoToRemind(
 async function closeStale(
   client: PoolClient,
   localDate: string,
+  /** Minutes since local midnight now — compared against each row's own cut-off. */
+  localMinutes: number,
   fallbackFullDay: number,
+  fallbackCutoffMinutes: number,
 ): Promise<number> {
   const { rowCount } = await client.query(
     /*
@@ -195,8 +212,20 @@ async function closeStale(
             updated_at = now()
       WHERE a.live_status = 'live'
         AND a.work_date < $1::date
-        AND a.first_in IS NOT NULL`,
-    [localDate, fallbackFullDay],
+        AND a.first_in IS NOT NULL
+        -- PAST THE ROW'S OWN CUT-OFF, and only then (0039). Between midnight and a
+        -- group's 04:00 a shift dated yesterday is not stale — it is the night shift this
+        -- feature exists for, and its owner may still walk out and press the button. The
+        -- boundary is read off the frozen snapshot so a group whose night runs to 06:00
+        -- is not closed at the company's 04:00; the company figure stands in only for
+        -- rows written before the snapshot carried one.
+        AND $3::int >= COALESCE(
+              CASE WHEN a.rules_snapshot->>'nightCutoff' ~ '^[0-9]{2}:[0-9]{2}'
+                   THEN split_part(a.rules_snapshot->>'nightCutoff', ':', 1)::int * 60
+                      + split_part(a.rules_snapshot->>'nightCutoff', ':', 2)::int
+              END,
+              $4::int)`,
+    [localDate, fallbackFullDay, localMinutes, fallbackCutoffMinutes],
   );
 
   /*
@@ -263,15 +292,17 @@ export async function runCloseOpenShifts(
       const reminders = await whoToRemind(client, now, clock.date, rules);
 
       /*
-       * Past the cut-off, and only then. Between midnight and 04:00 a shift dated
-       * yesterday is not stale at all — it is precisely the night shift this feature
-       * exists to support, and its owner may still walk out and press the button.
+       * Past the cut-off, and only then — decided per row inside closeStale, since 0039
+       * lets groups keep different nights. The company's own cut-off is the fallback for
+       * a row whose snapshot predates the setting.
        */
-      const cutoff = parseHhMm(rules.nightCutoff ?? OVERTIME_DEFAULTS.nightCutoff);
-      const closed =
-        clock.minutes >= cutoff
-          ? await closeStale(client, clock.date, rules.minFullDayMinutes ?? 480)
-          : 0;
+      const closed = await closeStale(
+        client,
+        clock.date,
+        clock.minutes,
+        rules.minFullDayMinutes ?? 480,
+        parseHhMm(rules.nightCutoff ?? OVERTIME_DEFAULTS.nightCutoff),
+      );
 
       await client.query('COMMIT');
 

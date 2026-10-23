@@ -1,16 +1,46 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { WEEKDAY_LABELS } from '@liveattendance/shared';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
 import { formatWorkedHours, parseWorkedHours } from '../../../lib/dates';
-import { Card } from '../../../components/ui/primitives';
+import { Chevron, RuleCard } from '../../../components/console/RuleCard';
+import { Collapse } from '../../../components/motion/FormStep';
 import { Segmented } from '../../../components/ui/Segmented';
+import { GeofencePicker } from '../../../components/console/GeofencePicker';
+import { EmployeePicker } from '../../../components/console/EmployeePicker';
+import type { FilterableEmployee } from '../../../components/console/EmployeeFilter';
 import {
-  GeofencePicker,
-  type GeofenceValue,
-} from '../../../components/console/GeofencePicker';
+  SECTION_LABEL,
+  assignAll,
+  assignMember,
+  heldElsewhere,
+  nextVariantKey,
+  sectionChanged,
+  toDrafts,
+  toPayload,
+  variantProblems,
+  variantTitle,
+  type RuleSection,
+  type VariantDraft,
+} from '../../../lib/ruleOverrides';
+import {
+  CARD_SECTION,
+  CARD_TITLE,
+  DAY_NAMES,
+  RULE_CARDS,
+  WEEK_PRESETS,
+  cardFieldsDirty,
+  cardSummary,
+  cardsPayload,
+  dropCards,
+  groupSummary,
+  weekModeOf,
+  type Geofence,
+  type RuleCard as RuleCardId,
+  type Rules,
+} from '../../../lib/ruleCards';
 
 /**
  * §8.7 — the rules screen.
@@ -18,67 +48,78 @@ import {
  * Saving diffs against the current row, writes an audit entry with before/after, and
  * invalidates the rules cache. PROSPECTIVE ONLY: every attendance row carries its own
  * rules_snapshot, so changing a cutoff today cannot re-derive last month.
+ *
+ * SINCE 0039 A CARD HAS A DEFAULT AND, OPTIONALLY, GROUPS. The values at the top of each
+ * card are what everybody is judged by unless they are named in a group below it; a
+ * group is a copy of the card's fields with its own values and a list of tick boxes. The
+ * same field components draw both, so a group can never offer a control the default
+ * lacks, or vice versa. Employee IDs and Pay defaults have no groups — see the migration
+ * for why those two are one-per-company by nature.
  */
 
-interface Rules {
-  weekOffDays: number[];
-  workdayStart: string;
-  halfDayAfter: string;
-  absentAfter: string;
-  /**
-   * How long somebody has to actually WORK, as opposed to when they have to arrive.
-   *
-   * Both have always been stored, snapshotted onto every attendance row and read by
-   * `deriveDayStatus` — and neither had a control on this screen. `minFullDayMinutes`
-   * was in this interface and in the PATCH body, so the page faithfully sent back
-   * whatever the server gave it and no owner could ever change it; `minHalfDayMinutes`
-   * was not here at all. The only way to move either was to edit the column default in
-   * the migration, which changes nothing for a company that already exists.
-   */
-  minFullDayMinutes: number;
-  minHalfDayMinutes: number;
-  geofence: GeofenceValue & { strict: boolean };
-  requireFacePunch: boolean;
-  empIdPrefix: string;
-  empIdStart: number;
-  empIdNext: number;
-  defaultPfPercent: string;
-  defaultAllowance: string;
-  paidLeavePerMonth: number;
-  /**
-   * NIGHT SHIFTS AND OVERTIME — the five settings that make a shift running past midnight
-   * and a forgotten check-out tellable apart. See 0025 for the reasoning behind each; the
-   * short version is that nothing here guesses which of the two happened, and these decide
-   * how the product behaves while it waits for a person to say.
-   */
-  nightCutoff: string;
-  overtimeAfterMinutes: number;
-  overtimeCapMinutes: number;
-  overtimeNeedsApproval: boolean;
-  checkoutReminderMinutes: number;
-  employeeIdLocked: boolean;
+/** Each card's values — the fields a group of it carries. Mirrors the shared schema. */
+interface SectionValues {
+  week: { weekOffDays: number[] };
+  cutoffs: { workdayStart: string; halfDayAfter: string; absentAfter: string };
+  hours: { minFullDayMinutes: number; minHalfDayMinutes: number };
+  check: { requireFacePunch: boolean };
+  area: { geofence: Geofence };
+  leave: { paidLeavePerMonth: number };
+  overtime: {
+    nightCutoff: string;
+    overtimeAfterMinutes: number;
+    overtimeCapMinutes: number;
+    overtimeNeedsApproval: boolean;
+    checkoutReminderMinutes: number;
+  };
 }
 
-/**
- * The two working weeks nearly every company uses, plus an escape hatch.
- *
- * Presets rather than seven bare checkboxes: "Monday to Friday" is the question an
- * owner is actually answering, and deriving it from which boxes are ticked is work
- * the screen should do for them. Custom stays because a six-day week with Tuesday off
- * is a real roster.
- */
-const WEEK_PRESETS = {
-  mon_fri: [0, 6],
-  mon_sat: [0],
-} as const;
+type Drafts = { [S in RuleSection]: VariantDraft<SectionValues[S]>[] };
 
-type WeekMode = 'mon_fri' | 'mon_sat' | 'custom';
+/** A group as GET /owner/rules/overrides sends it. */
+type ApiOverride = {
+  [S in RuleSection]: {
+    id: string;
+    section: S;
+    label: string | null;
+    values: SectionValues[S];
+    memberIds: string[];
+  };
+}[RuleSection];
 
-function weekModeOf(days: number[]): WeekMode {
-  const sorted = [...days].sort().join(',');
-  if (sorted === WEEK_PRESETS.mon_fri.join(',')) return 'mon_fri';
-  if (sorted === WEEK_PRESETS.mon_sat.join(',')) return 'mon_sat';
-  return 'custom';
+function emptyDrafts(): Drafts {
+  return { week: [], cutoffs: [], hours: [], check: [], area: [], leave: [], overtime: [] };
+}
+
+/** The API's flat list, sorted into one list per card. A switch, so each push is typed. */
+function groupBySection(list: readonly ApiOverride[]): Drafts {
+  const drafts = emptyDrafts();
+  for (const override of list) {
+    switch (override.section) {
+      case 'week':
+        drafts.week.push(...toDrafts([override]));
+        break;
+      case 'cutoffs':
+        drafts.cutoffs.push(...toDrafts([override]));
+        break;
+      case 'hours':
+        drafts.hours.push(...toDrafts([override]));
+        break;
+      case 'check':
+        drafts.check.push(...toDrafts([override]));
+        break;
+      case 'area':
+        drafts.area.push(...toDrafts([override]));
+        break;
+      case 'leave':
+        drafts.leave.push(...toDrafts([override]));
+        break;
+      case 'overtime':
+        drafts.overtime.push(...toDrafts([override]));
+        break;
+    }
+  }
+  return drafts;
 }
 
 const WEEK_OPTIONS = [
@@ -105,99 +146,227 @@ const MODE_OPTIONS = [
 const field = 'mt-1.5 h-11 w-full border border-line bg-surface px-3 text-body text-ink';
 const labelText = 'block text-label font-medium text-ink2';
 
-/**
- * Money and percentages cross the wire as DECIMAL STRINGS, never JS numbers.
- *
- * schemas/common.ts is explicit about why: an IEEE double cannot represent 0.1, and
- * the payroll engine works in decimal.js against NUMERIC(12,2). The API rejects a
- * number outright — and because this screen saves the WHOLE form in one PATCH, one
- * bad field means every other rule on the page fails to save with it.
- *
- * `toFixed(2)` also normalises what a number input hands over: '', '12', '12.5' and
- * '12.505' all have to arrive as something matching /^\d{1,3}(\.\d{1,2})?$/.
- */
-function decimalString(value: string | number): string {
-  const parsed = Number(String(value).trim());
-  return Number.isFinite(parsed) ? parsed.toFixed(2) : '0.00';
-}
-
 export default function RulesPage() {
   const { data, error, loading, reload } = useApi<Rules>('/owner/rules');
+  const overrides = useApi<{ overrides: ApiOverride[] }>('/owner/rules/overrides');
+  /*
+   * The roster, for the tick boxes in every group. Silent: a rules page that loaded fine
+   * should not raise a dialog because the list of names did not — the pickers say
+   * "loading" and the defaults are still editable.
+   */
+  const roster = useApi<{ employees: FilterableEmployee[] }>('/owner/employees', {
+    silent: true,
+  });
   const [draft, setDraft] = useState<Partial<Rules> | null>(null);
-  const [saving, setSaving] = useState(false);
+  /**
+   * The groups as edited, BY SECTION, and only the sections touched — an untouched
+   * section stays whatever the server sent, and is not sent back. Null is "nothing
+   * touched", the same shape as `draft` above.
+   */
+  const [variantDraft, setVariantDraft] = useState<Partial<Drafts> | null>(null);
+  /**
+   * The cards being saved right now, or null. ONE PATCH AT A TIME: two in flight could
+   * land in either order, and the second reload would show whichever finished last.
+   */
+  const [saving, setSaving] = useState<readonly RuleCardId[] | null>(null);
+  /**
+   * Which cards are open. ALL SHUT TO BEGIN WITH: folded, the nine cards are nine lines
+   * saying what each rule is, and the owner opens the one they came for. A card keeps
+   * its unsaved edits when it is folded — the draft lives here, not in the fields — and
+   * says so in its heading.
+   */
+  const [open, setOpen] = useState<ReadonlySet<RuleCardId>>(() => new Set());
+  /**
+   * The groups open for editing, by key. A new group opens; a saved one folds to its
+   * name and a line saying what it does and who it is for. Held here rather than in
+   * each list so a save can fold the groups it has just sent.
+   */
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => new Set());
   const alert = useAlert();
+
+  const loadedVariants = useMemo(
+    () => groupBySection(overrides.data?.overrides ?? []),
+    [overrides.data],
+  );
+  const employees = roster.data?.employees ?? [];
+  const nameOf = useMemo(() => {
+    const names = new Map(employees.map((e) => [e.id, e.name] as const));
+    return (id: string) => names.get(id);
+  }, [employees]);
 
   if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
   if (error) return <p className="text-body text-leave">{error}</p>;
   if (!data) return null;
 
-  const current = { ...data, ...draft };
+  const current: Rules = { ...data, ...draft };
   const set = <K extends keyof Rules>(key: K, value: Rules[K]) =>
     setDraft((d) => ({ ...d, [key]: value }));
 
-  const setGeofence = (patch: Partial<GeofenceValue & { strict: boolean }>) =>
+  const setGeofence = (patch: Partial<Geofence>) =>
     setDraft((d) => ({
       ...d,
       geofence: { ...current.geofence, ...patch },
     }));
 
-  const weekMode = weekModeOf(current.weekOffDays);
-  const schemeChanged =
-    current.empIdPrefix !== data.empIdPrefix || current.empIdStart !== data.empIdStart;
+  const variants: Drafts = { ...loadedVariants, ...variantDraft };
+  const setVariants = <S extends RuleSection>(section: S, next: Drafts[S]) =>
+    setVariantDraft((d) => ({ ...d, [section]: next }));
 
-  const save = async () => {
-    setSaving(true);
+  /*
+   * Read as "a list of variants of whatever shape": the helpers below care about keys,
+   * ids and members, never about which card's values a list carries, and TypeScript
+   * cannot correlate `drafts[section]` with its own section inside a loop over them.
+   */
+  const listOf = (drafts: Drafts, section: RuleSection): readonly VariantDraft<unknown>[] =>
+    drafts[section];
+
+  const sectionDirty = (section: RuleSection) =>
+    variantDraft?.[section] !== undefined &&
+    sectionChanged(listOf(loadedVariants, section), listOf(variants, section));
+
+  /**
+   * EACH CARD SAVES ON ITS OWN. A card is unsaved when its values moved or its groups
+   * did; its problems are the reasons its groups cannot be sent as drafted. The field
+   * checks (a cutoff out of order, seven days off) are said beside the field and again
+   * by the server, which names the field it refused.
+   */
+  const cardDirty = (card: RuleCardId) => {
+    const section = CARD_SECTION[card];
+    return cardFieldsDirty(data, draft, card) || (section !== null && sectionDirty(section));
+  };
+  const cardProblems = (card: RuleCardId) => {
+    const section = CARD_SECTION[card];
+    return section === null ? [] : variantProblems(listOf(variants, section));
+  };
+  const dirtyCards = RULE_CARDS.filter(cardDirty);
+  const blockedCards = dirtyCards.filter((card) => cardProblems(card).length > 0);
+
+  const toggle = (card: RuleCardId) =>
+    setOpen((was) => {
+      const next = new Set(was);
+      if (next.has(card)) next.delete(card);
+      else next.add(card);
+      return next;
+    });
+
+  const setGroupOpen = (key: string, isOpen: boolean) =>
+    setOpenGroups((was) => {
+      if (was.has(key) === isOpen) return was;
+      const next = new Set(was);
+      if (isOpen) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+
+  /** Forget these cards' edits — after a save, or on Discard. Other cards keep theirs. */
+  const discard = (cards: readonly RuleCardId[]) => {
+    setDraft((d) => dropCards(d, cards));
+    setVariantDraft((d) => {
+      if (!d) return null;
+      const rest = { ...d };
+      for (const card of cards) {
+        const section = CARD_SECTION[card];
+        if (section) delete rest[section];
+      }
+      return Object.keys(rest).length === 0 ? null : rest;
+    });
+  };
+
+  const save = async (cards: readonly RuleCardId[]) => {
+    setSaving(cards);
     /*
-     * The rules PATCH is the single most detailed request in the console — a dozen
-     * fields, several of them decimal strings the server validates individually. When
-     * it 400s, the ONLY useful part of the response is which field it rejected, and
-     * the old catch discarded exactly that in favour of "Could not save the rules."
-     * `alert.run` carries the field list through to the dialog.
+     * `alert.run` carries the server's field list through to the dialog, so a rejected
+     * value is named rather than reported as "Could not save the rules."
      */
     await alert.run(async () => {
+      /*
+       * A CARD'S GROUPS GO IN THE SAME REQUEST AS ITS DEFAULT, and only when they
+       * changed. One PATCH is one transaction on the server: a default and the groups
+       * that depart from it are one decision, and half of it landing is the wrong state.
+       * Each variant names its section because the server validates a group's fields by
+       * which card it is a copy of.
+       */
+      const sections = cards
+        .map((card) => CARD_SECTION[card])
+        .filter(
+          (section): section is RuleSection => section !== null && sectionDirty(section),
+        );
+      const overridesBody = Object.fromEntries(
+        sections.map((section) => [
+          section,
+          toPayload(listOf(variants, section)).map((variant) => ({ ...variant, section })),
+        ]),
+      );
+
       await authedFetch('/owner/rules', {
         method: 'PATCH',
         body: {
-          weekOffDays: current.weekOffDays,
-          workdayStart: current.workdayStart,
-          halfDayAfter: current.halfDayAfter,
-          absentAfter: current.absentAfter,
-          minFullDayMinutes: current.minFullDayMinutes,
-          minHalfDayMinutes: current.minHalfDayMinutes,
-          geofence: {
-            label: current.geofence.label,
-            lat: current.geofence.lat,
-            lng: current.geofence.lng,
-            radiusM: current.geofence.radiusM,
-            strict: current.geofence.strict,
-          },
-          requireFacePunch: current.requireFacePunch,
-          // Sent only when actually changed: the API refuses the fields once codes are
-          // issued, so posting them unchanged on every save would 409 forever.
-          ...(schemeChanged && !data.employeeIdLocked
-            ? { empIdPrefix: current.empIdPrefix, empIdStart: current.empIdStart }
-            : {}),
-          defaultPfPercent: decimalString(current.defaultPfPercent),
-          defaultAllowance: decimalString(current.defaultAllowance),
-          paidLeavePerMonth: current.paidLeavePerMonth,
-          nightCutoff: current.nightCutoff,
-          overtimeAfterMinutes: current.overtimeAfterMinutes,
-          overtimeCapMinutes: current.overtimeCapMinutes,
-          overtimeNeedsApproval: current.overtimeNeedsApproval,
-          checkoutReminderMinutes: current.checkoutReminderMinutes,
+          ...cardsPayload(data, draft, cards),
+          ...(sections.length > 0 ? { overrides: overridesBody } : {}),
         },
       });
-      setDraft(null);
+      discard(cards);
+      // The groups just saved fold to their summary lines: name, values, people.
+      setOpenGroups((was) => {
+        const next = new Set(was);
+        for (const card of cards) {
+          const section = CARD_SECTION[card];
+          if (!section) continue;
+          for (const variant of listOf(variants, section)) next.delete(variant.key);
+        }
+        return next;
+      });
       reload();
+      if (sections.length > 0) overrides.reload();
+      const only = cards.length === 1 ? cards[0] : undefined;
       alert.show({
         tone: 'success',
-        title: 'Rules saved',
+        title: only ? `${CARD_TITLE[only]} saved` : 'Rules saved',
         message:
-          'These apply from now on. Attendance already recorded keeps the rules that applied on its own day.',
+          'This applies from now on. Attendance already recorded keeps the rules that applied on its own day.',
       });
     });
-    setSaving(false);
+    setSaving(null);
   };
+
+  /** Everything a card's group list needs that is the same for every card. */
+  const groupProps = {
+    rules: current,
+    employees,
+    rosterLoading: roster.loading && !roster.data,
+    nameOf,
+    openGroups,
+    setGroupOpen,
+  };
+
+  /** The heading, the one-line summary, and the fold state — the same for every card. */
+  const cardProps = (card: RuleCardId) => {
+    const n = RULE_CARDS.indexOf(card) + 1;
+    const section = CARD_SECTION[card];
+    return {
+      title: `${n}. ${CARD_TITLE[card]}`,
+      meta: `Rule ${String(n).padStart(2, '0')}`,
+      summary: cardSummary(card, current, section ? variants[section].length : 0),
+      open: open.has(card),
+      onToggle: () => toggle(card),
+      dirty: cardDirty(card),
+    };
+  };
+
+  /** The Save and Discard at the foot of a card. */
+  const actionsFor = (card: RuleCardId) => (
+    <CardActions
+      card={card}
+      dirty={cardDirty(card)}
+      problems={cardProblems(card)}
+      saving={saving}
+      onSave={() => void save([card])}
+      onDiscard={() => discard([card])}
+    />
+  );
+
+  const weekMode = weekModeOf(current.weekOffDays);
+  const [firstDirty] = dirtyCards;
 
   return (
     <div className="space-y-6">
@@ -206,8 +375,14 @@ export default function RulesPage() {
           Rules
         </h1>
         <p className="mt-1 text-body text-ink3">
-          Changes apply from now on. Attendance already recorded keeps the rules that
-          applied on its own day.
+          Changes apply from now on. Attendance already recorded keeps the rules that applied
+          on its own day.
+        </p>
+        <p className="mt-2 text-label text-ink3">
+          Open a rule to see what it does and change it. Each rule saves on its own. Every rule
+          has a default for everyone; under it you can add a group — the same settings with
+          different values — and tick the people it applies to. Anybody not in a group is on
+          the default.
         </p>
       </div>
 
@@ -215,95 +390,61 @@ export default function RulesPage() {
           server rejected — this form has a dozen of them. */}
 
       {/* ---- 1. working week ------------------------------------------- */}
-      <Card title="1. Working week" meta="Rule 01" tone="brand">
-        <Segmented
-          label="Working week"
-          options={WEEK_OPTIONS}
-          value={weekMode}
-          onChange={(mode) => {
-            if (mode === 'custom') {
-              // Custom keeps whatever is set, so switching to it never moves the week.
-              set('weekOffDays', [...current.weekOffDays]);
-            } else {
-              set('weekOffDays', [...WEEK_PRESETS[mode]]);
-            }
-          }}
+      <RuleCard {...cardProps('week')} tone="brand">
+        <DefaultCaption hasGroups={variants.week.length > 0} />
+        <WeekFields
+          value={{ weekOffDays: current.weekOffDays }}
+          onChange={(v) => set('weekOffDays', v.weekOffDays)}
         />
-
-        <p className="mt-3 text-body text-ink3">
-          {weekMode === 'mon_fri'
-            ? 'Saturday and Sunday are week offs.'
-            : weekMode === 'mon_sat'
-              ? 'Sunday is the only week off.'
-              : 'Pick the days that are week offs.'}
+        <p className="mt-3 text-label text-ink3">
+          {weekMode === 'custom'
+            ? 'Pick the days that are week offs.'
+            : weekMode === 'mon_fri'
+              ? 'Saturday and Sunday are week offs for everyone not in a group.'
+              : 'Sunday is the only week off for everyone not in a group.'}
         </p>
-
-        {weekMode === 'custom' && (
-          <fieldset className="mt-4">
-            <legend className="sr-only">Week off days</legend>
-            <div className="flex flex-wrap gap-2">
-              {WEEKDAY_LABELS.map((day, index) => (
-                <label
-                  key={day}
-                  className={`flex items-center gap-1.5 border px-3 py-1.5 text-body ${
-                    current.weekOffDays.includes(index)
-                      ? 'border-brand bg-brand-wash text-brand-ink'
-                      : 'border-line text-ink2'
-                  }`}
-                >
-                  <input
-                    type="checkbox"
-                    checked={current.weekOffDays.includes(index)}
-                    onChange={(event) =>
-                      set(
-                        'weekOffDays',
-                        event.target.checked
-                          ? [...current.weekOffDays, index].sort()
-                          : current.weekOffDays.filter((d) => d !== index),
-                      )
-                    }
-                  />
-                  {day}
-                </label>
-              ))}
-            </div>
-            {current.weekOffDays.length === 7 && (
-              <p role="alert" className="mt-2 text-label text-leave">
-                At least one day has to be a working day.
-              </p>
-            )}
-          </fieldset>
-        )}
-      </Card>
+        <GroupList
+          section="week"
+          variants={variants.week}
+          onChange={(next) => setVariants('week', next)}
+          defaults={{ weekOffDays: [...current.weekOffDays] }}
+          hint="A group gets its own days off. Head office on Monday to Friday while the floor works Saturdays, for example."
+          {...groupProps}
+        >
+          {(values, update) => <WeekFields value={values} onChange={update} />}
+        </GroupList>
+        {actionsFor('week')}
+      </RuleCard>
 
       {/* ---- 2. day cutoffs ------------------------------------------- */}
-      <Card title="2. Day cutoffs" meta="Rule 02" tone="accent">
-        <div className="grid gap-4 sm:grid-cols-3">
-          <Time
-            label="Workday starts"
-            value={current.workdayStart}
-            onChange={(v) => set('workdayStart', v)}
-            hint="When the day is counted from."
-          />
-          <Time
-            label="Half day after"
-            value={current.halfDayAfter}
-            onChange={(v) => set('halfDayAfter', v)}
-            hint="Arriving later than this is a half day."
-          />
-          <Time
-            label="Absent after"
-            value={current.absentAfter}
-            onChange={(v) => set('absentAfter', v)}
-            hint="Later than this counts as absent."
-          />
-        </div>
-        {current.halfDayAfter >= current.absentAfter && (
-          <p role="alert" className="mt-3 text-label text-leave">
-            The absent cutoff has to be later than the half-day cutoff.
-          </p>
-        )}
-      </Card>
+      <RuleCard {...cardProps('cutoffs')} tone="accent">
+        <DefaultCaption hasGroups={variants.cutoffs.length > 0} />
+        <CutoffFields
+          value={{
+            workdayStart: current.workdayStart,
+            halfDayAfter: current.halfDayAfter,
+            absentAfter: current.absentAfter,
+          }}
+          onChange={(v) => {
+            setDraft((d) => ({ ...d, ...v }));
+          }}
+        />
+        <GroupList
+          section="cutoffs"
+          variants={variants.cutoffs}
+          onChange={(next) => setVariants('cutoffs', next)}
+          defaults={{
+            workdayStart: current.workdayStart,
+            halfDayAfter: current.halfDayAfter,
+            absentAfter: current.absentAfter,
+          }}
+          hint="A later start for a second shift, or an earlier one for the people who open up."
+          {...groupProps}
+        >
+          {(values, update) => <CutoffFields value={values} onChange={update} />}
+        </GroupList>
+        {actionsFor('cutoffs')}
+      </RuleCard>
 
       {/* ---- 3. working hours ----------------------------------------- */}
       {/*
@@ -315,155 +456,78 @@ export default function RulesPage() {
         — but they are separate questions, and an owner looking for "working hours" needs
         to be able to find them under that name rather than inside a card about cutoffs.
       */}
-      <Card title="3. Working hours" meta="Rule 03" tone="present">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Duration
-            label="Full day"
-            minutes={current.minFullDayMinutes}
-            onChange={(v) => set('minFullDayMinutes', v)}
-            hint="Work at least this long and the day counts in full."
-          />
-          <Duration
-            label="Half day"
-            minutes={current.minHalfDayMinutes}
-            onChange={(v) => set('minHalfDayMinutes', v)}
-            hint="Below this, a day worked is not counted at all."
-          />
-        </div>
-
-        {/*
-          The same refusal the server applies (`minHalfDayMinutes <= minFullDayMinutes`),
-          said before the save rather than after it. The whole form goes in one PATCH, so
-          a rejection here costs every other rule on the page its save too.
-        */}
-        {current.minHalfDayMinutes > current.minFullDayMinutes && (
-          <p role="alert" className="mt-3 text-label text-leave">
-            A half day cannot require more time than a full day.
-          </p>
-        )}
-
+      <RuleCard {...cardProps('hours')} tone="present">
+        <DefaultCaption hasGroups={variants.hours.length > 0} />
+        <HoursFields
+          value={{
+            minFullDayMinutes: current.minFullDayMinutes,
+            minHalfDayMinutes: current.minHalfDayMinutes,
+          }}
+          onChange={(v) => setDraft((d) => ({ ...d, ...v }))}
+        />
         <p className="mt-3 text-label text-ink3">
-          These count time actually worked between the first check-in and the last
-          check-out — not the hours between the cutoffs above.
+          These count time actually worked between the first check-in and the last check-out —
+          not the hours between the cutoffs above.
         </p>
-      </Card>
+        <GroupList
+          section="hours"
+          variants={variants.hours}
+          onChange={(next) => setVariants('hours', next)}
+          defaults={{
+            minFullDayMinutes: current.minFullDayMinutes,
+            minHalfDayMinutes: current.minHalfDayMinutes,
+          }}
+          hint="Part-timers, or a shift that is a different length."
+          {...groupProps}
+        >
+          {(values, update) => <HoursFields value={values} onChange={update} />}
+        </GroupList>
+        {actionsFor('hours')}
+      </RuleCard>
 
       {/* ---- 4. how a punch is proved ---------------------------------- */}
-      <Card title="4. Attendance check" meta="Rule 04" tone="checkin">
-        <Segmented
-          label="How attendance is recorded"
-          options={MODE_OPTIONS}
-          value={current.requireFacePunch ? 'face' : 'location'}
-          onChange={(mode) => set('requireFacePunch', mode === 'face')}
+      <RuleCard {...cardProps('check')} tone="checkin">
+        <DefaultCaption hasGroups={variants.check.length > 0} />
+        <CheckFields
+          value={{ requireFacePunch: current.requireFacePunch }}
+          onChange={(v) => set('requireFacePunch', v.requireFacePunch)}
         />
-
-        {current.requireFacePunch ? (
-          <>
-            <p className="mt-3 text-body text-ink3">
-              Staff open the camera, the app matches them against their profile photo,
-              and the punch is recorded only if it matches and they are inside the
-              office area. A check-in also keeps the photo it took.
-            </p>
-            <p className="mt-2 text-label text-ink3">
-              Everyone needs a profile photo before they can punch. Anybody without one
-              is sent to their profile to take it.
-            </p>
-            <p role="status" className="mt-2 text-label text-warn">
-              Two things to know. The check runs on the employee&rsquo;s own device, so
-              it deters buddy-punching and gives you a photo to look at — it is not
-              proof on its own. And a face template is biometric data: staff are asked
-              to agree before it is taken, and can remove it from their profile at any
-              time.
-            </p>
-          </>
-        ) : (
-          <>
-            <p className="mt-3 text-body text-ink3">
-              Staff press Check In or Check Out and that is the whole punch. No camera
-              opens. The office area below is still checked, so attendance is still
-              tied to a place.
-            </p>
-            <p className="mt-2 text-label text-ink3">
-              Faster, and it works on any phone — nothing has to be downloaded and there
-              is no photo to wait for. Choose this where staff punch in front of a
-              supervisor, or where the camera is the thing slowing the morning down.
-            </p>
-            {/*
-              The honest version, in the place where the decision is made. An owner
-              choosing this is choosing it; they should not discover the consequence
-              from a dispute six weeks later.
-            */}
-            <p role="status" className="mt-2 text-label text-warn">
-              Worth being clear about the trade: without the face check, whoever is
-              signed in is who gets marked present. Somebody who shares their password
-              can be checked in by a colleague standing inside the office area. You can
-              switch back at any time, and past attendance is unaffected either way.
-            </p>
-          </>
-        )}
-      </Card>
+        <GroupList
+          section="check"
+          variants={variants.check}
+          onChange={(next) => setVariants('check', next)}
+          defaults={{ requireFacePunch: current.requireFacePunch }}
+          hint="Face check for the floor, one tap for the field team — or the other way round."
+          {...groupProps}
+        >
+          {(values, update) => <CheckFields value={values} onChange={update} compact />}
+        </GroupList>
+        {actionsFor('check')}
+      </RuleCard>
 
       {/* ---- 5. office area -------------------------------------------- */}
-      <Card title="5. Office area" meta="Rule 05" tone="weekoff">
-        <p className="text-body text-ink3">
-          Checked on every punch, in both modes above.
-        </p>
-        <div className="mt-4">
-          <GeofencePicker value={current.geofence} onChange={setGeofence} />
-        </div>
-
-        <div className="mt-6 border-t border-line pt-4">
-          <label className="block text-body">
-            <span className={labelText}>
-              Radius — <span className="tnum">{current.geofence.radiusM}</span> m
-            </span>
-            <input
-              type="range"
-              min={10}
-              max={500}
-              step={5}
-              value={current.geofence.radiusM}
-              onChange={(event) =>
-                setGeofence({ radiusM: Number(event.target.value) })
-              }
-              className="mt-2 w-full"
-            />
-          </label>
-          <p className="mt-1 text-label text-ink3">
-            Staff can only record attendance inside this circle. Phone GPS is accurate
-            to about 5–20 m, so a radius near the low end will flag ordinary drift.
-          </p>
-
-          <label className="mt-4 flex items-start gap-2 text-body">
-            <input
-              type="checkbox"
-              className="mt-1"
-              checked={current.geofence.strict}
-              onChange={(event) => setGeofence({ strict: event.target.checked })}
-            />
-            <span>
-              Reject punches outside the area
-              <span className="block text-label text-ink3">
-                Off by default. Phone GPS is accurate to 5–20 m, so a hard boundary
-                turns ordinary drift into somebody unable to start work. Left off,
-                those punches are recorded and flagged instead.
-              </span>
-            </span>
-          </label>
-
-          {current.geofence.strict && current.geofence.radiusM < 50 && (
-            <p role="alert" className="mt-2 text-label text-warn">
-              At {current.geofence.radiusM} m a strict fence is smaller than GPS error
-              — expect staff standing in the office to be refused. Widen the radius
-              first, or leave rejection off.
-            </p>
-          )}
-        </div>
-
-      </Card>
+      <RuleCard {...cardProps('area')} tone="weekoff">
+        <p className="text-body text-ink3">Checked on every punch, in both modes above.</p>
+        <DefaultCaption hasGroups={variants.area.length > 0} />
+        <AreaFields
+          value={{ geofence: current.geofence }}
+          onChange={(v) => setGeofence(v.geofence)}
+        />
+        <GroupList
+          section="area"
+          variants={variants.area}
+          onChange={(next) => setVariants('area', next)}
+          defaults={{ geofence: { ...current.geofence } }}
+          hint="A second branch, a warehouse, a client site: a group punches at its own place."
+          {...groupProps}
+        >
+          {(values, update) => <AreaFields value={values} onChange={update} />}
+        </GroupList>
+        {actionsFor('area')}
+      </RuleCard>
 
       {/* ---- 6. employee IDs ------------------------------------------ */}
-      <Card title="6. Employee IDs" meta="Rule 06" tone="bronze">
+      <RuleCard {...cardProps('ids')} tone="bronze">
         {data.employeeIdLocked ? (
           <>
             <p className="text-body text-ink2">
@@ -479,8 +543,8 @@ export default function RulesPage() {
               </span>
             </p>
             <p className="mt-2 text-label text-ink3">
-              Locked. Codes have already been issued, and renumbering people whose ID
-              cards are printed is not something that can be undone.
+              Locked. Codes have already been issued, and renumbering people whose ID cards are
+              printed is not something that can be undone.
             </p>
           </>
         ) : (
@@ -508,9 +572,7 @@ export default function RulesPage() {
                   type="number"
                   min={1}
                   value={current.empIdStart}
-                  onChange={(event) =>
-                    set('empIdStart', Number(event.target.value) || 1)
-                  }
+                  onChange={(event) => set('empIdStart', Number(event.target.value) || 1)}
                   className={`${field} tnum`}
                 />
                 <span className="mt-1.5 block text-label text-ink3">
@@ -553,26 +615,28 @@ export default function RulesPage() {
             )}
 
             <p className="mt-3 text-label text-ink3">
-              Codes are allocated automatically when you approve someone. You can
-              change this only until the first employee is approved — after that,
-              renumbering printed ID cards cannot be undone.
+              Codes are allocated automatically when you approve someone. You can change this
+              only until the first employee is approved — after that, renumbering printed ID
+              cards cannot be undone.
             </p>
 
-            {schemeChanged && (
+            {cardDirty('ids') && (
               <p role="status" className="mt-2 text-label text-warn">
                 Saving this also changes your own code to {current.empIdPrefix}
                 {current.empIdStart}.
               </p>
             )}
+            {actionsFor('ids')}
           </>
         )}
-      </Card>
+      </RuleCard>
 
       {/* ---- 7. pay defaults ------------------------------------------ */}
-      <Card title="7. Pay defaults" meta="Rule 07" tone="warn">
+      <RuleCard {...cardProps('pay')} tone="warn">
         <p className="text-body text-ink3">
-          Applied to each employee&rsquo;s first compensation record when you approve
-          them. Changing these does not touch anybody already on the roster.
+          Applied to each employee&rsquo;s first compensation record when you approve them.
+          Changing these does not touch anybody already on the roster — each person&rsquo;s own
+          salary, PF, allowance and overtime price are set from Employees.
         </p>
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <label className="block">
@@ -602,27 +666,28 @@ export default function RulesPage() {
             </span>
           </label>
         </div>
-      </Card>
+        {actionsFor('pay')}
+      </RuleCard>
 
       {/* ---- 8. paid leave -------------------------------------------- */}
-      <Card title="8. Paid leave" meta="Rule 08" tone="leave">
-        <label className="block text-body">
-          <span className={labelText}>Paid days per month</span>
-          <input
-            type="number"
-            min={0}
-            max={31}
-            step="0.5"
-            value={current.paidLeavePerMonth}
-            onChange={(event) => set('paidLeavePerMonth', Number(event.target.value))}
-            className={`${field} tnum w-32`}
-          />
-        </label>
-        <p className="mt-1.5 text-label text-ink3">
-          Approved leave beyond this is unpaid. Zero means all leave is unpaid.
-        </p>
-      </Card>
-
+      <RuleCard {...cardProps('leave')} tone="leave">
+        <DefaultCaption hasGroups={variants.leave.length > 0} />
+        <LeaveFields
+          value={{ paidLeavePerMonth: current.paidLeavePerMonth }}
+          onChange={(v) => set('paidLeavePerMonth', v.paidLeavePerMonth)}
+        />
+        <GroupList
+          section="leave"
+          variants={variants.leave}
+          onChange={(next) => setVariants('leave', next)}
+          defaults={{ paidLeavePerMonth: current.paidLeavePerMonth }}
+          hint="More paid days for long-serving staff, or none for a probation group."
+          {...groupProps}
+        >
+          {(values, update) => <LeaveFields value={values} onChange={update} />}
+        </GroupList>
+        {actionsFor('leave')}
+      </RuleCard>
 
       {/* ---- 9. night shifts and overtime ------------------------------ */}
       {/*
@@ -634,90 +699,703 @@ export default function RulesPage() {
         the other in the data, so what these settings actually control is how much of the
         guessing the product refuses to do.
       */}
-      <Card title="9. Night shifts and overtime" meta="Rule 09" tone="holiday">
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Time
-            label="A shift may run until"
-            value={current.nightCutoff}
-            onChange={(v) => set('nightCutoff', v)}
-            hint="Check out before this and it counts against the day the shift started."
-          />
-          <Duration
-            label="Remind after"
-            minutes={current.checkoutReminderMinutes}
-            onChange={(v) => set('checkoutReminderMinutes', v)}
-            hint='Time past a full day before "still at work?" is sent. 0:00 turns it off.'
-          />
-        </div>
-
+      <RuleCard {...cardProps('overtime')} tone="holiday">
+        <DefaultCaption hasGroups={variants.overtime.length > 0} />
+        <OvertimeFields
+          value={{
+            nightCutoff: current.nightCutoff,
+            overtimeAfterMinutes: current.overtimeAfterMinutes,
+            overtimeCapMinutes: current.overtimeCapMinutes,
+            overtimeNeedsApproval: current.overtimeNeedsApproval,
+            checkoutReminderMinutes: current.checkoutReminderMinutes,
+          }}
+          onChange={(v) => setDraft((d) => ({ ...d, ...v }))}
+          fullDayMinutes={current.minFullDayMinutes}
+        />
         <p className="mt-3 text-label text-ink3">
-          Somebody still checked in when this passes has their day closed at a full day
-          and earns no overtime, and you are asked whether they left at the usual time or
-          worked on. Nobody loses a day for forgetting the button.
+          Approved overtime is paid. Each person&rsquo;s price per hour is on their pay record
+          under Employees — a figure you set, or by default their salary spread over a full
+          day&rsquo;s hours.
         </p>
+        <GroupList
+          section="overtime"
+          variants={variants.overtime}
+          onChange={(next) => setVariants('overtime', next)}
+          defaults={{
+            nightCutoff: current.nightCutoff,
+            overtimeAfterMinutes: current.overtimeAfterMinutes,
+            overtimeCapMinutes: current.overtimeCapMinutes,
+            overtimeNeedsApproval: current.overtimeNeedsApproval,
+            checkoutReminderMinutes: current.checkoutReminderMinutes,
+          }}
+          hint="A night crew whose shift runs to six in the morning, or a team whose overtime needs no approval."
+          {...groupProps}
+        >
+          {(values, update) => (
+            <OvertimeFields
+              value={values}
+              onChange={update}
+              fullDayMinutes={current.minFullDayMinutes}
+            />
+          )}
+        </GroupList>
+        {actionsFor('overtime')}
+      </RuleCard>
 
-        <div className="mt-6 grid gap-4 sm:grid-cols-2">
-          <Duration
-            label="Overtime after"
-            minutes={current.overtimeAfterMinutes}
-            onChange={(v) => set('overtimeAfterMinutes', v)}
-            hint="Work longer than this and the extra is recorded as overtime."
-          />
-          <Duration
-            label="Most per day"
-            minutes={current.overtimeCapMinutes}
-            onChange={(v) => set('overtimeCapMinutes', v)}
-            hint="The ceiling. A forgotten check-out can never bill more than this."
-          />
+      {/*
+        SAVE ALL, for the owner who changed three rules and would rather press one button
+        than open each card again. Shown only while something is unsaved, so a page with
+        nothing to save has nothing at the bottom asking to be pressed. Not sticky: the
+        phone shell already has a fixed bar along the bottom edge.
+      */}
+      {firstDirty && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-warn/40 bg-warn-soft/18 p-4"
+        >
+          <div>
+            <p className="text-body text-ink">
+              {dirtyCards.length === 1
+                ? `${CARD_TITLE[firstDirty]} has unsaved changes.`
+                : `${dirtyCards.length} rules have unsaved changes.`}
+            </p>
+            {blockedCards.length > 0 && (
+              <p className="mt-0.5 text-label text-leave">
+                Finish the groups in {blockedCards.map((card) => CARD_TITLE[card]).join(', ')}{' '}
+                first.
+              </p>
+            )}
+          </div>
+          <div className="flex gap-3">
+            <button
+              type="button"
+              disabled={saving !== null || blockedCards.length > 0}
+              onClick={() => void save(dirtyCards)}
+              className="btn btn-primary"
+            >
+              {saving && saving.length > 1 ? 'Saving…' : 'Save all changes'}
+            </button>
+            <button
+              type="button"
+              disabled={saving !== null}
+              onClick={() => discard(dirtyCards)}
+              className="btn btn-secondary"
+            >
+              Discard all
+            </button>
+          </div>
         </div>
+      )}
+    </div>
+  );
+}
 
-        <label className="mt-4 flex items-start gap-2 text-body">
-          <input
-            type="checkbox"
-            checked={current.overtimeNeedsApproval}
-            onChange={(event) => set('overtimeNeedsApproval', event.target.checked)}
-            className="mt-1"
-          />
-          <span>
-            Overtime waits for me to approve it
-            <span className="block text-label text-ink3">
-              Off, extra hours count as soon as they are worked. On, they sit on the
-              Attendance screen until you agree to them.
-            </span>
-          </span>
-        </label>
-
-        {current.overtimeAfterMinutes < current.minFullDayMinutes && (
-          <p role="status" className="mt-3 text-label text-warn">
-            Overtime starts before a full day ends, so a normal day will record overtime.
-          </p>
-        )}
-
-        <p className="mt-3 text-label text-ink3">
-          Overtime is counted and shown. It is not paid — nothing on a payslip reads these
-          hours yet.
-        </p>
-      </Card>
-      <div className="flex gap-3">
+/**
+ * The Save and Discard at the foot of a card.
+ *
+ * ONE PER CARD, because one Save for the whole page meant a rejected PF percentage
+ * stopped the working week saving with it, and an owner who had changed one rule had
+ * to scroll past eight others to find the button. The problems that stop THIS card
+ * being sent are listed above its button, so a greyed-out Save is never a mystery.
+ */
+function CardActions({
+  card,
+  dirty,
+  problems,
+  saving,
+  onSave,
+  onDiscard,
+}: {
+  card: RuleCardId;
+  dirty: boolean;
+  problems: readonly string[];
+  saving: readonly RuleCardId[] | null;
+  onSave: () => void;
+  onDiscard: () => void;
+}) {
+  return (
+    <div className="mt-6 border-t border-line pt-4">
+      {problems.length > 0 && (
+        <ul role="alert" className="mb-3 space-y-1 text-label text-leave">
+          {problems.map((problem) => (
+            <li key={problem}>{problem}</li>
+          ))}
+        </ul>
+      )}
+      <div className="flex flex-wrap items-center gap-3">
         <button
           type="button"
-          disabled={saving || draft === null}
-          onClick={() => void save()}
+          disabled={saving !== null || !dirty || problems.length > 0}
+          onClick={onSave}
           className="btn btn-primary"
         >
-          {saving ? 'Saving…' : 'Save rules'}
+          {saving?.includes(card) ? 'Saving…' : 'Save this rule'}
         </button>
-        {draft !== null && (
+        {dirty ? (
           <button
             type="button"
-            onClick={() => setDraft(null)}
+            disabled={saving !== null}
+            onClick={onDiscard}
             className="btn btn-secondary"
           >
             Discard changes
           </button>
+        ) : (
+          <span className="text-label text-ink3">No changes yet.</span>
         )}
       </div>
     </div>
+  );
+}
+
+/** "Everyone (default)" — drawn only once a card has groups, so a plain card stays plain. */
+function DefaultCaption({ hasGroups }: { hasGroups: boolean }) {
+  if (!hasGroups) return null;
+  return (
+    <p className="mb-3 font-mono text-label uppercase tracking-[0.08em] text-ink3">
+      Everyone not in a group
+    </p>
+  );
+}
+
+/**
+ * A card's groups: each one the card's own fields again, a name, and the tick boxes.
+ *
+ * GENERIC OVER THE SECTION, so the field components are handed in by the card and this
+ * knows nothing about cutoffs or fences — only about adding, naming, removing and
+ * assigning. Ticking somebody here takes them out of any other group of the same card
+ * (assignMember); the server enforces the same rule, this just keeps the screen honest
+ * before it is asked to.
+ *
+ * EACH GROUP FOLDS. Saved, it is its name and one line — what it changes and who it is
+ * for — because a card with three groups open was three screens of tick boxes before
+ * the owner reached the next rule. A new group opens, since there is nothing in it to
+ * read yet; a save folds whatever it sent. The fold state is the page's, see
+ * `openGroups`, so this list stays a function of its props.
+ */
+function GroupList<S extends RuleSection>({
+  section,
+  variants,
+  onChange,
+  defaults,
+  hint,
+  rules,
+  employees,
+  rosterLoading,
+  nameOf,
+  openGroups,
+  setGroupOpen,
+  children,
+}: {
+  section: S;
+  variants: VariantDraft<SectionValues[S]>[];
+  onChange: (next: VariantDraft<SectionValues[S]>[]) => void;
+  /** What a new group starts as: the default as it currently stands. */
+  defaults: SectionValues[S];
+  hint: string;
+  /** The rules as they stand, for the line under each group's name. */
+  rules: Rules;
+  employees: readonly FilterableEmployee[];
+  rosterLoading: boolean;
+  nameOf: (userId: string) => string | undefined;
+  openGroups: ReadonlySet<string>;
+  setGroupOpen: (key: string, open: boolean) => void;
+  children: (
+    values: SectionValues[S],
+    update: (patch: Partial<SectionValues[S]>) => void,
+  ) => React.ReactNode;
+}) {
+  const add = () => {
+    const key = nextVariantKey();
+    onChange([
+      ...variants,
+      // A deep copy: the geofence is an object, and a group that shared the default's
+      // would move the default when its own radius was dragged.
+      { key, label: '', values: structuredClone(defaults), memberIds: [] },
+    ]);
+    setGroupOpen(key, true);
+  };
+
+  const replace = (key: string, patch: Partial<VariantDraft<SectionValues[S]>>) =>
+    onChange(variants.map((v) => (v.key === key ? { ...v, ...patch } : v)));
+
+  return (
+    <div className="mt-5 border-t border-dashed border-line pt-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="font-mono text-label uppercase tracking-[0.08em] text-ink3">
+          For specific employees
+        </p>
+        <button type="button" onClick={add} className="btn btn-secondary btn-sm">
+          + Add a group
+        </button>
+      </div>
+      {variants.length === 0 && <p className="mt-2 text-label text-ink3">{hint}</p>}
+
+      <div className="mt-3 space-y-3">
+        {variants.map((variant, index) => {
+          const selected = new Set(variant.memberIds);
+          const elsewhere = heldElsewhere(variants, variant.key);
+          const isOpen = openGroups.has(variant.key);
+          const bodyId = `${section}-group-${variant.key}`;
+          return (
+            <section
+              key={variant.key}
+              aria-label={`${SECTION_LABEL[section]} group ${index + 1}`}
+              className="rounded-card border border-line bg-raised/40"
+            >
+              <header className="flex items-center justify-between gap-2 px-4 py-3">
+                <button
+                  type="button"
+                  onClick={() => setGroupOpen(variant.key, !isOpen)}
+                  aria-expanded={isOpen}
+                  aria-controls={bodyId}
+                  className="flex min-w-0 flex-1 items-start gap-2 text-left"
+                >
+                  <Chevron open={isOpen} className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="min-w-0">
+                    <h3 className="font-display text-body font-semibold uppercase tracking-wide text-ink">
+                      {variantTitle(variant, nameOf)}
+                    </h3>
+                    <span className="mt-0.5 block text-label text-ink2">
+                      {groupSummary(section, rules, variant, nameOf)}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChange(variants.filter((v) => v.key !== variant.key))}
+                  className="btn btn-ghost btn-sm shrink-0"
+                >
+                  Remove group
+                </button>
+              </header>
+
+              <Collapse open={isOpen}>
+                <div id={bodyId} className="border-t border-line px-4 pb-4">
+                  <label className="mt-3 block">
+                    <span className={labelText}>
+                      Group name <span className="font-normal text-ink3">optional</span>
+                    </span>
+                    <input
+                      value={variant.label}
+                      maxLength={60}
+                      onChange={(event) => replace(variant.key, { label: event.target.value })}
+                      placeholder="Night shift, Saturday crew…"
+                      className={field}
+                    />
+                  </label>
+
+                  <div className="mt-4">
+                    {children(variant.values, (patch) =>
+                      replace(variant.key, { values: { ...variant.values, ...patch } }),
+                    )}
+                  </div>
+
+                  <div className="mt-4">
+                    <span className={labelText}>Applies to</span>
+                    <div className="mt-1.5">
+                      <EmployeePicker
+                        employees={employees}
+                        selected={selected}
+                        onToggle={(userId, on) =>
+                          onChange(assignMember(variants, variant.key, userId, on))
+                        }
+                        onSelectAll={(ids) => onChange(assignAll(variants, variant.key, ids))}
+                        heldBy={(userId) => {
+                          const other = elsewhere.get(userId);
+                          return other ? variantTitle(other, nameOf) : undefined;
+                        }}
+                        loading={rosterLoading}
+                      />
+                    </div>
+                    {variant.memberIds.length === 0 && (
+                      <p role="alert" className="mt-1.5 text-label text-leave">
+                        Tick at least one employee, or remove the group.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </Collapse>
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The field groups — one per card, drawn for the default and again for each group.
+// ---------------------------------------------------------------------------
+
+function WeekFields({
+  value,
+  onChange,
+}: {
+  value: SectionValues['week'];
+  onChange: (next: SectionValues['week']) => void;
+}) {
+  const mode = weekModeOf(value.weekOffDays);
+  return (
+    <>
+      <Segmented
+        label="Working week"
+        options={WEEK_OPTIONS}
+        value={mode}
+        onChange={(next) => {
+          // Custom keeps whatever is set, so switching to it never moves the week.
+          if (next === 'custom') onChange({ weekOffDays: [...value.weekOffDays] });
+          else onChange({ weekOffDays: [...WEEK_PRESETS[next]] });
+        }}
+      />
+      <fieldset className="mt-3">
+        <legend className={labelText}>Days off</legend>
+        <div className="mt-1.5 flex flex-wrap gap-2">
+          {WEEKDAY_LABELS.map((short, index) => {
+            const off = value.weekOffDays.includes(index);
+            return (
+              <label
+                key={short}
+                title={DAY_NAMES[index]}
+                className={`flex cursor-pointer items-center gap-1.5 rounded-pill border px-3 py-1.5 text-body ${
+                  off ? 'border-brand bg-brand-wash text-brand-ink' : 'border-line text-ink2'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={off}
+                  onChange={(event) =>
+                    onChange({
+                      weekOffDays: event.target.checked
+                        ? [...value.weekOffDays, index].sort((a, b) => a - b)
+                        : value.weekOffDays.filter((d) => d !== index),
+                    })
+                  }
+                />
+                <span className="hidden sm:inline">{DAY_NAMES[index]}</span>
+                <span className="sm:hidden">{short}</span>
+              </label>
+            );
+          })}
+        </div>
+        {value.weekOffDays.length === 7 && (
+          <p role="alert" className="mt-2 text-label text-leave">
+            At least one day has to be a working day.
+          </p>
+        )}
+      </fieldset>
+    </>
+  );
+}
+
+function CutoffFields({
+  value,
+  onChange,
+}: {
+  value: SectionValues['cutoffs'];
+  onChange: (patch: Partial<SectionValues['cutoffs']>) => void;
+}) {
+  return (
+    <>
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Time
+          label="Workday starts"
+          value={value.workdayStart}
+          onChange={(v) => onChange({ workdayStart: v })}
+          hint="When the day is counted from."
+        />
+        <Time
+          label="Half day after"
+          value={value.halfDayAfter}
+          onChange={(v) => onChange({ halfDayAfter: v })}
+          hint="Arriving later than this is a half day."
+        />
+        <Time
+          label="Absent after"
+          value={value.absentAfter}
+          onChange={(v) => onChange({ absentAfter: v })}
+          hint="Later than this counts as absent."
+        />
+      </div>
+      {value.halfDayAfter >= value.absentAfter && (
+        <p role="alert" className="mt-3 text-label text-leave">
+          The absent cutoff has to be later than the half-day cutoff.
+        </p>
+      )}
+    </>
+  );
+}
+
+function HoursFields({
+  value,
+  onChange,
+}: {
+  value: SectionValues['hours'];
+  onChange: (patch: Partial<SectionValues['hours']>) => void;
+}) {
+  return (
+    <>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Duration
+          label="Full day"
+          minutes={value.minFullDayMinutes}
+          onChange={(v) => onChange({ minFullDayMinutes: v })}
+          hint="Work at least this long and the day counts in full."
+        />
+        <Duration
+          label="Half day"
+          minutes={value.minHalfDayMinutes}
+          onChange={(v) => onChange({ minHalfDayMinutes: v })}
+          hint="Below this, a day worked is not counted at all."
+        />
+      </div>
+      {/*
+        The same refusal the server applies (`minHalfDayMinutes <= minFullDayMinutes`),
+        said before the save rather than after it. The whole form goes in one PATCH, so
+        a rejection here costs every other rule on the page its save too.
+      */}
+      {value.minHalfDayMinutes > value.minFullDayMinutes && (
+        <p role="alert" className="mt-3 text-label text-leave">
+          A half day cannot require more time than a full day.
+        </p>
+      )}
+    </>
+  );
+}
+
+function CheckFields({
+  value,
+  onChange,
+  compact = false,
+}: {
+  value: SectionValues['check'];
+  onChange: (next: SectionValues['check']) => void;
+  /** Inside a group the long explanations are already on the card above. */
+  compact?: boolean;
+}) {
+  return (
+    <>
+      <Segmented
+        label="How attendance is recorded"
+        options={MODE_OPTIONS}
+        value={value.requireFacePunch ? 'face' : 'location'}
+        onChange={(mode) => onChange({ requireFacePunch: mode === 'face' })}
+      />
+      {compact ? (
+        <p className="mt-2 text-label text-ink3">
+          {value.requireFacePunch
+            ? 'Face and location for these people. They need a profile photo before they can punch.'
+            : 'One tap and the office area for these people. Whoever is signed in is who gets marked present.'}
+        </p>
+      ) : value.requireFacePunch ? (
+        <>
+          <p className="mt-3 text-body text-ink3">
+            Staff open the camera, the app matches them against their profile photo, and the
+            punch is recorded only if it matches and they are inside the office area. A
+            check-in also keeps the photo it took.
+          </p>
+          <p className="mt-2 text-label text-ink3">
+            Everyone needs a profile photo before they can punch. Anybody without one is sent
+            to their profile to take it.
+          </p>
+          <p role="status" className="mt-2 text-label text-warn">
+            Two things to know. The check runs on the employee&rsquo;s own device, so it deters
+            buddy-punching and gives you a photo to look at — it is not proof on its own. And a
+            face template is biometric data: staff are asked to agree before it is taken, and
+            can remove it from their profile at any time.
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="mt-3 text-body text-ink3">
+            Staff press Check In or Check Out and that is the whole punch. No camera opens. The
+            office area below is still checked, so attendance is still tied to a place.
+          </p>
+          <p className="mt-2 text-label text-ink3">
+            Faster, and it works on any phone — nothing has to be downloaded and there is no
+            photo to wait for. Choose this where staff punch in front of a supervisor, or where
+            the camera is the thing slowing the morning down.
+          </p>
+          {/*
+            The honest version, in the place where the decision is made. An owner
+            choosing this is choosing it; they should not discover the consequence
+            from a dispute six weeks later.
+          */}
+          <p role="status" className="mt-2 text-label text-warn">
+            Worth being clear about the trade: without the face check, whoever is signed in is
+            who gets marked present. Somebody who shares their password can be checked in by a
+            colleague standing inside the office area. You can switch back at any time, and
+            past attendance is unaffected either way.
+          </p>
+        </>
+      )}
+    </>
+  );
+}
+
+function AreaFields({
+  value,
+  onChange,
+}: {
+  value: SectionValues['area'];
+  onChange: (next: SectionValues['area']) => void;
+}) {
+  const fence = value.geofence;
+  const setFence = (patch: Partial<Geofence>) =>
+    onChange({ geofence: { ...fence, ...patch } });
+  return (
+    <>
+      <div className="mt-4">
+        <GeofencePicker value={fence} onChange={setFence} />
+      </div>
+
+      <div className="mt-6 border-t border-line pt-4">
+        <label className="block text-body">
+          <span className={labelText}>
+            Radius — <span className="tnum">{fence.radiusM}</span> m
+          </span>
+          <input
+            type="range"
+            min={10}
+            max={500}
+            step={5}
+            value={fence.radiusM}
+            onChange={(event) => setFence({ radiusM: Number(event.target.value) })}
+            className="mt-2 w-full"
+          />
+        </label>
+        <p className="mt-1 text-label text-ink3">
+          Staff can only record attendance inside this circle. Phone GPS is accurate to about
+          5–20 m, so a radius near the low end will flag ordinary drift.
+        </p>
+
+        <label className="mt-4 flex items-start gap-2 text-body">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={fence.strict}
+            onChange={(event) => setFence({ strict: event.target.checked })}
+          />
+          <span>
+            Reject punches outside the area
+            <span className="block text-label text-ink3">
+              Off by default. Phone GPS is accurate to 5–20 m, so a hard boundary turns
+              ordinary drift into somebody unable to start work. Left off, those punches are
+              recorded and flagged instead.
+            </span>
+          </span>
+        </label>
+
+        {fence.strict && fence.radiusM < 50 && (
+          <p role="alert" className="mt-2 text-label text-warn">
+            At {fence.radiusM} m a strict fence is smaller than GPS error — expect staff
+            standing in the office to be refused. Widen the radius first, or leave rejection
+            off.
+          </p>
+        )}
+      </div>
+    </>
+  );
+}
+
+function LeaveFields({
+  value,
+  onChange,
+}: {
+  value: SectionValues['leave'];
+  onChange: (next: SectionValues['leave']) => void;
+}) {
+  return (
+    <>
+      <label className="block text-body">
+        <span className={labelText}>Paid days per month</span>
+        <input
+          type="number"
+          min={0}
+          max={31}
+          step="0.5"
+          value={value.paidLeavePerMonth}
+          onChange={(event) => onChange({ paidLeavePerMonth: Number(event.target.value) })}
+          className={`${field} tnum w-32`}
+        />
+      </label>
+      <p className="mt-1.5 text-label text-ink3">
+        Approved leave beyond this is unpaid. Zero means all leave is unpaid.
+      </p>
+    </>
+  );
+}
+
+function OvertimeFields({
+  value,
+  onChange,
+  fullDayMinutes,
+}: {
+  value: SectionValues['overtime'];
+  onChange: (patch: Partial<SectionValues['overtime']>) => void;
+  /** The full day these hours are measured against, for the warning below. */
+  fullDayMinutes: number;
+}) {
+  return (
+    <>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Time
+          label="A shift may run until"
+          value={value.nightCutoff}
+          onChange={(v) => onChange({ nightCutoff: v })}
+          hint="Check out before this and it counts against the day the shift started."
+        />
+        <Duration
+          label="Remind after"
+          minutes={value.checkoutReminderMinutes}
+          onChange={(v) => onChange({ checkoutReminderMinutes: v })}
+          hint='Time past a full day before "still at work?" is sent. 0:00 turns it off.'
+        />
+      </div>
+
+      <p className="mt-3 text-label text-ink3">
+        Somebody still checked in when this passes has their day closed at a full day and earns
+        no overtime, and you are asked whether they left at the usual time or worked on. Nobody
+        loses a day for forgetting the button.
+      </p>
+
+      <div className="mt-6 grid gap-4 sm:grid-cols-2">
+        <Duration
+          label="Overtime after"
+          minutes={value.overtimeAfterMinutes}
+          onChange={(v) => onChange({ overtimeAfterMinutes: v })}
+          hint="Work longer than this and the extra is recorded as overtime."
+        />
+        <Duration
+          label="Most per day"
+          minutes={value.overtimeCapMinutes}
+          onChange={(v) => onChange({ overtimeCapMinutes: v })}
+          hint="The ceiling. A forgotten check-out can never bill more than this."
+        />
+      </div>
+
+      <label className="mt-4 flex items-start gap-2 text-body">
+        <input
+          type="checkbox"
+          checked={value.overtimeNeedsApproval}
+          onChange={(event) => onChange({ overtimeNeedsApproval: event.target.checked })}
+          className="mt-1"
+        />
+        <span>
+          Overtime waits for me to approve it
+          <span className="block text-label text-ink3">
+            Off, extra hours count as soon as they are worked. On, they sit on the Attendance
+            screen until you agree to them.
+          </span>
+        </span>
+      </label>
+
+      {value.overtimeAfterMinutes < fullDayMinutes && (
+        <p role="status" className="mt-3 text-label text-warn">
+          Overtime starts before a full day ends, so a normal day will record overtime.
+        </p>
+      )}
+    </>
   );
 }
 
@@ -759,6 +1437,8 @@ function Duration({
    * rewritten as "7:04" under the cursor.
    */
   const [text, setText] = useState(() => formatWorkedHours(minutes));
+  // Generated, not derived from the label: the same label is drawn once per group.
+  const unitId = useId();
 
   /*
    * What we last handed upward. It is how an edit made HERE is told apart from one made
@@ -799,13 +1479,13 @@ function Duration({
            * sitting there looking accepted.
            */
           onBlur={() => setText(formatWorkedHours(emitted.current))}
-          aria-describedby={`${label}-unit`}
+          aria-describedby={unitId}
           className={`${field} tnum pr-16`}
         />
         {/* Inside the box rather than beside it: the unit belongs to the value, and a
             suffix outside would put a gap where the next field starts. */}
         <span
-          id={`${label}-unit`}
+          id={unitId}
           className="pointer-events-none absolute inset-y-0 right-3 top-1.5 flex items-center font-mono text-label text-ink3"
         >
           hh:mm

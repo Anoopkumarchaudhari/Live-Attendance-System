@@ -87,7 +87,13 @@ export async function decideLeaveRequest(
     note?: string | undefined;
     actorId: string;
     actorName: string;
-    rules: DerivationRules;
+    /**
+     * THE EMPLOYEE'S OWN RULES, looked up once the request says whose it is. A function
+     * rather than a value because the user is read back from the row inside, and since
+     * 0039 a person's week-off days may not be the company's — approving leave over
+     * somebody's Monday off must skip their Monday, not everybody else's Sunday.
+     */
+    rulesFor: (userId: string) => DerivationRules;
     ip?: string | null;
     userAgent?: string | null;
   },
@@ -114,11 +120,12 @@ export async function decideLeaveRequest(
   let daysMarked = 0;
 
   if (input.status === 'approved') {
+    const rules = input.rulesFor(request.user_id);
     for (const date of eachDay(request.from_date, request.to_date)) {
       // Week-offs and holidays are already non-working days. Marking them 'leave'
       // would consume the employee's paid-leave allowance for a day they were never
       // going to work (§5.5: they are neither present nor absent).
-      if (input.rules.weekOffDays.includes(localDayOfWeek(date))) continue;
+      if (rules.weekOffDays.includes(localDayOfWeek(date))) continue;
 
       const { rows: holiday } = await client.query(
         `SELECT 1 FROM holidays WHERE holiday_date = $1`,
@@ -142,7 +149,7 @@ export async function decideLeaveRequest(
                status_override_from = NULL, status_override_reason = NULL,
                status_override_by = NULL, status_override_at = NULL,
                updated_at = now()`,
-        [input.companyId, request.user_id, date, JSON.stringify(toRulesSnapshot(input.rules))],
+        [input.companyId, request.user_id, date, JSON.stringify(toRulesSnapshot(rules))],
       );
       daysMarked += 1;
     }

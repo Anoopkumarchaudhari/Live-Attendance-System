@@ -58,6 +58,9 @@ const ROSTER: readonly DelegateArea[] = [
   'announcements',
   'offer-letter',
   'leaving-letter',
+  // The Rules screen's groups are lists of names to tick (0039); pay stays blanked for
+  // it, as for every area outside ROSTER_PAY_AREAS.
+  'rules',
 ];
 
 export const DELEGATE_ROUTES: Readonly<Record<string, AreaRule>> = {
@@ -106,9 +109,11 @@ export const DELEGATE_ROUTES: Readonly<Record<string, AreaRule>> = {
   'GET /owner/salary': ['salary'],
   'GET /owner/salary/:id': ['salary'],
   'GET /owner/salary/export': ['salary'],
+  'GET /owner/salary/slips': ['salary'],
 
   // Rules — Live reads them too, for whether a punch needs a face.
   'GET /owner/rules': ['rules', 'live'],
+  'GET /owner/rules/overrides': ['rules'],
   'PATCH /owner/rules': ['rules'],
 
   // Holidays

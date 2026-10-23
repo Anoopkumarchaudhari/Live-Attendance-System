@@ -5,6 +5,11 @@ import {
   toRulesSnapshot,
   type DerivationRules,
 } from '../services/attendance.service.js';
+import {
+  customisedUserIds,
+  rulesForUser,
+  type CompanyRules,
+} from '../services/rules.service.js';
 
 /**
  * §6.5 — the nightly absence job.
@@ -59,35 +64,35 @@ function shiftDate(date: string, days: number): string {
  * The client must already carry a system context — this acts across every user in the
  * company, which a request-scoped context cannot.
  */
-export async function markAbsentForCompany(
+/**
+ * The rules a sweep is given: the derivation set at least, and — when they came from
+ * `loadRules` — the per-group variants too (0039). A test may hand in bare rules.
+ */
+type SweepRules = DerivationRules & Partial<Pick<CompanyRules, 'overrides'>>;
+
+function hasOverrides(rules: SweepRules): rules is CompanyRules {
+  return Array.isArray(rules.overrides) && rules.overrides.length > 0;
+}
+
+/**
+ * The §6.5 statement, verbatim in shape, for one set of people.
+ *
+ *   - status = 'approved'     : pending and rejected joiners are not staff yet
+ *   - joining_date <= date    : days before someone joined are not their days
+ *   - NOT EXISTS attendance   : never overwrite a real punch
+ *   - NOT EXISTS approved leave: leave is not absence
+ *   - ON CONFLICT DO NOTHING  : re-running the job is a no-op, not a duplicate
+ *
+ * `only` narrows it to named people and `except` leaves named people out — the two
+ * halves of "everybody on the default, then each group on its own". Both empty is the
+ * whole roster. No company_id predicate: RLS supplies it.
+ */
+async function insertAbsences(
   client: PoolClient,
-  companyId: string,
   workDate: string,
-  rules: DerivationRules,
-): Promise<MarkAbsentResult> {
-  // A week-off is not an absence. Checked in the company's zone, because a company
-  // outside IST has its own week.
-  if (rules.weekOffDays.includes(localDayOfWeek(workDate))) {
-    return { companyId, workDate, inserted: 0, skippedReason: 'weekend' };
-  }
-
-  const { rows: holidays } = await client.query(
-    `SELECT 1 FROM holidays WHERE holiday_date = $1`,
-    [workDate],
-  );
-  if (holidays.length > 0) {
-    return { companyId, workDate, inserted: 0, skippedReason: 'holiday' };
-  }
-
-  // The §6.5 statement, verbatim in shape.
-  //
-  //   - status = 'approved'     : pending and rejected joiners are not staff yet
-  //   - joining_date <= date    : days before someone joined are not their days
-  //   - NOT EXISTS attendance   : never overwrite a real punch
-  //   - NOT EXISTS approved leave: leave is not absence
-  //   - ON CONFLICT DO NOTHING  : re-running the job is a no-op, not a duplicate
-  //
-  // No company_id predicate: RLS supplies it.
+  snapshot: Record<string, unknown>,
+  who: { only?: readonly string[]; except?: readonly string[] },
+): Promise<number> {
   const { rowCount } = await client.query(
     `INSERT INTO attendance (company_id, user_id, work_date, day_status,
                              live_status, rules_snapshot)
@@ -96,16 +101,105 @@ export async function markAbsentForCompany(
       WHERE u.status = 'approved'
         AND u.joining_date IS NOT NULL
         AND u.joining_date <= $1::date
+        AND ($3::uuid[] IS NULL OR u.id = ANY($3::uuid[]))
+        AND NOT (u.id = ANY($4::uuid[]))
         AND NOT EXISTS (SELECT 1 FROM attendance a
                          WHERE a.user_id = u.id AND a.work_date = $1::date)
         AND NOT EXISTS (SELECT 1 FROM leave_requests l
                          WHERE l.user_id = u.id AND l.status = 'approved'
                            AND $1::date BETWEEN l.from_date AND l.to_date)
      ON CONFLICT (company_id, user_id, work_date) DO NOTHING`,
-    [workDate, JSON.stringify(toRulesSnapshot(rules))],
+    [workDate, JSON.stringify(snapshot), who.only ?? null, who.except ?? []],
   );
+  return rowCount ?? 0;
+}
 
-  return { companyId, workDate, inserted: rowCount ?? 0 };
+/**
+ * Marks one company's absences for one local date.
+ *
+ * The client must already carry a system context — this acts across every user in the
+ * company, which a request-scoped context cannot.
+ *
+ * SINCE 0039 THE WEEK IS THE PERSON'S, NOT THE COMPANY'S. A Saturday is an absence for
+ * the Monday-to-Saturday crew and nothing at all for head office, on the same date in
+ * the same company — so the roster is swept in parts: everybody on the default week in
+ * one statement, then each distinct set of resolved rules among the people in a group.
+ * Each part writes ITS OWN snapshot, because the row has to carry the rules that judged
+ * this person (invariant 4) and those are no longer one set.
+ */
+export async function markAbsentForCompany(
+  client: PoolClient,
+  companyId: string,
+  workDate: string,
+  rules: SweepRules,
+): Promise<MarkAbsentResult> {
+  const dayOfWeek = localDayOfWeek(workDate);
+  // A week-off is not an absence. Checked in the company's zone, because a company
+  // outside IST has its own week.
+  const defaultWeekOff = rules.weekOffDays.includes(dayOfWeek);
+
+  if (!hasOverrides(rules)) {
+    if (defaultWeekOff) {
+      return { companyId, workDate, inserted: 0, skippedReason: 'weekend' };
+    }
+    if (await isHoliday(client, workDate)) {
+      return { companyId, workDate, inserted: 0, skippedReason: 'holiday' };
+    }
+    const inserted = await insertAbsences(client, workDate, toRulesSnapshot(rules), {});
+    return { companyId, workDate, inserted };
+  }
+
+  // A holiday is the company's, whatever anybody's week looks like.
+  if (await isHoliday(client, workDate)) {
+    return { companyId, workDate, inserted: 0, skippedReason: 'holiday' };
+  }
+
+  const customised = [...customisedUserIds(rules)];
+  let inserted = 0;
+
+  if (!defaultWeekOff) {
+    inserted += await insertAbsences(client, workDate, toRulesSnapshot(rules), {
+      except: customised,
+    });
+  }
+
+  /*
+   * The people in a group, resolved one by one and then GATHERED BY WHAT THEY RESOLVED
+   * TO. Twenty people on the night shift share one snapshot and get one statement; the
+   * grouping is by the frozen JSON itself, so two groups that happen to agree on every
+   * value that matters to a day are swept together and two that differ are not.
+   */
+  const groups = new Map<string, { snapshot: Record<string, unknown>; ids: string[] }>();
+  for (const userId of customised) {
+    const personal = rulesForUser(rules, userId);
+    if (personal.weekOffDays.includes(dayOfWeek)) continue;
+    const snapshot = toRulesSnapshot(personal);
+    const key = JSON.stringify(snapshot);
+    const group = groups.get(key);
+    if (group) group.ids.push(userId);
+    else groups.set(key, { snapshot, ids: [userId] });
+  }
+  for (const group of groups.values()) {
+    inserted += await insertAbsences(client, workDate, group.snapshot, { only: group.ids });
+  }
+
+  return {
+    companyId,
+    workDate,
+    inserted,
+    // "A weekend" only when it was one for everybody: the default week was off and no
+    // group worked it either. A date that was somebody's working day is not skipped.
+    ...(defaultWeekOff && inserted === 0 && groups.size === 0
+      ? { skippedReason: 'weekend' as const }
+      : {}),
+  };
+}
+
+async function isHoliday(client: PoolClient, workDate: string): Promise<boolean> {
+  const { rows } = await client.query(`SELECT 1 FROM holidays WHERE holiday_date = $1`, [
+    workDate,
+  ]);
+  return rows.length > 0;
 }
 
 /**
@@ -118,7 +212,7 @@ export async function markAbsentForCompany(
 export async function runMarkAbsent(
   pool: Pool,
   now: Date,
-  loadRulesFor: (client: PoolClient, companyId: string, timezone: string) => Promise<DerivationRules | null>,
+  loadRulesFor: (client: PoolClient, companyId: string, timezone: string) => Promise<SweepRules | null>,
   log: (message: string, meta?: Record<string, unknown>) => void = () => {},
 ): Promise<MarkAbsentResult[]> {
   const { rows: companies } = await pool.query<{ id: string; timezone: string }>(
