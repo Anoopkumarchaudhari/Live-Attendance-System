@@ -2450,3 +2450,179 @@ describe('GET /owner/salary/slips', () => {
     expect(res.statusCode).toBe(400);
   });
 });
+
+
+// ---------------------------------------------------------------------------
+
+/**
+ * The redesigned dashboard: the Now sheet, what needs the owner, departments, payroll.
+ *
+ * Shape tests, because every one of these fields is drawn straight onto the screen an
+ * owner opens first each morning — a missing field is a blank panel, and a wrong type
+ * is a crash in a component that typechecks against this very shape.
+ */
+interface DashboardBody {
+  today: string;
+  money: boolean;
+  now: Record<string, number | string | Record<string, number | null>> & {
+    date: string;
+    comparedTo: string;
+    headcount: number;
+    expected: number;
+    deltas: Record<string, number | null>;
+  };
+  needsYou: Record<string, number>;
+  kpis: { todaysPayout: string | null };
+  payroll: { net: string } | null;
+  departments: { name: string | null; headcount: number; rate: number | null; trend: unknown[] }[];
+  arrivals: { time: string; arrived: number; cumulative: number }[] | null;
+}
+
+describe('§8.3 the redesigned dashboard', () => {
+  const load = async (query = '') => {
+    const res = await h.inject({ method: 'GET', url: `/api/owner/dashboard${query}`, headers: auth() });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json() as DashboardBody;
+  };
+
+  it('reports today as the Now sheet, with week-ago deltas or none', async () => {
+    const body = await load();
+    expect(body.now.date).toBe(body.today);
+    expect(body.now.headcount).toBeGreaterThan(0);
+    expect(body.now.expected).toBeLessThanOrEqual(body.now.headcount);
+    for (const key of ['live', 'checkedIn', 'checkedOut', 'absent', 'onLeave', 'halfDay']) {
+      expect(typeof body.now[key]).toBe('number');
+    }
+    for (const key of ['checkedIn', 'checkedOut', 'absent', 'onLeave', 'halfDay']) {
+      const delta = body.now.deltas[key];
+      expect(delta === null || typeof delta === 'number').toBe(true);
+    }
+    // Seven days back, to the day — the same weekday.
+    const back = new Date(`${body.today}T00:00:00Z`);
+    back.setUTCDate(back.getUTCDate() - 7);
+    expect(body.now.comparedTo).toBe(back.toISOString().slice(0, 10));
+  });
+
+  it('counts what needs the owner, and shows the owner money', async () => {
+    const body = await load();
+    expect(body.money).toBe(true);
+    for (const key of ['pendingJoins', 'pendingLeave', 'lateNoReason', 'deviceAlerts', 'unsetSalary']) {
+      expect(typeof body.needsYou[key]).toBe('number');
+    }
+    expect(typeof body.kpis.todaysPayout).toBe('string');
+    expect(body.payroll === null || typeof body.payroll.net === 'string').toBe(true);
+  });
+
+  it('rolls the roster up by department with a fourteen-day trend', async () => {
+    const body = await load();
+    expect(Array.isArray(body.departments)).toBe(true);
+    for (const row of body.departments) {
+      expect(row.name === null || typeof row.name === 'string').toBe(true);
+      expect(row.headcount).toBeGreaterThan(0);
+      expect(row.rate === null || (row.rate >= 0 && row.rate <= 100)).toBe(true);
+      expect(row.trend).toHaveLength(14);
+    }
+    // Everybody on the roster is in exactly one department bucket.
+    const total = body.departments.reduce((sum, row) => sum + row.headcount, 0);
+    expect(total).toBe(body.now.headcount);
+  });
+
+  it('draws a single day by the half hour and a range as nothing of the kind', async () => {
+    const month = await load();
+    expect(month.arrivals).toBeNull();
+
+    const day = await load(`?from=${month.today}&to=${month.today}`);
+    expect(Array.isArray(day.arrivals)).toBe(true);
+    let running = 0;
+    for (const slot of day.arrivals ?? []) {
+      expect(slot.time).toMatch(/^\d{2}:[03]0$/);
+      running += slot.arrived;
+      expect(slot.cumulative).toBe(running);
+    }
+  });
+
+  it('names each person on a day sheet as late or not', async () => {
+    const body = await load();
+    const res = await h.inject({
+      method: 'GET',
+      url: `/api/owner/dashboard/day/${body.today}`,
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    for (const member of res.json().members as { isLate: unknown }[]) {
+      expect(typeof member.isLate).toBe('boolean');
+    }
+  });
+});
+
+
+// ---------------------------------------------------------------------------
+
+/**
+ * §8.4 — the ID card. One response carries everything the card prints, so the shape is
+ * the contract; and a person who is not on the roster has no card.
+ */
+interface CardBody {
+  employee: { id: string; name: string; email: string; photoUrl: string | null };
+  company: { name: string; companyCode: string; address: Record<string, unknown> };
+  signing: Record<string, unknown>;
+}
+
+describe('§8.4 the employee card', () => {
+  it('returns the person, the company and the signatory in one response', async () => {
+    const roster = await h.inject({ method: 'GET', url: '/api/owner/employees', headers: auth() });
+    expect(roster.statusCode, roster.body).toBe(200);
+    const first = (roster.json().employees as { id: string; status: string }[]).find(
+      (e) => e.status === 'approved',
+    );
+    if (!first) throw new Error('expected an approved employee on the roster');
+
+    const res = await h.inject({
+      method: 'GET',
+      url: `/api/owner/employees/${first.id}/card`,
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const card = res.json() as CardBody;
+    expect(card.employee.id).toBe(first.id);
+    expect(typeof card.employee.name).toBe('string');
+    expect(typeof card.employee.email).toBe('string');
+    expect(card.employee.photoUrl === null || typeof card.employee.photoUrl === 'string').toBe(true);
+    expect(typeof card.company.name).toBe('string');
+    expect(typeof card.company.companyCode).toBe('string');
+    expect(card.company.address).toHaveProperty('city');
+    expect(card.signing).toHaveProperty('signatureUrl');
+    expect(card.signing).toHaveProperty('signatoryName');
+  });
+
+  it('serves the company half of every card once, for a grid', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/owner/employees/card-context',
+      headers: auth(),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json() as { company: Record<string, unknown>; signing: Record<string, unknown> };
+    expect(typeof body.company.name).toBe('string');
+    expect(typeof body.company.companyCode).toBe('string');
+    expect(body.company.address).toHaveProperty('city');
+    expect(body.signing).toHaveProperty('signatureUrl');
+    expect(body.signing).toHaveProperty('signatoryTitle');
+  });
+
+  it('has no card for a person who is not on the roster', async () => {
+    const unknown = await h.inject({
+      method: 'GET',
+      url: `/api/owner/employees/${randomUUID()}/card`,
+      headers: auth(),
+    });
+    expect(unknown.statusCode).toBe(404);
+
+    const nonsense = await h.inject({
+      method: 'GET',
+      url: '/api/owner/employees/not-an-id/card',
+      headers: auth(),
+    });
+    expect(nonsense.statusCode).toBe(404);
+  });
+});

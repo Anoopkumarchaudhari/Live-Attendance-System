@@ -73,6 +73,8 @@ export const DELEGATE_ROUTES: Readonly<Record<string, AreaRule>> = {
   'GET /owner/employees': ROSTER,
   'GET /owner/employees/pending': ['employees', 'requests'],
   'GET /owner/employees/:id/compensation': ['employees'],
+  'GET /owner/employees/:id/card': ['employees'],
+  'GET /owner/employees/card-context': ['employees'],
   'PATCH /owner/employees/:id/department': ['employees'],
   'PATCH /owner/employees/:id/status': ['employees'],
   'POST /owner/employees/:id/compensation': ['employees'],
@@ -113,6 +115,8 @@ export const DELEGATE_ROUTES: Readonly<Record<string, AreaRule>> = {
 
   // Rules — Live reads them too, for whether a punch needs a face.
   'GET /owner/rules': ['rules', 'live'],
+  // Live — the card scanner records a punch for whoever's card is shown, so it is a change.
+  'POST /owner/live/scan': ['live'],
   'GET /owner/rules/overrides': ['rules'],
   'PATCH /owner/rules': ['rules'],
 

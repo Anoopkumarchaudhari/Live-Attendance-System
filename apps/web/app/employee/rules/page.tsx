@@ -1,6 +1,7 @@
 'use client';
 
 import { formatHhMm, formatWorkedDuration } from '../../../lib/dates';
+import { checkExplanation } from '../../../lib/ruleCards';
 import { useApi } from '../../../lib/useApi';
 import type { RuleSection } from '../../../lib/ruleOverrides';
 
@@ -26,6 +27,8 @@ interface Rules {
     strict: boolean;
   };
   requireFacePunch: boolean;
+  requireLocationPunch: boolean;
+  requireQrPunch: boolean;
   paidLeavePerMonth: number;
   defaultPfPercent: string;
   defaultAllowance: string;
@@ -63,20 +66,6 @@ export default function EmployeeRulesPage() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">Rules</h1>
-        <p className="mt-1 text-body text-ink3">
-          How your attendance is judged. Set by your employer, and shown here so there
-          is nothing to guess about.
-        </p>
-        {custom.size > 0 && (
-          <p className="mt-2 text-label text-ink3">
-            Some of these were set for your group rather than for everybody, and are
-            marked below. Colleagues in other groups may be judged by different ones.
-          </p>
-        )}
-      </header>
-
       <section className="rounded-card border border-line bg-surface p-5">
         <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
           Your week
@@ -135,29 +124,9 @@ export default function EmployeeRulesPage() {
           How you punch
           <GroupMark on={custom.has('check')} />
         </h2>
-        {data.requireFacePunch ? (
-          <>
-            <p className="mt-3 text-body text-ink2">
-              Face and location. The app checks your face against your profile photo,
-              on your own device, and records the punch if it matches and you are inside
-              the office area.
-            </p>
-            <p className="mt-3 text-label text-ink3">
-              You need a profile photo before you can punch. You can retake it from your
-              profile — your employer approves the change.
-            </p>
-          </>
-        ) : (
-          <>
-            <p className="mt-3 text-body text-ink2">
-              Location only. Press Check In or Check Out and your attendance is
-              recorded — there is no camera step. Your location is still checked.
-            </p>
-            <p className="mt-3 text-label text-ink3">
-              Your account is what identifies you, so keep your password to yourself:
-              anybody who has it can record attendance as you.
-            </p>
-          </>
+        <p className="mt-3 text-body text-ink2">{checkExplanation(data, 'employee').long}</p>
+        {checkExplanation(data, 'employee').caution && (
+          <p className="mt-3 text-label text-ink3">{checkExplanation(data, 'employee').caution}</p>
         )}
       </section>
 

@@ -126,6 +126,42 @@ export class WriteRouter {
   }
 
   /**
+   * The punches this process has mirrored for one person's day, drained or not.
+   *
+   * FOR THE CARD SCANNER'S "WHICH WAY IS THIS" QUESTION. A scan decides check-in or
+   * check-out from the day so far, and the day so far has two halves: what PostgreSQL
+   * holds, and what is durable here but not yet flushed. The flush is fast but not
+   * awaited, so the second read of a card held up for three seconds would otherwise
+   * find an empty day in PostgreSQL and check the person straight back out again.
+   *
+   * Per process, like the mirror itself: on a second instance the window is the flush
+   * latency, which the scan's two-minute minimum gap is wide enough to cover.
+   */
+  mirroredPunches(
+    companyId: string,
+    userId: string,
+    workDate: string,
+  ): { punchType: 'in' | 'out'; punchedAt: string; clientEventId: string }[] {
+    const row = this.db
+      .prepare(
+        `SELECT row_json FROM attendance_mirror
+          WHERE company_id = ? AND user_id = ? AND work_date = ?`,
+      )
+      .get(companyId, userId, workDate) as { row_json: string } | undefined;
+    if (!row) return [];
+    const parsed = JSON.parse(row.row_json) as { punches?: unknown[] };
+    const punches = Array.isArray(parsed.punches) ? parsed.punches : [];
+    return punches.flatMap((entry) => {
+      const p = entry as { punchType?: unknown; punchedAt?: unknown; clientEventId?: unknown };
+      return (p.punchType === 'in' || p.punchType === 'out') &&
+        typeof p.punchedAt === 'string' &&
+        typeof p.clientEventId === 'string'
+        ? [{ punchType: p.punchType, punchedAt: p.punchedAt, clientEventId: p.clientEventId }]
+        : [];
+    });
+  }
+
+  /**
    * Mirrors the day so this process can answer reads while PostgreSQL is unreachable.
    * Best-effort and derived — the outbox is the record of truth, this is a cache.
    */

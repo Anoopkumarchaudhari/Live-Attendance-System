@@ -31,7 +31,7 @@ import { MessageSlot, SwapText } from "../motion/Enter";
 export const CONTROL =
   "mt-1.5 h-11 w-full border border-line bg-surface px-3 text-body text-ink " +
   "transition-colors duration-micro placeholder:text-ink3 " +
-  "hover:border-ink3/50 " +
+  "hover:border-brand-sub/60 " +
   "focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand-sub/40 " +
   "aria-[invalid=true]:border-leave aria-[invalid=true]:ring-leave/20";
 

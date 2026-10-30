@@ -1,12 +1,15 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { PunchCard } from "../../../components/attendance/PunchCard";
+import { ScanOnlyCard } from "../../../components/attendance/ScanOnlyCard";
+import { CardScanner } from "../../../components/attendance/CardScanner";
 import {
   AttendanceTable,
   type AttendanceRow,
 } from "../../../components/attendance/AttendanceTable";
-import { Card, KpiTile } from "../../../components/ui/primitives";
+import { Button, Card, KpiTile } from "../../../components/ui/primitives";
 import {
   authedFetch,
   currentUserId,
@@ -23,6 +26,7 @@ import {
   subscribe,
 } from "../../../lib/punchOutbox";
 import { useFaceGate } from "../../../components/attendance/useFaceGate";
+import { useLiveReload } from "../../../lib/live";
 import { usePermission } from "../../../components/ui/PermissionDialog";
 
 /**
@@ -97,6 +101,9 @@ export default function LivePage() {
     /** The cutoff and the zone, so the owner's own late check-in is asked why too. */
     halfDayAfter?: string;
     timezone?: string;
+    /** 0040 — the owner's own punch card, and whether anybody here is on card scan. */
+    requireQrPunch?: boolean;
+    cardScanning?: boolean;
   }>("/owner/rules");
   const face = useFaceGate({
     // Undefined until the rules land — see the employee Live page for why that is not
@@ -108,11 +115,16 @@ export default function LivePage() {
   /** The same second ask their staff get — see the note on the employee Live page. */
   const permission = usePermission();
 
+  /** The card scanner (0040), over this page so the roster is there when it closes. */
+  const [scanning, setScanning] = useState(false);
+
   // §8.6: the live table refreshes every 30 seconds.
   useEffect(() => {
     const timer = setInterval(reload, 30_000);
     return () => clearInterval(timer);
   }, [reload]);
+  // And the moment a scan lands — on this device or another one at a second gate.
+  useLiveReload(reload, ["attendance"]);
 
   /** Punches this device is holding — the owner's own, drained the same way. */
   const [queuedCount, setQueuedCount] = useState(0);
@@ -240,13 +252,6 @@ export default function LivePage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Live
-        </h1>
-        <p className="mt-1 text-body text-ink2">Your shift, right now.</p>
-      </div>
-
       {error && (
         <p role="alert" className="text-body text-leave">
           {error}
@@ -264,26 +269,43 @@ export default function LivePage() {
         </p>
       )}
 
-      {/* The open shift wins over today's row — see the employee console for why. */}
-      <PunchCard
-        dayStatus={overnight ? "present" : asDayStatus(mine?.dayStatus)}
-        liveStatus={overnight ? "live" : asLiveStatus(mine?.liveStatus)}
-        firstIn={
-          overnight
-            ? new Date(overnight.firstIn)
-            : mine?.firstIn
-              ? new Date(mine.firstIn)
-              : null
-        }
-        lastOut={overnight ? null : mine?.lastOut ? new Date(mine.lastOut) : null}
-        workedMinutes={overnight ? overnight.workedMinutes : (mine?.workedMinutes ?? 0)}
-        shiftStartedOn={overnightLabel}
-        halfDayAfter={rules.data?.halfDayAfter ?? null}
-        timezone={rules.data?.timezone ?? data?.timezone ?? null}
-        lateReason={mine?.lateReason?.text ?? null}
-        onPunch={punch}
-        pendingCount={queuedCount}
-      />
+      {rules.data?.requireQrPunch ? (
+        <ScanOnlyCard
+          liveStatus={overnight ? "live" : asLiveStatus(mine?.liveStatus)}
+          firstIn={
+            overnight
+              ? new Date(overnight.firstIn)
+              : mine?.firstIn
+                ? new Date(mine.firstIn)
+                : null
+          }
+          lastOut={overnight ? null : mine?.lastOut ? new Date(mine.lastOut) : null}
+          workedMinutes={overnight ? overnight.workedMinutes : (mine?.workedMinutes ?? 0)}
+          timezone={rules.data?.timezone ?? data?.timezone ?? null}
+          shiftStartedOn={overnightLabel}
+        />
+      ) : (
+        // The open shift wins over today's row — see the employee console for why.
+        <PunchCard
+          dayStatus={overnight ? "present" : asDayStatus(mine?.dayStatus)}
+          liveStatus={overnight ? "live" : asLiveStatus(mine?.liveStatus)}
+          firstIn={
+            overnight
+              ? new Date(overnight.firstIn)
+              : mine?.firstIn
+                ? new Date(mine.firstIn)
+                : null
+          }
+          lastOut={overnight ? null : mine?.lastOut ? new Date(mine.lastOut) : null}
+          workedMinutes={overnight ? overnight.workedMinutes : (mine?.workedMinutes ?? 0)}
+          shiftStartedOn={overnightLabel}
+          halfDayAfter={rules.data?.halfDayAfter ?? null}
+          timezone={rules.data?.timezone ?? data?.timezone ?? null}
+          lateReason={mine?.lateReason?.text ?? null}
+          onPunch={punch}
+          pendingCount={queuedCount}
+        />
+      )}
 
       {face.overlay}
 
@@ -312,12 +334,31 @@ export default function LivePage() {
       <Card
         title="Today"
         actions={
-          <span className="flex items-center gap-2 text-label text-ink3">
-            <span
-              aria-hidden="true"
-              className="h-1.5 w-1.5 rounded-pill bg-present-soft animate-[pulse-dot_1.6s_ease-in-out_infinite] motion-reduce:animate-none"
-            />
-            refreshes every 30s
+          <span className="flex flex-wrap items-center gap-3">
+            {/*
+              THE SCANNER (0040), where the roster it feeds is. Offered when anybody
+              here is on card scan; otherwise the way to turn it on, rather than a
+              button that opens a camera to say no.
+            */}
+            {rules.data?.cardScanning ? (
+              <Button variant="checkin" size="sm" onClick={() => setScanning(true)}>
+                Scan a card
+              </Button>
+            ) : rules.data ? (
+              <span className="text-label text-ink3">
+                Card scanning is off ·{" "}
+                <Link href="/owner/rules" className="text-brand-ink underline">
+                  turn it on in Rules
+                </Link>
+              </span>
+            ) : null}
+            <span className="flex items-center gap-2 text-label text-ink3">
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-pill bg-present-soft animate-[pulse-dot_1.6s_ease-in-out_infinite] motion-reduce:animate-none"
+              />
+              refreshes every 30s
+            </span>
           </span>
         }
       >
@@ -327,6 +368,13 @@ export default function LivePage() {
           emptyMessage="Nobody has punched in yet today."
         />
       </Card>
+
+      <CardScanner
+        open={scanning}
+        onClose={() => setScanning(false)}
+        timezone={rules.data?.timezone ?? data?.timezone ?? "UTC"}
+        onRecorded={reload}
+      />
     </div>
   );
 }

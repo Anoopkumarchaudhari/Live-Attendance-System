@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
-import { formatDate } from '../../../lib/dates';
 import { Card, Skeleton } from '../../../components/ui/primitives';
 import {
   PeriodFilter,
@@ -296,18 +295,6 @@ export default function OwnerSalaryPage() {
        */}
       <div className="space-y-6 print:hidden">
         <header className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-              Salary
-            </h1>
-            <p className="mt-1 text-body text-ink3">
-              <span className="tnum">{formatDate(data.period.from)}</span> to{' '}
-              <span className="tnum">{formatDate(data.period.to)}</span>. Select anyone to see
-              their summary and download their slip, or download every slip at once from the
-              menu.
-            </p>
-          </div>
-
           {period && (
             <PeriodFilter
               period={period}
@@ -536,7 +523,7 @@ function EmployeeSalary({
         <div className="flex flex-wrap items-start justify-between gap-4 print:hidden">
           <div>
             <h2 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-              {data?.employee.name ?? 'Salary'}
+              {data?.employee.name ?? 'Payroll'}
             </h2>
             <p className="mt-1 text-body text-ink3">
               {data?.employee.employeeCode ?? '—'}

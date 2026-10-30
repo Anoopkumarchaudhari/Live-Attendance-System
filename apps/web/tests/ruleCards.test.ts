@@ -5,6 +5,8 @@ import {
   cardFieldsDirty,
   cardSummary,
   cardsPayload,
+  checkLabel,
+  toggleCheck,
   changedFields,
   dropCards,
   groupSummary,
@@ -29,6 +31,8 @@ function rules(patch: Partial<Rules> = {}): Rules {
     minHalfDayMinutes: 240,
     geofence: { label: 'Head office', lat: 28.6, lng: 77.2, radiusM: 100, strict: false },
     requireFacePunch: true,
+    requireLocationPunch: true,
+    requireQrPunch: false,
     empIdPrefix: 'EMP',
     empIdStart: 1000,
     empIdNext: 1004,
@@ -137,7 +141,13 @@ describe('cardsPayload', () => {
       'check',
       'week',
     ]);
-    expect(body).toEqual({ paidLeavePerMonth: 2, requireFacePunch: false });
+    // The check card sends all three of its ticks, as every card sends all of its fields.
+    expect(body).toEqual({
+      paidLeavePerMonth: 2,
+      requireFacePunch: false,
+      requireLocationPunch: true,
+      requireQrPunch: false,
+    });
   });
 });
 
@@ -243,7 +253,7 @@ describe('groupSummary', () => {
   });
 
   it('counts when the roster has not loaded, and says so when nobody is ticked', () => {
-    const values = { requireFacePunch: false };
+    const values = { requireFacePunch: false, requireLocationPunch: true, requireQrPunch: false };
     expect(
       groupSummary(
         'check',
@@ -255,5 +265,29 @@ describe('groupSummary', () => {
     expect(
       groupSummary('check', rules(), { label: 'Field', values, memberIds: [] }, nameOf),
     ).toBe('Location only · nobody yet');
+  });
+});
+
+describe('the three ticks', () => {
+  const faceAndArea = { requireFacePunch: true, requireLocationPunch: true, requireQrPunch: false };
+
+  it('names the five settings', () => {
+    expect(checkLabel(faceAndArea)).toBe('Face + location');
+    expect(checkLabel({ ...faceAndArea, requireLocationPunch: false })).toBe('Face only');
+    expect(checkLabel({ requireFacePunch: false, requireLocationPunch: true, requireQrPunch: false })).toBe('Location only');
+    expect(checkLabel({ requireFacePunch: false, requireLocationPunch: true, requireQrPunch: true })).toBe('Card scan + location');
+    expect(checkLabel({ requireFacePunch: false, requireLocationPunch: false, requireQrPunch: true })).toBe('Card scan only');
+  });
+
+  it('lets a card scan replace the face, and the face replace the card scan', () => {
+    const scanned = toggleCheck(faceAndArea, 'requireQrPunch');
+    expect(scanned).toEqual({ requireFacePunch: false, requireLocationPunch: true, requireQrPunch: true });
+    expect(toggleCheck(scanned, 'requireFacePunch')).toEqual(faceAndArea);
+  });
+
+  it('keeps the last tick', () => {
+    const faceOnly = { requireFacePunch: true, requireLocationPunch: false, requireQrPunch: false };
+    expect(toggleCheck(faceOnly, 'requireFacePunch')).toEqual(faceOnly);
+    expect(toggleCheck(faceAndArea, 'requireLocationPunch')).toEqual(faceOnly);
   });
 });

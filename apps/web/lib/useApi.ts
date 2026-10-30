@@ -153,7 +153,7 @@ export interface Query<T> {
  *   same tick and the old code opened two identical requests, each with its own token
  *   refresh path. `inFlight` makes the second one join the first.
  *
- *   NAVIGATION. Moving Live -> Salary -> Live refetched everything on the way back, so
+ *   NAVIGATION. Moving Live -> Payroll -> Live refetched everything on the way back, so
  *   the screen a person had just been looking at came up empty and filled in a second
  *   later. Ten seconds of cache turns that into an instant render.
  *

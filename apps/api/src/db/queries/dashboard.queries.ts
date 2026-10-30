@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import Decimal from 'decimal.js';
+import { formatInTimeZone } from 'date-fns-tz';
 import {
   localDayOfWeek,
   unrecordedDay,
@@ -15,7 +16,7 @@ import {
  * hide that.
  */
 
-export interface DashboardKpis {
+export interface DashboardCounts {
   totalEmployees: number;
   present: number;
   halfDay: number;
@@ -24,7 +25,11 @@ export interface DashboardKpis {
   checkedIn: number;
   checkedOut: number;
   currentlyLive: number;
-  todaysPayout: string;
+}
+
+export interface DashboardKpis extends DashboardCounts {
+  /** Null when the caller may not see money — a delegate without the Payroll area. */
+  todaysPayout: string | null;
 }
 
 /**
@@ -51,7 +56,22 @@ export async function fetchKpis(
   from: string,
   to: string,
   today: string,
+  /** False for a caller who may not see money: the payout is then null, not zero. */
+  money = true,
 ): Promise<DashboardKpis> {
+  return {
+    ...(await fetchCounts(client, from, to, today)),
+    todaysPayout: money ? await fetchPayout(client, from, to) : null,
+  };
+}
+
+/** The eight counts alone — the tiles' query, reused for today and for a week ago. */
+export async function fetchCounts(
+  client: PoolClient,
+  from: string,
+  to: string,
+  today: string,
+): Promise<DashboardCounts> {
   const { rows } = await client.query<Record<string, string>>(
     `SELECT
        count(DISTINCT u.id)                                              AS total_employees,
@@ -82,7 +102,6 @@ export async function fetchKpis(
     checkedIn: n('checked_in'),
     checkedOut: n('checked_out'),
     currentlyLive: n('currently_live'),
-    todaysPayout: await fetchPayout(client, from, to),
   };
 }
 
@@ -438,12 +457,13 @@ export async function fetchDayDetail(
     last_out: Date | null;
     worked_minutes: number | null;
     day_status: string | null;
+    is_late: boolean | null;
     monthly_salary: string | null;
     joining_date: string | null;
     on_leave: boolean;
   }>(
     `SELECT u.id, u.name, u.employee_code, u.department,
-            a.first_in, a.last_out, a.worked_minutes, a.day_status,
+            a.first_in, a.last_out, a.worked_minutes, a.day_status, a.is_late,
             (SELECT c.monthly_salary
                FROM compensation c
               WHERE c.user_id = u.id AND c.effective_from <= $1
@@ -532,6 +552,8 @@ export async function fetchDayDetail(
       lastOut: row.last_out ? new Date(row.last_out).toISOString() : null,
       workedMinutes: row.worked_minutes ?? 0,
       dayStatus: row.day_status,
+      /** Arrived after the shift start, by the rules that applied on the day. */
+      isLate: row.is_late ?? false,
       /** What having no row means for this person on this day. Null when there is one. */
       unrecorded,
       earned,
@@ -549,4 +571,340 @@ export async function fetchDayDetail(
     },
     members,
   };
+}
+
+
+// ---------------------------------------------------------------------------
+// The redesigned dashboard: now, needs-you, arrivals, departments, payroll net
+// ---------------------------------------------------------------------------
+
+/** 'YYYY-MM-DD' moved by whole days, in UTC — a calendar fact, not an instant. */
+function shiftDate(date: string, days: number): string {
+  const at = new Date(`${date}T00:00:00Z`);
+  at.setUTCDate(at.getUTCDate() + days);
+  return at.toISOString().slice(0, 10);
+}
+
+/** 'YYYY-MM' moved by whole months. */
+function shiftMonth(period: string, months: number): string {
+  const [year = '2000', month = '01'] = period.split('-');
+  const at = new Date(Date.UTC(Number(year), Number(month) - 1 + months, 1));
+  return at.toISOString().slice(0, 7);
+}
+
+export interface NowSheet {
+  /** The company's local today — what every number here is about. */
+  date: string;
+  /** The day the deltas compare against: the same weekday a week earlier. */
+  comparedTo: string;
+  headcount: number;
+  /** Everybody not on approved leave — the "of N" in every cell. */
+  expected: number;
+  live: number;
+  checkedIn: number;
+  checkedOut: number;
+  absent: number;
+  onLeave: number;
+  halfDay: number;
+  /**
+   * Today's count minus the same count a week ago. Null when the week-ago day had no
+   * attendance at all — a week off, a holiday, or before the company existed — because
+   * "+9 absent against nothing" is not a comparison. No delta for Live now: a count of
+   * who is at work this minute has no week-ago twin.
+   */
+  deltas: {
+    checkedIn: number | null;
+    checkedOut: number | null;
+    absent: number | null;
+    onLeave: number | null;
+    halfDay: number | null;
+  };
+}
+
+/**
+ * The "Now" sheet — always TODAY, whatever period the rest of the page is on. "Who is
+ * in" has no meaning for March; it has one meaning, and that is this morning.
+ */
+export async function fetchNow(client: PoolClient, today: string): Promise<NowSheet> {
+  const comparedTo = shiftDate(today, -7);
+  const now = await fetchCounts(client, today, today, today);
+  const then = await fetchCounts(client, comparedTo, comparedTo, today);
+  const thenHadRows = then.present + then.halfDay + then.absent + then.onLeave > 0;
+  const delta = (a: number, b: number) => (thenHadRows ? a - b : null);
+
+  return {
+    date: today,
+    comparedTo,
+    headcount: now.totalEmployees,
+    expected: Math.max(0, now.totalEmployees - now.onLeave),
+    live: now.currentlyLive,
+    checkedIn: now.checkedIn,
+    checkedOut: now.checkedOut,
+    absent: now.absent,
+    onLeave: now.onLeave,
+    halfDay: now.halfDay,
+    deltas: {
+      checkedIn: delta(now.checkedIn, then.checkedIn),
+      checkedOut: delta(now.checkedOut, then.checkedOut),
+      absent: delta(now.absent, then.absent),
+      onLeave: delta(now.onLeave, then.onLeave),
+      halfDay: delta(now.halfDay, then.halfDay),
+    },
+  };
+}
+
+export interface NeedsYou {
+  pendingJoins: number;
+  pendingLeave: number;
+  /** Today's late arrivals who have not said why. */
+  lateNoReason: number;
+  /** Unread device alerts addressed to this caller (0032). Zero for a delegate. */
+  deviceAlerts: number;
+  /** Approved staff with no salary on record. Null when the caller may not see money. */
+  unsetSalary: number | null;
+}
+
+/**
+ * What is waiting on the owner — counts only, each an indexed equality on a small
+ * table, so this can ride on the 30-second refresh without being noticed.
+ */
+export async function fetchNeedsYou(
+  client: PoolClient,
+  today: string,
+  money: boolean,
+): Promise<NeedsYou> {
+  const { rows } = await client.query<Record<string, string>>(
+    `SELECT
+       (SELECT count(*) FROM users WHERE status = 'pending')                      AS pending_joins,
+       (SELECT count(*) FROM leave_requests WHERE status = 'pending')             AS pending_leave,
+       (SELECT count(*) FROM attendance a
+         WHERE a.work_date = $1 AND a.is_late
+           AND NOT EXISTS (SELECT 1 FROM late_reasons lr WHERE lr.attendance_id = a.id))
+                                                                                  AS late_no_reason,
+       (SELECT count(*) FROM notifications
+         WHERE read_at IS NULL AND kind LIKE 'shared_device%')                     AS device_alerts,
+       (SELECT count(*) FROM users u
+         WHERE u.status = 'approved'
+           AND NOT EXISTS (SELECT 1 FROM compensation c
+                            WHERE c.user_id = u.id AND c.monthly_salary IS NOT NULL
+                              AND c.effective_from <= $1))                        AS unset_salary`,
+    [today],
+  );
+  const row = rows[0] ?? {};
+  const n = (key: string) => Number(row[key] ?? 0);
+  return {
+    pendingJoins: n('pending_joins'),
+    pendingLeave: n('pending_leave'),
+    lateNoReason: n('late_no_reason'),
+    deviceAlerts: n('device_alerts'),
+    unsetSalary: money ? n('unset_salary') : null,
+  };
+}
+
+export interface ArrivalSlot {
+  /** 'HH:MM' local, the start of a half hour. */
+  time: string;
+  /** Check-ins that landed in this half hour. */
+  arrived: number;
+  /** Check-ins by the end of it — the curve the chart draws. */
+  cumulative: number;
+}
+
+/**
+ * The day by the hour: when people arrived, in the COMPANY's zone, in half-hour steps.
+ *
+ * Every half hour from an hour before the shift starts (or the first arrival, if
+ * earlier) to the last arrival — or to right now, when the day is today — is present,
+ * including the empty ones, so the area has a continuous x-axis rather than a run of
+ * only the busy slots. The running total is computed here, not in the browser: the
+ * page draws numbers, it does not derive them.
+ */
+export async function fetchArrivals(
+  client: PoolClient,
+  date: string,
+  timezone: string,
+  workdayStart: string | null,
+  isToday: boolean,
+): Promise<ArrivalSlot[]> {
+  const { rows } = await client.query<{ slot: string; arrived: string }>(
+    `SELECT to_char(
+              date_trunc('hour', a.first_in AT TIME ZONE $2)
+              + (floor(extract(minute from (a.first_in AT TIME ZONE $2)) / 30)
+                 * interval '30 minutes'),
+              'HH24:MI')          AS slot,
+            count(*)::text        AS arrived
+       FROM attendance a
+      WHERE a.work_date = $1 AND a.first_in IS NOT NULL
+      GROUP BY slot
+      ORDER BY slot`,
+    [date, timezone],
+  );
+
+  const counts = new Map(rows.map((row) => [row.slot, Number(row.arrived)]));
+  const toMinutes = (hhmm: string) => {
+    const [h = '0', m = '0'] = hhmm.split(':');
+    return Number(h) * 60 + Number(m);
+  };
+  const toLabel = (minutes: number) =>
+    `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+
+  const first = rows[0]?.slot;
+  const last = rows[rows.length - 1]?.slot;
+  const startCandidates = [
+    workdayStart ? toMinutes(workdayStart) - 60 : null,
+    first ? toMinutes(first) : null,
+  ].filter((n): n is number => n !== null);
+  const endCandidates = [
+    last ? toMinutes(last) : null,
+    isToday ? toMinutes(formatInTimeZone(new Date(), timezone, 'HH:mm')) : null,
+  ].filter((n): n is number => n !== null);
+
+  if (startCandidates.length === 0 || endCandidates.length === 0) return [];
+
+  // Snapped to the half hour, and never past the end of the day.
+  const start = Math.max(0, Math.floor(Math.min(...startCandidates) / 30) * 30);
+  const end = Math.min(23 * 60 + 30, Math.floor(Math.max(...endCandidates) / 30) * 30);
+
+  const slots: ArrivalSlot[] = [];
+  let cumulative = 0;
+  for (let minute = start; minute <= end; minute += 30) {
+    const time = toLabel(minute);
+    const arrived = counts.get(time) ?? 0;
+    cumulative += arrived;
+    slots.push({ time, arrived, cumulative });
+  }
+  return slots;
+}
+
+export interface DepartmentRow {
+  /** Null for staff with no department set. */
+  name: string | null;
+  headcount: number;
+  /** Attended over expected across the period, as a whole percent; null with nobody expected. */
+  rate: number | null;
+  /** Person-days absent over the period. */
+  absent: number;
+  /** One rate per day for the fourteen days ending at the period's end (or today), oldest
+      first; null for a day with nobody expected. */
+  trend: (number | null)[];
+  /** The 'YYYY-MM-DD' the trend ends on. */
+  trendTo: string;
+}
+
+/**
+ * The roster by department, judged the way the calendar judges a day: a finished day
+ * by its statuses, today by its check-ins so far — so a department is not marked down
+ * at ten in the morning for people who are on their way.
+ */
+export async function fetchDepartments(
+  client: PoolClient,
+  from: string,
+  to: string,
+  today: string,
+): Promise<DepartmentRow[]> {
+  const ATTENDED = `((a.work_date < $3 AND a.day_status IN ('present','half_day'))
+                     OR (a.work_date = $3 AND a.first_in IS NOT NULL))`;
+  const EXPECTED = `a.day_status IN ('present','half_day','absent')`;
+
+  const { rows } = await client.query<Record<string, string | null>>(
+    `SELECT u.department                                     AS department,
+            count(DISTINCT u.id)::text                        AS headcount,
+            count(a.*) FILTER (WHERE ${ATTENDED})::text       AS attended,
+            count(a.*) FILTER (WHERE ${EXPECTED})::text       AS expected,
+            count(a.*) FILTER (WHERE a.day_status = 'absent')::text AS absent
+       FROM users u
+       LEFT JOIN attendance a
+              ON a.user_id = u.id AND a.work_date BETWEEN $1 AND $2
+      WHERE u.status = 'approved'
+      GROUP BY u.department
+      ORDER BY u.department NULLS LAST`,
+    [from, to, today],
+  );
+
+  const trendTo = to < today ? to : today;
+  const trendFrom = shiftDate(trendTo, -13);
+  const { rows: daily } = await client.query<{
+    department: string | null;
+    day: string;
+    attended: string;
+    expected: string;
+  }>(
+    `SELECT u.department                                 AS department,
+            a.work_date::text                             AS day,
+            count(*) FILTER (WHERE ${ATTENDED})::text     AS attended,
+            count(*) FILTER (WHERE ${EXPECTED})::text     AS expected
+       FROM attendance a
+       JOIN users u ON u.id = a.user_id
+      WHERE a.work_date BETWEEN $1 AND $2 AND u.status = 'approved'
+      GROUP BY u.department, a.work_date`,
+    [trendFrom, trendTo, today],
+  );
+
+  const byDept = new Map<string | null, Map<string, number | null>>();
+  for (const row of daily) {
+    const dept = row.department;
+    const days = byDept.get(dept) ?? new Map<string, number | null>();
+    const expected = Number(row.expected);
+    days.set(
+      row.day,
+      expected > 0 ? Math.min(100, Math.round((Number(row.attended) / expected) * 100)) : null,
+    );
+    byDept.set(dept, days);
+  }
+  const trendDays = Array.from({ length: 14 }, (_, i) => shiftDate(trendFrom, i));
+
+  return rows.map((row) => {
+    const expected = Number(row.expected ?? 0);
+    const attended = Number(row.attended ?? 0);
+    const days = byDept.get(row.department ?? null);
+    return {
+      name: row.department ?? null,
+      headcount: Number(row.headcount ?? 0),
+      rate: expected > 0 ? Math.min(100, Math.round((attended / expected) * 100)) : null,
+      absent: Number(row.absent ?? 0),
+      trend: trendDays.map((day) => days?.get(day) ?? null),
+      trendTo,
+    };
+  });
+}
+
+export interface PayrollNet {
+  /** Net payable summed over the period's frozen months. */
+  net: string;
+  /** The same number of months immediately before; null when none were frozen. */
+  previousNet: string | null;
+}
+
+/**
+ * The headline over the payroll chart, from the same snapshots the chart reads — so
+ * the number and the bars under it cannot disagree about a month.
+ */
+export async function fetchPayrollNet(
+  client: PoolClient,
+  fromPeriod: string,
+  toPeriod: string,
+): Promise<PayrollNet> {
+  const sum = async (a: string, b: string) => {
+    const { rows } = await client.query<{ net: string | null; n: string }>(
+      `SELECT sum(coalesce(payable, 0))::text AS net, count(*)::text AS n
+         FROM payroll_snapshots
+        WHERE period BETWEEN $1 AND $2`,
+      [a, b],
+    );
+    const row = rows[0];
+    return {
+      net: new Decimal(row?.net ?? 0).toFixed(2),
+      frozen: Number(row?.n ?? 0) > 0,
+    };
+  };
+
+  const [fy = '2000', fm = '01'] = fromPeriod.split('-');
+  const [ty = '2000', tm = '01'] = toPeriod.split('-');
+  const months = (Number(ty) - Number(fy)) * 12 + (Number(tm) - Number(fm)) + 1;
+  const previousTo = shiftMonth(fromPeriod, -1);
+  const previousFrom = shiftMonth(previousTo, -(months - 1));
+
+  const current = await sum(fromPeriod, toPeriod);
+  const previous = await sum(previousFrom, previousTo);
+  return { net: current.net, previousNet: previous.frozen ? previous.net : null };
 }

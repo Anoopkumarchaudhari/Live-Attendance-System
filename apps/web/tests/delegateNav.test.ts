@@ -15,7 +15,7 @@ const NAV = [
   { href: '/owner/requests', label: 'Requests' },
   { href: '/owner/attendance', label: 'Attendance' },
   { href: '/owner/live', label: 'Live' },
-  { href: '/owner/salary', label: 'Salary' },
+  { href: '/owner/salary', label: 'Payroll' },
   { href: '/owner/leaderboard', label: 'Leaderboard' },
   { href: '/owner/rules', label: 'Rules' },
   { href: '/owner/holidays', label: 'Holidays' },
@@ -167,9 +167,14 @@ describe('viewOnlyHere', () => {
   });
 
   it('says nothing on a report, where there is nothing to change', () => {
-    for (const report of ['/owner/dashboard', '/owner/live', '/owner/salary']) {
+    for (const report of ['/owner/dashboard', '/owner/salary']) {
       expect(viewOnlyHere(report, ['dashboard', 'live', 'salary'], [])).toBe(false);
     }
+  });
+
+  it('says so on Live, where the card scanner is the change (0040)', () => {
+    expect(viewOnlyHere('/owner/live', ['live'], [])).toBe(true);
+    expect(viewOnlyHere('/owner/live', ['live'], ['live'])).toBe(false);
   });
 
   it('says nothing on a screen they cannot open at all — the server answers that one', () => {

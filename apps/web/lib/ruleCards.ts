@@ -31,6 +31,9 @@ export interface Rules {
   minHalfDayMinutes: number;
   geofence: Geofence;
   requireFacePunch: boolean;
+  /** 0040 — the other two ticks of the Attendance check card. */
+  requireLocationPunch: boolean;
+  requireQrPunch: boolean;
   empIdPrefix: string;
   empIdStart: number;
   empIdNext: number;
@@ -86,7 +89,7 @@ export const CARD_FIELDS: { readonly [C in RuleCard]: readonly (keyof Rules)[] }
   week: ['weekOffDays'],
   cutoffs: ['workdayStart', 'halfDayAfter', 'absentAfter'],
   hours: ['minFullDayMinutes', 'minHalfDayMinutes'],
-  check: ['requireFacePunch'],
+  check: ['requireFacePunch', 'requireLocationPunch', 'requireQrPunch'],
   area: ['geofence'],
   ids: ['empIdPrefix', 'empIdStart'],
   pay: ['defaultPfPercent', 'defaultAllowance'],
@@ -282,7 +285,7 @@ export function cardSummary(card: RuleCard, rules: Rules, groups = 0): string {
       );
       break;
     case 'check':
-      parts.push(rules.requireFacePunch ? 'Face + location' : 'Location only');
+      parts.push(checkLabel(rules));
       break;
     case 'area': {
       const fence = rules.geofence;
@@ -345,4 +348,147 @@ export function groupSummary(
   const names = group.memberIds.map(nameOf).filter((name): name is string => Boolean(name));
   if (names.length === 0 || names.length > 3) return `${values} · ${counted}`;
   return `${values} · ${names.join(', ')}`;
+}
+
+// ---------------------------------------------------------------------------
+// The Attendance check card — three ticks, two rules (0040)
+// ---------------------------------------------------------------------------
+
+export interface CheckValues {
+  requireFacePunch: boolean;
+  requireLocationPunch: boolean;
+  requireQrPunch: boolean;
+}
+
+export type CheckKey = keyof CheckValues;
+
+export const CHECK_KEYS: readonly CheckKey[] = [
+  'requireFacePunch',
+  'requireLocationPunch',
+  'requireQrPunch',
+];
+
+export const CHECK_LABEL: Record<CheckKey, string> = {
+  requireFacePunch: 'Face',
+  requireLocationPunch: 'Location',
+  requireQrPunch: 'Card scan',
+};
+
+/**
+ * One tick, pressed. Face and Card scan are two answers to "is this the person", so
+ * turning one on turns the other off; and the last tick standing cannot be removed,
+ * because a punch proved by nothing is not a setting — the box simply stays ticked.
+ */
+export function toggleCheck(values: CheckValues, key: CheckKey): CheckValues {
+  const next: CheckValues = { ...values, [key]: !values[key] };
+  if (key === 'requireFacePunch' && next.requireFacePunch) next.requireQrPunch = false;
+  if (key === 'requireQrPunch' && next.requireQrPunch) next.requireFacePunch = false;
+  if (!next.requireFacePunch && !next.requireLocationPunch && !next.requireQrPunch) return values;
+  return next;
+}
+
+/** "Face + location", "Card scan only", … — the card's one-line summary. */
+export function checkLabel(values: CheckValues): string {
+  const who = values.requireQrPunch ? 'Card scan' : values.requireFacePunch ? 'Face' : null;
+  if (who) return values.requireLocationPunch ? `${who} + location` : `${who} only`;
+  return 'Location only';
+}
+
+export interface CheckExplanation {
+  /** One sentence, for a group's caption. */
+  short: string;
+  /** What happens at a punch, in full. */
+  long: string;
+  /** The trade the choice makes, when it makes one. */
+  caution: string | null;
+}
+
+/**
+ * What a set of ticks means, for the owner choosing it or the employee living with it.
+ * The two audiences get different sentences for the same setting: the owner is told
+ * the trade, the employee is told what to do.
+ */
+export function checkExplanation(values: CheckValues, audience: 'owner' | 'employee'): CheckExplanation {
+  const area = values.requireLocationPunch;
+  if (values.requireQrPunch) {
+    if (audience === 'employee') {
+      return {
+        short: 'Your ID card is scanned at the gate.',
+        long:
+          'Card scan. Your attendance is recorded when your ID card is scanned at the gate, ' +
+          'so there is no Check In button on your Live page. Keep your card with you' +
+          (area ? '; the scanner has to be inside the office area.' : '.'),
+        caution: 'Only your card records your day, so do not lend it — a scan records whose card it is.',
+      };
+    }
+    return {
+      short: area
+        ? 'ID cards scanned at the gate, with the scanner inside the office area.'
+        : 'ID cards scanned at the gate; where the scanner is does not matter.',
+      long:
+        'Staff show their ID card. Whoever is scanning — you, or a delegate with change ' +
+        'access to Live — opens Scan a card on the Live page, and the punch is recorded for ' +
+        'the person on the card' +
+        (area ? ', with the scanner inside the office area.' : '.') +
+        ' Staff have no Check In button of their own; the card is the punch.',
+      caution:
+        'A card can be lent. Keep the scanner with somebody who knows the faces, because a ' +
+        'scan records whose card was shown, not who was standing there. Cards are printed ' +
+        'from the Employees page.',
+    };
+  }
+  if (values.requireFacePunch) {
+    if (audience === 'employee') {
+      return {
+        short: area ? 'Face and location.' : 'Face only.',
+        long:
+          'Face' +
+          (area ? ' and location' : '') +
+          '. The app checks your face against your profile photo, on your own device, and ' +
+          'records the punch if it matches' +
+          (area ? ' and you are inside the office area.' : '. Where you are is not checked.'),
+        caution:
+          'You need a profile photo before you can punch. You can retake it from your ' +
+          'profile — your employer approves the change.',
+      };
+    }
+    return {
+      short: area
+        ? 'Face and location for these people. They need a profile photo before they can punch.'
+        : 'Face for these people, wherever they are. They need a profile photo before they can punch.',
+      long:
+        'Staff open the camera, the app matches them against their profile photo, and the ' +
+        'punch is recorded only if it matches' +
+        (area ? ' and they are inside the office area.' : '. Where they are is not checked.') +
+        ' A check-in also keeps the photo it took. Everyone needs a profile photo first; ' +
+        'anybody without one is sent to their profile to take it.',
+      caution:
+        'Two things to know. The check runs on the employee’s own device, so it deters ' +
+        'buddy-punching and gives you a photo to look at — it is not proof on its own. And a ' +
+        'face template is biometric data: staff are asked to agree before it is taken, and ' +
+        'can remove it from their profile at any time.',
+    };
+  }
+  if (audience === 'employee') {
+    return {
+      short: 'Location only.',
+      long:
+        'Location only. Press Check In or Check Out and your attendance is recorded — ' +
+        'there is no camera step. Your location is checked against the office area.',
+      caution:
+        'Your account is what identifies you, so keep your password to yourself: anybody ' +
+        'who has it can record attendance as you.',
+    };
+  }
+  return {
+    short: 'One tap and the office area for these people. Whoever is signed in is who gets marked present.',
+    long:
+      'Staff press Check In or Check Out and that is the whole punch. No camera opens. The ' +
+      'office area is still checked, so attendance is still tied to a place.',
+    caution:
+      'Worth being clear about the trade: without a face or a card, whoever is signed in is ' +
+      'who gets marked present. Somebody who shares their password can be checked in by a ' +
+      'colleague standing inside the office area. You can switch at any time, and past ' +
+      'attendance is unaffected either way.',
+  };
 }

@@ -1779,6 +1779,10 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       },
       // The Live page needs this to decide whether to load the face models at all.
       requireFacePunch: rules.requireFacePunch,
+      // And whether the fence applies, and whether the gate records them (0040) — the
+      // Live page swaps its punch button for a status card on the latter.
+      requireLocationPunch: rules.requireLocationPunch,
+      requireQrPunch: rules.requireQrPunch,
       paidLeavePerMonth: rules.paidLeavePerMonth,
       defaultPfPercent: rules.defaultPfPercent,
       defaultAllowance: rules.defaultAllowance,

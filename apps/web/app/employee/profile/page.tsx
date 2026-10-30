@@ -95,12 +95,6 @@ export default function EmployeeProfilePage() {
 
   return (
     <EnterGroup className="space-y-6">
-      <EnterItem>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Profile
-        </h1>
-      </EnterItem>
-
       <EnterItem as="section" className={CARD}>
         <h2 className={HEADING}>You</h2>
 

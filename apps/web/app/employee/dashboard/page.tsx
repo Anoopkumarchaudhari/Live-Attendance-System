@@ -72,11 +72,12 @@ function monthName(period: string): string {
  * disagree about whether a span is a month.
  */
 function spanName(from: string, to: string, today: string): string {
-  const mode = periodOf(from, to, today).mode;
-  if (mode === 'today') return 'today';
+  const mode = periodOf(from, to).mode;
+  // A day is "today" only when it IS today; any other one is named by its date.
+  if (mode === 'day') return from === today ? 'today' : formatDate(from);
   if (mode === 'month') return monthName(from.slice(0, 7));
   if (mode === 'year') return from.slice(0, 4);
-  return from === to ? formatDate(from) : `${formatDate(from)} to ${formatDate(to)}`;
+  return `${formatDate(from)} to ${formatDate(to)}`;
 }
 
 export default function EmployeeDashboardPage() {
@@ -99,7 +100,7 @@ export default function EmployeeDashboardPage() {
 
   // Adopt the server's span once, so the filter comes up on the mode that span IS.
   useEffect(() => {
-    if (!period && data) setPeriod(periodOf(data.from, data.to, data.today));
+    if (!period && data) setPeriod(periodOf(data.from, data.to));
   }, [data, period]);
 
   if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
@@ -108,26 +109,8 @@ export default function EmployeeDashboardPage() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-            Dashboard
-          </h1>
-          <p className="mt-1 text-body text-ink3">
-            Showing <span className="tnum">{formatDate(data.from)}</span>
-            {data.from !== data.to && (
-              <>
-                {' '}
-                to <span className="tnum">{formatDate(data.to)}</span>
-              </>
-            )}
-            .
-          </p>
-        </div>
-
-        {/* One period for the totals and the calendar below. */}
-        {period && <PeriodFilter period={period} onChange={setPeriod} today={data.today} />}
-      </header>
+      {/* One period for the totals and the calendar below. */}
+      {period && <PeriodFilter period={period} onChange={setPeriod} today={data.today} />}
 
       {/* Row 1 */}
       <div className="grid gap-4 sm:grid-cols-2">

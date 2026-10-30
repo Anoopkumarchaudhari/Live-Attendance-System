@@ -757,7 +757,7 @@ function BodyEditor({
             key={blank.key}
             type="button"
             onClick={() => insert(blank.key)}
-            className="rounded-pill border border-line bg-raised px-2.5 py-1 text-label text-ink2 transition-colors duration-micro hover:border-ink3/50 hover:text-ink"
+            className="rounded-pill border border-line bg-raised px-2.5 py-1 text-label text-ink2 transition-colors duration-micro hover:border-brand-sub/60 hover:text-ink"
           >
             + {blank.label}
           </button>

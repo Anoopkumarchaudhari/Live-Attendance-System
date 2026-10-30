@@ -365,7 +365,7 @@ export default function EmployeeAttendancePage() {
    * chose, which is the current month. Naming it here instead would be this file
    * asserting what the default is; `periodOf` recognises whatever it turns out to be.
    */
-  const shown = period ?? periodOf(data.period.from, data.period.to, data.today);
+  const shown = period ?? periodOf(data.period.from, data.period.to);
 
   return (
     /*
@@ -394,14 +394,6 @@ export default function EmployeeAttendancePage() {
             onSaved={reload}
           />
         ))}
-
-      <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">Attendance</h1>
-        <p className="mt-1 text-body text-ink3">
-          {formatDate(data.period.from)} to {formatDate(data.period.to)}. This is your own
-          record only.
-        </p>
-      </header>
 
       {/*
         The same two controls the owner's table has, and for the same reason: this list
@@ -436,8 +428,11 @@ export default function EmployeeAttendancePage() {
             />
           }
         />
-        <StatusFilter selected={statuses} onChange={setStatuses} counts={counts} />
-        <OvertimeFilter active={overtimeOnly} onChange={setOvertimeOnly} count={overtimeCount} />
+        {/* One row, like the period row above it: two fields, both saying which days. */}
+        <div className="flex flex-wrap items-end gap-3">
+          <StatusFilter selected={statuses} onChange={setStatuses} counts={counts} />
+          <OvertimeFilter active={overtimeOnly} onChange={setOvertimeOnly} count={overtimeCount} />
+        </div>
       </div>
 
       <div className="overflow-hidden rounded-card border border-line bg-surface">

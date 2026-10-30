@@ -22,8 +22,8 @@ import type { DayStatus } from "@liveattendance/shared";
  * the token's channels swap with the theme.
  *
  * A CARD'S BORDER DOES NOT ANIMATE. Every card used to run a five-colour line round its
- * edge on hover; that is gone, and the travelling rim belongs to buttons alone (`.btn`
- * in globals.css).
+ * edge on hover; that is gone, and so is the rim the buttons ran — a hover is one
+ * step of the fill now (`.btn` in globals.css).
  *
  * The list is closed deliberately. "Pick a colour per card" is exactly the decision that
  * ends with fourteen near-identical blues if the type allows any string.

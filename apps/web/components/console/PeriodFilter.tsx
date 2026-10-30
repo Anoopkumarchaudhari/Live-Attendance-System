@@ -1,26 +1,30 @@
 "use client";
 
-import { Segmented } from "../ui/Segmented";
-import { formatDate, weekdayName } from "../../lib/dates";
+import { Dropdown } from "../ui/Dropdown";
 
 /**
  * §8.3 — the period control that governs the whole dashboard.
  *
- * Today / Month / Year / Custom, and it resolves to a plain from/to pair because that is
+ * Day / Month / Year / Custom, and it resolves to a plain from/to pair because that is
  * what every query underneath already takes. Keeping one period for the entire page
  * rather than one per panel is deliberate: three independent filters produce a screen
  * whose tiles, charts and calendar describe different spans, and nobody can tell which.
  *
- * TODAY IS A MODE, not a shortcut that sets the custom dates. It is the span an owner
- * wants most mornings — who is in — and expressing it as "custom, from today to today"
- * would show two date inputs to answer a question that has no parameters, then leave the
- * control claiming a custom range the moment the day rolls over.
+ * A DROPDOWN, NOT A ROW OF SEGMENTS. The four modes were a segmented pill, and the pill
+ * was the widest thing on every toolbar it sat in — on a phone it pushed the date boxes
+ * onto their own line before anything else had wrapped. Closed, the dropdown is one word
+ * wide and the same height as the field beside it, so the mode and its value read as one
+ * row: "Month · October 2026".
+ *
+ * DAY IS A MODE WITH A DATE, the way Month has a month and Year has a year. It opens on
+ * the company's today — the span an owner wants most mornings — and the box beside it
+ * moves it to any other single day without the two-ended ceremony of a custom range.
  *
  * The month and year inputs are `type="month"` and a year <select>, not free text —
  * a period is a fixed set of choices, and typing "2026-13" should not be expressible.
  */
 
-export type PeriodMode = "today" | "month" | "year" | "custom";
+export type PeriodMode = "day" | "month" | "year" | "custom";
 
 export interface Period {
   mode: PeriodMode;
@@ -28,9 +32,14 @@ export interface Period {
   to: string;
 }
 
-/** One day, both ends. `today` is the COMPANY's local date, never the browser's. */
+/** One day, both ends. */
+export function dayPeriod(date: string): Period {
+  return { mode: "day", from: date, to: date };
+}
+
+/** Today, as a day. `today` is the COMPANY's local date, never the browser's. */
 export function todayPeriod(today: string): Period {
-  return { mode: "today", from: today, to: today };
+  return dayPeriod(today);
 }
 
 /** Last calendar day of a 'YYYY-MM', in UTC — a calendar fact, not an instant. */
@@ -104,12 +113,10 @@ export function periodQuery(period: Period | null): string | null {
  * Reconstruct-and-compare rather than parsing: whatever `monthPeriod` says August is,
  * is what gets recognised as August, so the two can never disagree about February.
  */
-export function periodOf(from: string, to: string, today: string): Period {
-  // A single day is only "Today" when it IS today; any other one is a custom range
-  // that happens to be one day long, and the Today segment would misname it.
-  if (from === to) {
-    return from === today ? todayPeriod(today) : { mode: "custom", from, to };
-  }
+export function periodOf(from: string, to: string): Period {
+  // Any single day is a Day — the mode has a date box of its own now, so a one-day
+  // span is never a custom range that happens to be one day long.
+  if (from === to) return dayPeriod(from);
 
   const month = monthPeriod(from.slice(0, 7));
   if (month.from === from && month.to === to) return month;
@@ -120,11 +127,15 @@ export function periodOf(from: string, to: string, today: string): Period {
   return { mode: "custom", from, to };
 }
 
+/*
+ * The hints are what the list says that the closed control cannot: each is the shape of
+ * the field that appears beside the control once the mode is chosen.
+ */
 const MODES = [
-  { value: "today" as const, label: "Today" },
-  { value: "month" as const, label: "Month" },
-  { value: "year" as const, label: "Year" },
-  { value: "custom" as const, label: "Custom" },
+  { value: "day" as const, label: "Day", hint: "One date. Opens on today." },
+  { value: "month" as const, label: "Month", hint: "A whole calendar month." },
+  { value: "year" as const, label: "Year", hint: "January to December." },
+  { value: "custom" as const, label: "Custom", hint: "Any two dates, from and to." },
 ];
 
 const field =
@@ -158,12 +169,15 @@ export function PeriodFilter({
 
   return (
     <div className="flex flex-wrap items-end gap-3">
-      <Segmented
+      <Dropdown
         label="Period"
         options={MODES}
         value={period.mode}
+        className="min-w-[8.5rem]"
         onChange={(mode) => {
-          if (mode === "today") {
+          if (mode === "day") {
+            // Today, not the first day of whatever was showing: "who is in" is the
+            // question Day exists for, and the date box is right there for any other.
             onChange(todayPeriod(today));
           } else if (mode === "month") {
             onChange(monthPeriod(period.from.slice(0, 7)));
@@ -178,25 +192,23 @@ export function PeriodFilter({
       />
 
       {/*
-       * Today has no input to offer, so it states the date instead of leaving a gap
-       * where the other modes put a field. The date is the company's, which is the
-       * whole reason it is worth printing — a device in another zone would otherwise
-       * leave somebody wondering which "today" the table means.
+       * The date INPUTS stay on the browser's own ISO value — that is the format
+       * <input type="date"> requires, and it is never what the user sees: the control
+       * renders it in their locale. The heading above the table prints the day in words,
+       * with its weekday, which is why nothing here has to.
        */}
-      {period.mode === "today" && (
-        <p className="min-w-[9rem]">
+      {period.mode === "day" && (
+        <label className="min-w-[9.5rem]">
           <span className={labelText}>Date</span>
-          {/* The two date INPUTS below stay on the browser's own ISO value — that is the
-              format <input type="date"> requires, and it is never what the user sees:
-              the control renders it in their locale. Only this printed one is ours to
-              format. */}
-          <span className="tnum mt-1 block h-11 rounded-ctl border border-line bg-raised px-3 py-2.5 text-body text-ink2">
-            {formatDate(today)}
-            <span className="ml-2 text-label text-ink3">
-              {weekdayName(today).slice(0, 3)}
-            </span>
-          </span>
-        </p>
+          <input
+            type="date"
+            value={period.from}
+            onChange={(event) => {
+              if (event.target.value) onChange(dayPeriod(event.target.value));
+            }}
+            className={field}
+          />
+        </label>
       )}
 
       {period.mode === "month" && (
@@ -280,7 +292,7 @@ export function PeriodFilter({
 
       {/*
         THE NOTE GOES LAST, AND THAT POSITION IS THE WHOLE OF IT.
-        
+
         While the range reads backwards nothing is fetched, so the table below simply
         does not move — and a screen that ignores you is worse than one that argues. So
         it says why. But `basis-full` forces a line break wherever it sits in a
@@ -288,12 +300,12 @@ export function PeriodFilter({
         Employee and the download button were shoved onto a second line, so a half-typed
         date rearranged the toolbar around it. The controls jumping is a bigger problem
         than the silence it was explaining.
-        
+
         Rendered after everything else, the break falls past the last control instead of
         through the middle of them. Every control keeps its place and a line appears
         underneath, which is the one thing that can be added to a wrapping row without
         moving what is already in it.
-        
+
         A note, not an error: being mid-way through typing a date is not a mistake, and
         it goes on the next keystroke with nothing having gone wrong.
       */}

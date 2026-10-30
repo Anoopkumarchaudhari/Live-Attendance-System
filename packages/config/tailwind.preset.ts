@@ -58,6 +58,14 @@ export const preset = {
          * dark without dragging every primary button down with it.
          */
         'brand-band': channel('brand-band'),
+        /**
+         * The primary button's two steps and the label every lit fill carries, exposed
+         * so a component can borrow the button's own hover and press without a `.btn`.
+         * The full set lives in globals.css as `--fill-*`.
+         */
+        'brand-hover': channel('fill-brand-hover'),
+        'brand-active': channel('fill-brand-active'),
+        'on-fill': channel('on-fill'),
 
         /**
          * ── Attendance status: fill + ink PAIRS ──

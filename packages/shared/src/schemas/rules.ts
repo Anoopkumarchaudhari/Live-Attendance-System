@@ -41,10 +41,45 @@ export const GeofenceSchema = z.object({
  * Not stored as an enum column: the database has carried `require_face_punch boolean`
  * since 0011, and this is that boolean read as the question it actually answers.
  */
-export const AttendanceMode = z.enum(['face', 'location']);
+export const AttendanceMode = z.enum(['face', 'location', 'qr']);
 
-export function attendanceModeOf(requireFacePunch: boolean): AttendanceMode {
+/** Which of the three ways a punch is proved a set of ticks amounts to. */
+export function attendanceModeOf(requireFacePunch: boolean, requireQrPunch = false): AttendanceMode {
+  if (requireQrPunch) return 'qr';
   return requireFacePunch ? 'face' : 'location';
+}
+
+/**
+ * THE ATTENDANCE CHECK AS THREE TICK BOXES (0040).
+ *
+ *   Face       the employee's own phone matches them against their profile photo.
+ *   Location   the punch — or the scanner — has to be inside the office area.
+ *   Card scan  attendance is recorded by holding the ID card up to the console's camera
+ *              at the gate; the employee's own Check In button goes away.
+ *
+ * Face and Card scan are two answers to the same question — "is this the person" — and
+ * are never both required. Location is a constraint laid over either, or stands alone.
+ * So the five settings a company can hold are: face, face + location, location only,
+ * card scan, card scan + location. Nothing at all is not one of them.
+ *
+ * Stored as three booleans with a CHECK, so the database refuses the sixth and seventh.
+ */
+export const CheckMethods = z.object({
+  requireFacePunch: z.boolean(),
+  requireLocationPunch: z.boolean(),
+  requireQrPunch: z.boolean(),
+});
+export type CheckMethods = z.infer<typeof CheckMethods>;
+
+/** Why a set of ticks is not allowed, worded for the owner — or null when it is. */
+export function checkMethodProblem(v: CheckMethods): string | null {
+  if (v.requireFacePunch && v.requireQrPunch) {
+    return 'Face and Card scan cannot both be on. A face is checked on the employee\'s phone and a card at the gate — choose the one this group punches with.';
+  }
+  if (!v.requireFacePunch && !v.requireLocationPunch && !v.requireQrPunch) {
+    return 'Tick at least one of Face, Location or Card scan. With none, a punch would be recorded on a password alone.';
+  }
+  return null;
 }
 
 /**
@@ -91,8 +126,8 @@ export const AttendanceRules = z.object({
   minHalfDayMinutes: z.number().int().min(0).max(1440),
   ...OvernightRules.shape,
   geofence: GeofenceSchema,
-  /** §6.3 — 'face' vs 'location', as the boolean the rules row has always held. */
-  requireFacePunch: z.boolean(),
+  /** §6.3 / 0040 — the three ways a punch is proved. */
+  ...CheckMethods.shape,
   empIdPrefix: z.string().regex(/^[A-Z]{2,5}$/),
   empIdStart: z.number().int().min(1),
   empIdNext: z.number().int().min(1),
@@ -172,7 +207,10 @@ export const HoursRuleValues = z
     path: ['minHalfDayMinutes'],
     message: 'A half day cannot require more time than a full day.',
   });
-export const CheckRuleValues = z.object({ requireFacePunch: z.boolean() });
+export const CheckRuleValues = CheckMethods.superRefine((v, ctx) => {
+  const problem = checkMethodProblem(v);
+  if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem, path: ['requireQrPunch'] });
+});
 export const AreaRuleValues = z.object({ geofence: GeofenceSchema });
 export const LeaveRuleValues = z.object({ paidLeavePerMonth: z.number().min(0).max(31) });
 export const OvertimeRuleValues = OvernightRules;
@@ -268,8 +306,14 @@ export const RulesUpdateRequest = z
      * Prospective like every other rule here: turning the face check off does not
      * un-verify yesterday's punches, and turning it on does not retroactively demand
      * a face for days already recorded.
+     *
+     * The other two ticks travel with it (0040). The route checks the three TOGETHER —
+     * what is sent laid over what is stored — so a PATCH that turns Card scan on while
+     * Face is already on is refused with a sentence rather than by the CHECK constraint.
      */
     requireFacePunch: z.boolean(),
+    requireLocationPunch: z.boolean(),
+    requireQrPunch: z.boolean(),
     empIdPrefix: EmployeeIdScheme.shape.empIdPrefix,
     empIdStart: EmployeeIdScheme.shape.empIdStart,
     defaultPfPercent: Percent,

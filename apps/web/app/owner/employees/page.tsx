@@ -1,11 +1,14 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { Avatar } from '../../../components/console/Avatar';
 import { Drawer } from '../../../components/ui/Drawer';
+import { EmployeeCardDialog } from '../../../components/console/EmployeeCard';
+import { EmployeeCardGrid } from '../../../components/console/EmployeeCardGrid';
+import { matchesSearch, type CardContext } from '../../../lib/employeeCard';
 import { Segmented } from '../../../components/ui/Segmented';
 import { Button, Field } from '../../../components/ui/primitives';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
@@ -111,11 +114,43 @@ export default function EmployeesPage() {
 
   const [salaryFor, setSalaryFor] = useState<Employee | null>(null);
   const [viewing, setViewing] = useState<Employee | null>(null);
+  /** Whose ID card is open. */
+  const [cardFor, setCardFor] = useState<Employee | null>(null);
+
+  /*
+   * ROW OR CARD, remembered per browser. Read after mount rather than in the initial
+   * state: the server renders Row, and a client that started on Card would disagree
+   * with it at hydration. The store may be absent or refuse — a private window — so
+   * both reads and writes are wrapped, and the page works without it.
+   */
+  const [view, setView] = useState<'row' | 'card'>('row');
+  useEffect(() => {
+    try {
+      if (localStorage.getItem('employees.view') === 'card') setView('card');
+    } catch {
+      /* no store, no memory of the choice */
+    }
+  }, []);
+  const chooseView = (next: 'row' | 'card') => {
+    setView(next);
+    try {
+      localStorage.setItem('employees.view', next);
+    } catch {
+      /* same */
+    }
+  };
+  const [query, setQuery] = useState('');
+
+  // The company half of every card, once, and only while cards are on screen.
+  const cardContext = useApi<CardContext>(
+    view === 'card' ? '/owner/employees/card-context' : null,
+    { silent: true },
+  );
 
   const waiting = pending.data?.pending ?? [];
   const employees = roster.data?.employees ?? [];
-  const removedCount = employees.filter((employee) => employee.status === 'deleted').length;
-  const current = employees.length - removedCount;
+  /** The search, over both views. */
+  const shown = employees.filter((employee) => matchesSearch(employee, query));
   /*
    * Worth counting on its own line: these people are on the roster, look active, and
    * cannot record attendance. Nothing else on this screen would say so.
@@ -128,17 +163,7 @@ export default function EmployeesPage() {
   ).length;
 
   return (
-    <div className="space-y-8">
-      <div>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Employees
-        </h1>
-        <p className="mt-1 text-body text-ink2">
-          {roster.data
-            ? `${current} on the roster${removedCount > 0 ? `, ${removedCount} removed` : ''}.`
-            : '…'}
-        </p>
-      </div>
+    <div className="space-y-8 print:hidden">
       {/* A failed roster load reports itself; the salary dialog carries its own error. */}
       {roster.error && (
         <p role="alert" className="border-l-4 border-leave bg-leave-soft/18 px-4 py-3 text-body text-leave">
@@ -186,100 +211,231 @@ export default function EmployeesPage() {
         </p>
       )}
 
-      <section className="overflow-hidden rounded-card border border-line bg-surface">
-        <header className="flex items-center justify-between gap-4 border-b border-line px-4 py-3 sm:px-5">
-          <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
-            Roster
-          </h2>
-          {/*
-            A CHECKBOX, NOT A TAB. Removed people are an occasional errand — checking a
-            payslip, restoring somebody who came back — not a second view of the roster
-            worth half the header. Off by default, and it says how many are behind it so
-            an owner never has to tick it to find out there are none.
-          */}
-          <label className="flex cursor-pointer items-center gap-2 text-label text-ink3">
-            <input
-              type="checkbox"
-              checked={showRemoved}
-              onChange={(event) => setShowRemoved(event.target.checked)}
-              className="h-4 w-4 accent-brand-ink"
+      {/*
+       * ROW OR CARD, AND A SEARCH OVER BOTH. The roster is in memory, so the search
+       * filters as it is typed, and the counts and the empty message follow it.
+       */}
+      <div className="flex flex-wrap items-end gap-3">
+        <div>
+          <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
+            View
+          </span>
+          <div className="mt-1">
+            <Segmented
+              label="How the roster is shown"
+              value={view}
+              onChange={chooseView}
+              options={[
+                { value: 'row', label: 'Row' },
+                { value: 'card', label: 'Card' },
+              ]}
             />
-            Show removed
-          </label>
-        </header>
+          </div>
+        </div>
+        <label className="min-w-0 basis-full sm:flex-1 sm:basis-auto sm:max-w-sm">
+          <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
+            Search
+          </span>
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Name, code, department or email"
+            className="mt-1 h-11 w-full rounded-ctl border border-line bg-surface px-3 text-body text-ink placeholder:text-ink3 hover:border-brand-sub/60"
+          />
+        </label>
+      </div>
 
-        {/*
-         * TWO RENDERINGS OF ONE LIST, the same trade the attendance table makes.
-         *
-         * Six columns on a 360px screen means scrolling right to read the salary and
-         * losing the name off the left edge — the one column you needed to keep. Below
-         * md the rows stack into cards instead; only one of the two is ever in the
-         * layout, and `hidden` is display:none, so the other leaves the accessibility
-         * tree entirely and nothing is announced twice.
-         */}
-        <div className="hidden md:block">
-          <table className="w-full text-body">
-            <thead className="bg-raised text-left text-label uppercase tracking-wide text-ink3">
-              <tr>
-                <th scope="col" className="px-5 py-2.5">
-                  <span className="sr-only">Photo</span>
-                </th>
-                <th scope="col" className="px-5 py-2.5">ID</th>
-                <th scope="col" className="px-5 py-2.5">Name</th>
-                <th scope="col" className="px-5 py-2.5">Department</th>
-                <th scope="col" className="px-5 py-2.5">Salary</th>
-                <th scope="col" className="px-5 py-2.5">
-                  <span className="sr-only">Record</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {employees.map((employee) => (
-                /*
-                 * Removed rows are dimmed rather than styled apart. They are still the
-                 * same record with the same columns, and a person scanning for one
-                 * should not have to re-learn the table halfway down it.
-                 */
-                <tr key={employee.id} className={employee.status === 'deleted' ? 'opacity-60' : undefined}>
-                  <td className="py-3 pl-5 pr-0">
-                    <Avatar src={employee.photoUrl} name={employee.name} />
-                  </td>
-                  <td className="px-5 py-3 font-mono text-label text-ink3">
-                    {employee.employeeCode ?? '—'}
-                  </td>
-                  <td className="px-5 py-3">
-                    <span className="font-medium text-ink">{employee.name}</span>
-                    <span className="block text-label text-ink3">{employee.email}</span>
+      {view === 'card' && (
+        <EmployeeCardGrid
+          employees={shown.filter((employee) => employee.status !== 'deleted')}
+          roster={employees.filter((employee) => employee.status !== 'deleted')}
+          context={cardContext.data}
+          error={cardContext.error}
+          onRetry={cardContext.reload}
+        />
+      )}
+
+      {view === 'row' && (
+        <section className="overflow-hidden rounded-card border border-line bg-surface">
+          <header className="flex items-center justify-between gap-4 border-b border-line px-4 py-3 sm:px-5">
+            <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
+              Roster
+            </h2>
+            {/*
+              A CHECKBOX, NOT A TAB. Removed people are an occasional errand — checking a
+              payslip, restoring somebody who came back — not a second view of the roster
+              worth half the header. Off by default, and it says how many are behind it so
+              an owner never has to tick it to find out there are none.
+            */}
+            <label className="flex cursor-pointer items-center gap-2 text-label text-ink3">
+              <input
+                type="checkbox"
+                checked={showRemoved}
+                onChange={(event) => setShowRemoved(event.target.checked)}
+                className="h-4 w-4 accent-brand-ink"
+              />
+              Show removed
+            </label>
+          </header>
+
+          {/*
+           * TWO RENDERINGS OF ONE LIST, the same trade the attendance table makes.
+           *
+           * Six columns on a 360px screen means scrolling right to read the salary and
+           * losing the name off the left edge — the one column you needed to keep. Below
+           * md the rows stack into cards instead; only one of the two is ever in the
+           * layout, and `hidden` is display:none, so the other leaves the accessibility
+           * tree entirely and nothing is announced twice.
+           */}
+          <div className="hidden md:block">
+            <table className="w-full text-body">
+              <thead className="bg-raised text-left text-label uppercase tracking-wide text-ink3">
+                <tr>
+                  <th scope="col" className="px-5 py-2.5">
+                    <span className="sr-only">Photo</span>
+                  </th>
+                  <th scope="col" className="px-5 py-2.5">ID</th>
+                  <th scope="col" className="px-5 py-2.5">Name</th>
+                  <th scope="col" className="px-5 py-2.5">Department</th>
+                  <th scope="col" className="px-5 py-2.5">Salary</th>
+                  <th scope="col" className="px-5 py-2.5">
+                    <span className="sr-only">Record</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {shown.map((employee) => (
+                  /*
+                   * Removed rows are dimmed rather than styled apart. They are still the
+                   * same record with the same columns, and a person scanning for one
+                   * should not have to re-learn the table halfway down it.
+                   */
+                  <tr key={employee.id} className={employee.status === 'deleted' ? 'opacity-60' : undefined}>
+                    <td className="py-3 pl-5 pr-0">
+                      <Avatar src={employee.photoUrl} name={employee.name} />
+                    </td>
+                    <td className="px-5 py-3 font-mono text-label text-ink3">
+                      {employee.employeeCode ?? '—'}
+                    </td>
+                    <td className="px-5 py-3">
+                      <span className="font-medium text-ink">{employee.name}</span>
+                      <span className="block text-label text-ink3">{employee.email}</span>
+                      <StatusBadge status={employee.status} />
+                      {/* Only ever a problem for somebody who is supposed to be punching. */}
+                      {!employee.faceEnrolled && employee.status === 'approved' && (
+                        <span className="mt-0.5 block text-label font-medium text-warn">
+                          No photo — cannot check in
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-5 py-3 text-ink3">{employee.department ?? '—'}</td>
+                    <td className="px-5 py-3">
+                      {employee.monthlySalary === null ? (
+                        // NULL means not configured — a Set button, never a zero.
+                        <button
+                          type="button"
+                          onClick={() => setSalaryFor(employee)}
+                          className="btn btn-secondary btn-sm"
+                        >
+                          Set
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setSalaryFor(employee)}
+                          className="text-ink underline underline-offset-2"
+                        >
+                          {formatMoney(employee.monthlySalary)}
+                        </button>
+                      )}
+                    </td>
+                    <td className="px-5 py-3 text-right">
+                      {/* A removed person has no card: nothing to wear, nothing to print. */}
+                      {employee.status !== 'deleted' && (
+                        <button
+                          type="button"
+                          onClick={() => setCardFor(employee)}
+                          className="btn btn-ghost btn-sm"
+                        >
+                          Card
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setViewing(employee)}
+                        className="btn btn-ghost btn-sm"
+                      >
+                        View
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          {/* ── Phones: the same rows, stacked ── */}
+          <ul className="divide-y divide-line md:hidden">
+            {shown.map((employee) => (
+              <li
+                key={employee.id}
+                className={`p-4${employee.status === 'deleted' ? ' opacity-60' : ''}`}
+              >
+                <div className="flex items-start gap-3">
+                  <Avatar src={employee.photoUrl} name={employee.name} size="md" />
+
+                  {/* min-w-0 is what lets the long email truncate instead of pushing
+                      the row wider than the screen. */}
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-body font-medium text-ink">
+                      {employee.name}
+                    </p>
+                    <p className="truncate text-label text-ink3">{employee.email}</p>
+                    <p className="mt-0.5 font-mono text-label text-ink3">
+                      {employee.employeeCode ?? '—'}
+                      {employee.department ? ` · ${employee.department}` : ''}
+                    </p>
                     <StatusBadge status={employee.status} />
-                    {/* Only ever a problem for somebody who is supposed to be punching. */}
                     {!employee.faceEnrolled && employee.status === 'approved' && (
-                      <span className="mt-0.5 block text-label font-medium text-warn">
+                      <p className="mt-1 text-label font-medium text-warn">
                         No photo — cannot check in
-                      </span>
+                      </p>
                     )}
-                  </td>
-                  <td className="px-5 py-3 text-ink3">{employee.department ?? '—'}</td>
-                  <td className="px-5 py-3">
-                    {employee.monthlySalary === null ? (
-                      // NULL means not configured — a Set button, never a zero.
+                  </div>
+                </div>
+
+                {/* The two actions sit on their own row at full tap size, rather than
+                    being squeezed in beside a name that is already truncating. */}
+                <div className="mt-3 flex items-center justify-between gap-2">
+                  {employee.monthlySalary === null ? (
+                    <button
+                      type="button"
+                      onClick={() => setSalaryFor(employee)}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      Set salary
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setSalaryFor(employee)}
+                      className="tnum text-body text-ink underline underline-offset-2"
+                    >
+                      {formatMoney(employee.monthlySalary)}
+                    </button>
+                  )}
+
+                  <span className="flex items-center gap-1">
+                    {employee.status !== 'deleted' && (
                       <button
                         type="button"
-                        onClick={() => setSalaryFor(employee)}
-                        className="btn btn-secondary btn-sm"
+                        onClick={() => setCardFor(employee)}
+                        className="btn btn-ghost btn-sm"
                       >
-                        Set
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setSalaryFor(employee)}
-                        className="text-ink underline underline-offset-2"
-                      >
-                        {formatMoney(employee.monthlySalary)}
+                        Card
                       </button>
                     )}
-                  </td>
-                  <td className="px-5 py-3 text-right">
                     <button
                       type="button"
                       onClick={() => setViewing(employee)}
@@ -287,80 +443,19 @@ export default function EmployeesPage() {
                     >
                       View
                     </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-
-        {/* ── Phones: the same rows, stacked ── */}
-        <ul className="divide-y divide-line md:hidden">
-          {employees.map((employee) => (
-            <li
-              key={employee.id}
-              className={`p-4${employee.status === 'deleted' ? ' opacity-60' : ''}`}
-            >
-              <div className="flex items-start gap-3">
-                <Avatar src={employee.photoUrl} name={employee.name} size="md" />
-
-                {/* min-w-0 is what lets the long email truncate instead of pushing
-                    the row wider than the screen. */}
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-body font-medium text-ink">
-                    {employee.name}
-                  </p>
-                  <p className="truncate text-label text-ink3">{employee.email}</p>
-                  <p className="mt-0.5 font-mono text-label text-ink3">
-                    {employee.employeeCode ?? '—'}
-                    {employee.department ? ` · ${employee.department}` : ''}
-                  </p>
-                  <StatusBadge status={employee.status} />
-                  {!employee.faceEnrolled && employee.status === 'approved' && (
-                    <p className="mt-1 text-label font-medium text-warn">
-                      No photo — cannot check in
-                    </p>
-                  )}
+                  </span>
                 </div>
-              </div>
+              </li>
+            ))}
+          </ul>
 
-              {/* The two actions sit on their own row at full tap size, rather than
-                  being squeezed in beside a name that is already truncating. */}
-              <div className="mt-3 flex items-center justify-between gap-2">
-                {employee.monthlySalary === null ? (
-                  <button
-                    type="button"
-                    onClick={() => setSalaryFor(employee)}
-                    className="btn btn-secondary btn-sm"
-                  >
-                    Set salary
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setSalaryFor(employee)}
-                    className="tnum text-body text-ink underline underline-offset-2"
-                  >
-                    {formatMoney(employee.monthlySalary)}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setViewing(employee)}
-                  className="btn btn-ghost btn-sm"
-                >
-                  View
-                </button>
-              </div>
-            </li>
-          ))}
-        </ul>
-
-        {roster.data && employees.length === 0 && (
-          <p className="px-4 py-6 text-body text-ink3 sm:px-5">Nobody has joined yet.</p>
-        )}
-      </section>
+          {roster.data && shown.length === 0 && (
+            <p className="px-4 py-6 text-body text-ink3 sm:px-5">
+              {employees.length === 0 ? 'Nobody has joined yet.' : 'Nobody matches that.'}
+            </p>
+          )}
+        </section>
+      )}
 
       <EmployeeRecord
         employee={viewing}
@@ -377,7 +472,13 @@ export default function EmployeesPage() {
           setViewing(null);
           setSalaryFor(employee);
         }}
+        onCard={(employee) => {
+          setViewing(null);
+          setCardFor(employee);
+        }}
       />
+
+      <EmployeeCardDialog employee={cardFor} onClose={() => setCardFor(null)} />
 
       {salaryFor && (
         <SalaryDialog
@@ -413,11 +514,14 @@ function EmployeeRecord({
   employee,
   onClose,
   onEditSalary,
+  onCard,
   onChanged,
 }: {
   employee: Employee | null;
   onClose: () => void;
   onEditSalary: (employee: Employee) => void;
+  /** Opens the person's ID card. */
+  onCard: (employee: Employee) => void;
   /** The roster is stale after any of this — reload it and close. */
   onChanged: () => void;
 }) {
@@ -440,6 +544,11 @@ function EmployeeRecord({
               run for somebody who no longer works here — restoring them first is the
               honest order to do it in.
             */}
+            {!removed && (
+              <Button variant="secondary" className="flex-1" onClick={() => onCard(employee)}>
+                ID card
+              </Button>
+            )}
             {!removed && (
               <Button className="flex-1" onClick={() => onEditSalary(employee)}>
                 Edit pay

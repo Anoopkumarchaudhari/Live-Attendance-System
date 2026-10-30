@@ -29,7 +29,7 @@ import {
 } from "../../../components/console/EmployeeFilter";
 import { Drawer } from "../../../components/ui/Drawer";
 import { ReviewQueue } from "../../../components/attendance/ReviewQueue";
-import { CORRECTION_WINDOW_DAYS, type DayStatus } from "@liveattendance/shared";
+import type { DayStatus } from "@liveattendance/shared";
 import {
   Button,
   DAY_STATUS_LABEL,
@@ -386,7 +386,45 @@ export default function AttendancePage() {
    * stays on whatever was asked for, so the filter never looks ignored, even though
    * the rows underneath are still the previous period's until the new ones land.
    */
-  const shown = period ?? periodOf(data.period.from, data.period.to, data.today);
+  const shown = period ?? periodOf(data.period.from, data.period.to);
+
+  /*
+   * BUILT ONCE, PLACED TWICE — see the note at the second placement for why. The menu
+   * holds its own open/closed state, so each placement is its own instance; what is
+   * shared is the label and the two formats, which is exactly the part that must not
+   * drift between the desktop row and the phone.
+   *
+   * "RECORDS", NOT "DAYS", once more than one person is in the table. A row here is one
+   * PERSON'S day, so five staff on a single date is five rows and the word was "days" —
+   * a button offering five days of a range one day wide. Filtered to one person every
+   * row IS a day of theirs, which is why the word is derived from the data rather than
+   * picked once.
+   *
+   * The button NAMES ITS COUNT, so what the file will contain is legible before it lands
+   * rather than after — and it is the only thing that shows the fields beside it have
+   * narrowed the table. Disabled at zero: an export of nothing is a file with a header
+   * row, which looks like a broken download rather than an empty filter.
+   */
+  const download = (
+    <DownloadMenu
+      label={`Download ${rows.length} ${downloadUnit}`}
+      disabled={rows.length === 0}
+      options={[
+        {
+          key: "excel",
+          label: "Excel (CSV)",
+          hint: "Opens in Excel or Sheets. Sort it, total it, paste it.",
+          onSelect: downloadCsvFile,
+        },
+        {
+          key: "pdf",
+          label: "PDF",
+          hint: "A sheet to file or hand over, with your letterhead.",
+          onSelect: downloadPdf,
+        },
+      ]}
+    />
+  );
 
   return (
     /*
@@ -399,150 +437,136 @@ export default function AttendancePage() {
      * simply never got the wrapper.
      */
     <div className="space-y-6 print:hidden">
-      <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Attendance
-        </h1>
-        <p className="mt-1 text-body text-ink2">
-          {/* One day is named, not described as a range — "04-08-2026 to 04-08-2026"
-              is the kind of thing only a program would say. */}
-          <span className="tnum">
-            {data.period.from === data.period.to
-              ? `${formatDate(data.period.from)}, ${weekdayName(data.period.from)}`
-              : `${formatDate(data.period.from)} to ${formatDate(data.period.to)}`}
-          </span>
-          {/* It read "Only today can be corrected", which stopped being true when the
-              window widened to 45 days. */}
-          . A day&rsquo;s status can be corrected for {CORRECTION_WINDOW_DAYS} days
-          — earlier days are permanent.
-        </p>
-      </header>
-
       {/*
+        NO HEADING AND NO LEAD LINE. The page used to open with its own name and a
+        sentence giving the span and the correction window; the filters are the first
+        thing now, and the span they show is printed on each of them. The correction
+        window is still stated where it matters — on the Correct drawer, when a day is
+        too old to change.
+
+        THE FILTERS FOLD AWAY ON A PHONE, and the measurement is the argument.
+        
         THE FILTERS FOLD AWAY ON A PHONE, and the measurement is the argument.
         
         Stacked, this screen put 650px of controls above the first attendance row — the
-        period segments, two date fields, an employee picker, a download button, seven day
-        chips over three lines and a group-by. On a 740px viewport that is every pixel of
+        period dropdown, two date fields, an employee picker, a download button, seven day
+        chips over three lines and a group-by. The chips are a dropdown now, which took
+        most of that back — but not all of it. On a 740px viewport that is every pixel of
         the first screen and then some: an owner opening Attendance on their phone saw no
         attendance. The table is the page; the controls are how you change it.
         
-        HIDDEN, NOT REMOVED, and the difference is stated on the button. The header above
-        already prints the period in words, so the one thing folding away could conceal is
-        a narrowing filter — which is exactly what the count beside "Filters" reports. A
-        person who did not set one sees a plain button; a person who did cannot lose track
-        of it.
+        HIDDEN, NOT REMOVED, and what is hidden is stated on the button. It prints the
+        period in words, so the span on screen is never a mystery while the controls are
+        folded, and the count beside "Filters" reports every narrowing filter in force. A
+        person who set none sees the period alone; a person who did cannot lose track of
+        it.
         
         `lg:hidden` and the panel's `lg:block`: the desktop console has the room and is
         left exactly as it was, so this costs nothing at the width it was designed for.
       */}
-      <button
-        type="button"
-        onClick={() => setFiltersOpen((was) => !was)}
-        aria-expanded={filtersOpen}
-        aria-controls="attendance-filters"
-        className="btn btn-secondary w-full justify-between lg:hidden"
-      >
-        <span>
-          Filters
-          {activeFilters > 0 && (
-            <span className="ml-2 rounded-pill bg-brand-wash px-2 py-0.5 text-label text-brand-ink">
-              {activeFilters}
-            </span>
-          )}
-        </span>
-        <span aria-hidden="true" className="text-[10px]">
-          {filtersOpen ? "▴" : "▾"}
-        </span>
-      </button>
-
       {/*
-        One panel, one toggle. `hidden lg:block` rather than unmounting: the controls
-        inside hold no filter state of their own, but re-mounting the employee picker and
-        seven checkboxes on every open is work a phone does not need to do, and it would
-        move focus.
+        THE BUTTON AND THE PANEL ARE ONE CHILD OF THE STACK. Left as two, the stack put
+        its 24px gap between them on a desktop where the button is not even shown, and
+        the first field sat a band lower than the shell's own padding (10px, set in
+        AppShell) intends.
       */}
-      <div
-        id="attendance-filters"
-        className={`${filtersOpen ? "space-y-4" : "hidden"} lg:block lg:space-y-4`}
-      >
-        {/* No "jump to today" button beside this: the Today segment already IS that,
-            and two controls doing one thing is how they end up disagreeing. */}
-        <PeriodFilter
-          period={shown}
-          onChange={setPeriod}
-          today={data.today}
-          /*
-           * The employee dropdown rides in the period row's `actions` slot rather than
-           * beside it. Both are "which rows", both are one line tall, and two flex-wrap
-           * rows wrap independently — a sibling would drop to its own line the moment the
-           * console narrowed, while these stay in one row and wrap together.
-           */
-          actions={
-            <EmployeeFilter
-              employees={roster.data?.employees ?? []}
-              selected={employeeIds}
-              onChange={setEmployeeIds}
-              loading={roster.loading && !roster.data}
-            />
-          }
-        />
+      <div>
+        <button
+          type="button"
+          onClick={() => setFiltersOpen((was) => !was)}
+          aria-expanded={filtersOpen}
+          aria-controls="attendance-filters"
+          className="btn btn-secondary w-full justify-between lg:hidden"
+        >
+          <span>
+            Filters
+            {activeFilters > 0 && (
+              <span className="ml-2 rounded-pill bg-brand-wash px-2 py-0.5 text-label text-brand-ink">
+                {activeFilters}
+              </span>
+            )}
+          </span>
+          <span className="flex min-w-0 items-center gap-2">
+            {/* One day is named; a span is two dates. The same words the fields show. */}
+            <span className="tnum truncate text-label text-ink3">
+              {shown.from === shown.to
+                ? formatDate(shown.from)
+                : `${formatDate(shown.from)} to ${formatDate(shown.to)}`}
+            </span>
+            <span aria-hidden="true" className="text-[10px]">
+              {filtersOpen ? "▴" : "▾"}
+            </span>
+          </span>
+        </button>
 
-        {/* Two rows of controls, and the split is meaningful: the first says WHICH days,
-            the second says how to arrange them. */}
-        <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
-          <StatusFilter selected={statuses} onChange={setStatuses} counts={counts} />
-          {/* Beside the day chips and narrowing WITH them — see the note in the component
-              for why overtime is not one of them. */}
-          <OvertimeFilter active={overtimeOnly} onChange={setOvertimeOnly} count={overtimeCount} />
-          <GroupByFilter value={groupBy} onChange={setGroupBy} />
+        {/*
+          One panel, one toggle. `hidden lg:block` rather than unmounting: the controls
+          inside hold no filter state of their own, but re-mounting the employee picker and
+          seven checkboxes on every open is work a phone does not need to do, and it would
+          move focus.
+        */}
+        <div
+          id="attendance-filters"
+          className={`${filtersOpen ? "mt-6 space-y-4" : "hidden"} lg:mt-0 lg:block lg:space-y-4`}
+        >
+          {/* No "jump to today" button beside this: choosing Day opens on today, so that
+              already IS it, and two controls doing one thing is how they end up
+              disagreeing. */}
+          <PeriodFilter
+            period={shown}
+            onChange={setPeriod}
+            today={data.today}
+            /*
+             * EVERY OTHER CONTROL RIDES IN THE PERIOD ROW'S `actions` SLOT, not beside it.
+             * They are all one field tall now, and two flex-wrap rows wrap independently —
+             * a sibling row would start a new line however much room the first one had
+             * left, while in one row they fill it and wrap together only when they must.
+             *
+             * The order is the order of the questions: when, who, which kinds of day,
+             * which also ran long, and last how to arrange what is left. Overtime stays a
+             * field of its own beside Day — see its note for why it is not one of Day's
+             * rows.
+             */
+            actions={
+              <>
+                <EmployeeFilter
+                  employees={roster.data?.employees ?? []}
+                  selected={employeeIds}
+                  onChange={setEmployeeIds}
+                  loading={roster.loading && !roster.data}
+                />
+                <StatusFilter selected={statuses} onChange={setStatuses} counts={counts} />
+                <OvertimeFilter
+                  active={overtimeOnly}
+                  onChange={setOvertimeOnly}
+                  count={overtimeCount}
+                />
+                <GroupByFilter value={groupBy} onChange={setGroupBy} />
+                {/*
+                 * THE DOWNLOAD CLOSES THE ROW, against the right edge, from `lg` up.
+                 *
+                 * It left this row once, when the row was a pill, two date boxes and a run
+                 * of chips — a file button in the middle of that sat between "To" and the
+                 * day chips on a phone, four scrolls from the table it exports. The row is a
+                 * single line of like fields now, and the one control that produces a file
+                 * belongs at its end: `lg:ml-auto` puts it there, and when the row has to
+                 * wrap it closes the last line rather than the first.
+                 */}
+                <div className="hidden lg:block lg:ml-auto">{download}</div>
+              </>
+            }
+          />
         </div>
       </div>
 
       {/*
-        THE DOWNLOAD LEFT THE FILTER ROW, at every width.
-        
-        It used to ride in the period row's `actions` slot beside the employee picker,
-        which put the one control that produces a FILE in the middle of the controls that
-        decide what goes in it — and on a phone that meant it sat between "To" and the day
-        chips, four scrolls from the table it exports. Here it is the last thing before
-        the rows, which is both where it belongs and where it survives the panel above
-        being collapsed.
-        
-        `ml-auto` from `lg` up keeps it against the right edge, where it was.
+        BELOW `lg` THE DOWNLOAD STAYS OUT OF THE PANEL. The filters fold away on a phone,
+        and a download that folded with them would be the one control that vanishes from
+        a screen whose table is still there. So the same menu renders here, `lg:hidden`,
+        as the last thing before the rows — and exactly one of its two placements is
+        ever on screen.
       */}
-      <div className="flex lg:justify-end">
-        <DownloadMenu
-          /*
-           * "RECORDS", NOT "DAYS", once more than one person is in the table. A row here
-           * is one PERSON'S day, so five staff on a single date is five rows and the word
-           * was "days" — a button offering five days of a range one day wide. Filtered to
-           * one person every row IS a day of theirs, which is why the word is derived
-           * from the data rather than picked once.
-           *
-           * The button NAMES ITS COUNT, so what the file will contain is legible before
-           * it lands rather than after — and it is the only thing that shows the chips
-           * above narrowed it. Disabled at zero: an export of nothing is a file with a
-           * header row, which looks like a broken download rather than an empty filter.
-           */
-          label={`Download ${rows.length} ${downloadUnit}`}
-          disabled={rows.length === 0}
-          options={[
-            {
-              key: "excel",
-              label: "Excel (CSV)",
-              hint: "Opens in Excel or Sheets. Sort it, total it, paste it.",
-              onSelect: downloadCsvFile,
-            },
-            {
-              key: "pdf",
-              label: "PDF",
-              hint: "A sheet to file or hand over, with your letterhead.",
-              onSelect: downloadPdf,
-            },
-          ]}
-        />
-      </div>
+      <div className="lg:hidden">{download}</div>
 
       {/*
         ABOVE THE TABLE, AND ONLY WHEN THERE IS SOMETHING IN IT.

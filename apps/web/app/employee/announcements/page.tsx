@@ -69,27 +69,9 @@ export default function EmployeeAnnouncementsPage() {
     );
 
   const announcements = data?.announcements ?? [];
-  const unread = announcements.filter((n) => !n.readAt && !n.expired).length;
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Notifications
-        </h1>
-        <p className="mt-1 max-w-2xl text-body text-ink2">
-          Notifications from your employer.{' '}
-          {unread > 0 ? (
-            <>
-              <span className="tnum font-medium text-ink">{unread}</span>{' '}
-              {unread === 1 ? 'is' : 'are'} waiting to be read.
-            </>
-          ) : (
-            'You are up to date.'
-          )}
-        </p>
-      </header>
-
       {announcements.length === 0 ? (
         <p className="rounded-card border border-line bg-surface px-4 py-6 text-body text-ink3">
           Nothing has been posted. Anything your employer announces shows up here.

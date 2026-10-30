@@ -125,6 +125,9 @@ export interface MonthSummary {
   leave: number;
   /** The working day with the lowest rate — the one worth opening first. */
   lowest: { date: string; rate: number } | null;
+  /** The two totals the rate is made of, for anything that wants to say "x of y". */
+  attended: number;
+  expected: number;
 }
 
 /**
@@ -171,6 +174,8 @@ export function summarise(days: readonly CalendarDay[], today: string): MonthSum
     halfDays,
     leave,
     lowest: workingDays >= 2 ? lowest : null,
+    attended,
+    expected,
   };
 }
 

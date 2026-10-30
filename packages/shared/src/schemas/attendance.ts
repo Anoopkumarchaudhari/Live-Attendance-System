@@ -364,6 +364,26 @@ export const SyncStatusResponse = z.object({
   state: z.enum(['synced', 'pending', 'error']),
 });
 
+/**
+ * A card held up to the console's camera (0040).
+ *
+ * The id is what the card's QR code carries (the console link for that person). The
+ * coordinates are the SCANNER'S — the phone or tablet at the gate — and are what the
+ * office area is checked against when the person's rules ask for Location. Optional,
+ * because a company that does not check location should not have its gate blocked on a
+ * GPS fix; the route demands them when the rules do.
+ *
+ * No time: the scanner is online by definition, so the server's clock is the one that
+ * counts, and a gate device with a wrong clock cannot file a punch on the wrong day.
+ */
+export const CardScanRequest = z.object({
+  employeeId: Uuid,
+  coords: Coordinates.nullable().optional(),
+  /** Idempotency for a retried request — the same scan arriving twice is one punch. */
+  clientEventId: ClientEventId,
+});
+
+export type CardScanRequest = z.infer<typeof CardScanRequest>;
 export type PunchRequest = z.infer<typeof PunchRequest>;
 export type PunchResponse = z.infer<typeof PunchResponse>;
 export type AttendanceRow = z.infer<typeof AttendanceRow>;

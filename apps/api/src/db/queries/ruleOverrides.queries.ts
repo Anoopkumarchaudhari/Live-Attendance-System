@@ -89,6 +89,8 @@ const VALUE_COLUMNS = [
   'min_full_day_minutes',
   'min_half_day_minutes',
   'require_face_punch',
+  'require_location_punch',
+  'require_qr_punch',
   'geofence_label',
   'geofence_lat',
   'geofence_lng',
@@ -132,6 +134,8 @@ function columnValues(variant: RuleVariant): Record<ValueColumn, unknown> {
       break;
     case 'check':
       columns.require_face_punch = variant.values.requireFacePunch;
+      columns.require_location_punch = variant.values.requireLocationPunch;
+      columns.require_qr_punch = variant.values.requireQrPunch;
       break;
     case 'area':
       columns.geofence_label = variant.values.geofence.label;

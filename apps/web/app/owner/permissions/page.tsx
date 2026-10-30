@@ -59,7 +59,7 @@ const AREA_LABEL: Record<DelegateArea, string> = {
   requests: 'Requests',
   attendance: 'Attendance',
   live: 'Live',
-  salary: 'Salary',
+  salary: 'Payroll',
   leaderboard: 'Leaderboard',
   rules: 'Rules',
   holidays: 'Holidays',
@@ -100,7 +100,7 @@ const LEVEL_OPTIONS: readonly { value: Level; label: string }[] = [
   { value: 'change', label: 'Change' },
 ];
 
-/** The screens with nothing to change — Dashboard, Live, Salary — offer two levels. */
+/** The screens with nothing to change — Dashboard, Live, Payroll — offer two levels. */
 const REPORT_OPTIONS = LEVEL_OPTIONS.filter((option) => option.value !== 'change');
 
 function levelsOf(account: Delegate | null): Record<DelegateArea, Level> {
@@ -139,18 +139,7 @@ export default function PermissionsPage() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-            Permissions
-          </h1>
-          <p className="mt-1 max-w-2xl text-body text-ink2">
-            Accounts that can use parts of this console. They sign in with their email, a
-            password you set and a code emailed to them. For each screen you choose whether
-            they can only view it or also change things on it — and every change they make
-            is recorded under their own name.
-          </p>
-        </div>
+      <header className="flex justify-end">
         <Button onClick={() => setEditing('new')}>Add an account</Button>
       </header>
 

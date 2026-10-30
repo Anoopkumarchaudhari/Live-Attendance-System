@@ -89,17 +89,6 @@ export default function HolidaysPage() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Holidays
-        </h1>
-        <p className="mt-1 max-w-2xl text-body text-ink2">
-          The days the office is shut. Staff are not marked absent on these, and they
-          count as paid days in salary. Set them before the day arrives — a holiday added
-          afterwards does not change attendance already recorded.
-        </p>
-      </header>
-
       <div className="flex flex-wrap items-end gap-3">
         <label className="min-w-[8rem]">
           <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">

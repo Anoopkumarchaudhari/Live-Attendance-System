@@ -45,6 +45,8 @@ const COMPANY: CompanyRules = {
   overtimeNeedsApproval: true,
   checkoutReminderMinutes: 30,
   requireFacePunch: false,
+  requireLocationPunch: true,
+  requireQrPunch: false,
   geofence: { label: 'HQ', lat: 28.6, lng: 77.2, radiusM: 50, strict: false },
   empIdPrefix: 'EMP',
   empIdStart: 1000,

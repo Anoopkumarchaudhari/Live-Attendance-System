@@ -83,7 +83,7 @@ export function permittedNav<T extends { href: string }>(
  *
  *   - it is a delegate (`permissions` present — an owner has no list);
  *   - the screen is one they may open (the guard refuses the rest anyway);
- *   - the screen has something on it to change — Dashboard, Live and Salary are reports,
+ *   - the screen has something on it to change — Dashboard, Live and Payroll are reports,
  *     and "view only" on a report is noise;
  *   - and it is not on their change list.
  */

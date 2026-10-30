@@ -259,7 +259,17 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
         instanceCount: env.API_INSTANCES,
         ...(redis ? { redis: redis.client } : {}),
       });
-      await ownerRoutes(instance, { rulesCache, companyCache, storage, push, env, cacheBus, live });
+      await ownerRoutes(instance, {
+        rulesCache,
+        companyCache,
+        storage,
+        push,
+        env,
+        cacheBus,
+        live,
+        writeRouter,
+        devices,
+      });
       await subscriptionRoutes(instance, { env });
       await employeeRoutes(instance, { rulesCache, storage, push, env });
       await pushRoutes(instance, { push });

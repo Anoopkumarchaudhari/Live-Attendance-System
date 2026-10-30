@@ -93,13 +93,6 @@ export default function ProfilePage() {
   return (
     <EnterGroup className="space-y-6">
       <EnterItem>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Profile
-        </h1>
-        <p className="mt-1 text-body text-ink3">Your company, on record.</p>
-      </EnterItem>
-
-      <EnterItem>
       <Card title="Company code">
         <p className="text-body text-ink3">
           Share this with your staff so they can join. It cannot be changed.

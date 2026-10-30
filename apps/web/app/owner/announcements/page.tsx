@@ -85,16 +85,7 @@ export default function AnnouncementsPage() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-            Notifications
-          </h1>
-          <p className="mt-1 max-w-2xl text-body text-ink2">
-            What you have told your staff, and who has read it. A notification runs for the days
-            you give it and then comes off the board on its own.
-          </p>
-        </div>
+      <header className="flex justify-end">
         <Button onClick={() => setEditing('new')}>Write a notification</Button>
       </header>
 

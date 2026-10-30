@@ -100,14 +100,16 @@ export const DELEGATE_AREAS = [
  * The areas with something on them a delegate could CHANGE — the ones an owner may grant
  * "View & change" on, rather than "View" alone.
  *
- * Dashboard, Live and Salary are absent because they are reports: nothing on them writes
- * through the owner console. (Live's one button is the owner's own punch, which goes
- * through the staff routes a delegate has no access to; salaries are set from Employees.)
- * Offering "change" on them would be a box that grants nothing.
+ * Dashboard and Salary are absent because they are reports: nothing on them writes
+ * through the owner console (salaries are set from Employees). Offering "change" on
+ * them would be a box that grants nothing. Live is here since 0040: its card scanner
+ * records a punch for whoever's card is held up, and a delegate at the gate needs that
+ * without needing anything else.
  */
 export const DELEGATE_CHANGEABLE_AREAS = [
   'employees',
   'attendance',
+  'live',
   'requests',
   'holidays',
   'announcements',

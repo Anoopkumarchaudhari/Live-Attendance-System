@@ -206,10 +206,32 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
      */
     const rules = rulesForUser(companyRules, tenant.userId);
 
+    /*
+     * CARD SCAN MEANS THE GATE RECORDS IT, NOT THE PHONE (0040). The person's own
+     * Check In button is gone from their screen; this is what makes that a rule rather
+     * than a hidden control. Decided from the cached rules, so it holds during an
+     * outage exactly as the rest of the punch path does.
+     */
+    if (rules.requireQrPunch) {
+      throw new AppError(
+        403,
+        'SCAN_ONLY',
+        'Your attendance is recorded by scanning your ID card at the gate, so there is ' +
+          'nothing to press here. Show your card to whoever is scanning.',
+      );
+    }
+
     // §6.3 — verify BEFORE recording, and always report the measured distance. This
     // comes first because an unreadable fix or a punch outside a strict fence makes
     // the attempt unusable regardless of what the rest of the day looks like.
-    const verdict = verifyPunch(body.coords, rules.geofence);
+    /*
+     * THE FENCE ONLY WHEN LOCATION IS TICKED (0040). With it off the coordinates are
+     * still recorded — an owner reading a disputed day can still see where the phone
+     * was — but nothing is refused or flagged on them.
+     */
+    const verdict = rules.requireLocationPunch
+      ? verifyPunch(body.coords, rules.geofence)
+      : verifyPunch(body.coords, { ...rules.geofence, lat: null, lng: null });
     if (!verdict.ok) {
       throw new AppError(422, verdict.code, geofenceMessage(verdict), {
         distance: verdict.distance === null ? null : Math.round(verdict.distance),

@@ -32,8 +32,8 @@ const NAV: readonly NavItem[] = [
   { href: "/owner/requests", label: "Requests", icon: "requests" },
   { href: "/owner/attendance", label: "Attendance", icon: "attendance" },
   { href: "/owner/live", label: "Live", icon: "live" },
-  { href: "/owner/salary", label: "Salary", icon: "salary" },
-  // After Salary: both read the same month of attendance, and an owner deciding an
+  { href: "/owner/salary", label: "Payroll", icon: "salary" },
+  // After Payroll: both read the same month of attendance, and an owner deciding an
   // award has usually just been looking at what that month cost.
   { href: "/owner/leaderboard", label: "Leaderboard", icon: "leaderboard" },
   { href: "/owner/rules", label: "Rules", icon: "rules" },

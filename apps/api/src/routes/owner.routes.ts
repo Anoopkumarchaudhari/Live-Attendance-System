@@ -36,6 +36,8 @@ import {
   SavedLetterEditRequest,
   SavedLetterRequest,
   Uuid,
+  CardScanRequest,
+  checkMethodProblem,
 } from '@liveattendance/shared';
 
 import { AppError } from '../plugins/errorHandler.plugin.js';
@@ -53,7 +55,23 @@ import {
   replaceSectionOverrides,
 } from '../db/queries/ruleOverrides.queries.js';
 import { writeAudit, diff } from '../services/audit.service.js';
-import { endOfMonth, localDayOfWeek } from '../services/attendance.service.js';
+import {
+  endOfMonth,
+  localDayOfWeek,
+  localMinutes,
+  parseHhMm,
+} from '../services/attendance.service.js';
+import { byUser } from '../plugins/rateLimit.plugin.js';
+import {
+  geofenceMessage,
+  verifyPunch,
+  type GeofenceRules,
+  type GeofenceVerdict,
+} from '../services/geo.service.js';
+import { mergePunches, nextScanDirection } from '../services/scan.service.js';
+import type { WriteRouter } from '../offline/writeRouter.js';
+import type { PunchRecordPayload } from '../offline/intents.js';
+import type { Devices } from '../services/device.service.js';
 import { hashPassword } from '../services/crypto.service.js';
 import {
   ROSTER_PAY_AREAS,
@@ -78,6 +96,11 @@ import {
   fetchPayrollComposition,
   fetchTileMembers,
   type TileKey,
+  fetchNow,
+  fetchNeedsYou,
+  fetchArrivals,
+  fetchDepartments,
+  fetchPayrollNet,
 } from '../db/queries/dashboard.queries.js';
 import {
   AlreadyDecidedError,
@@ -312,6 +335,10 @@ interface Options {
   live: LivePublisher;
   /** For PHOTO_RETENTION_DAYS — the one place that decides what "expired" means. */
   env: Env;
+  /** The card scanner records a punch the same way the punch route does (0040). */
+  writeRouter: WriteRouter;
+  /** Which device held the scanner — the signed cookie, as on a punch. */
+  devices: Devices;
 }
 
 /**
@@ -322,7 +349,8 @@ interface Options {
  * authorisation layer on top of it, and both are load-bearing.
  */
 export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { rulesCache, companyCache, storage, push, env, cacheBus, live } = opts;
+  const { rulesCache, companyCache, storage, push, env, cacheBus, live, writeRouter, devices } =
+    opts;
   const owner = { preHandler: fastify.requireOwner };
 
   /**
@@ -459,10 +487,21 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       throw new AppError(400, 'BAD_PERIOD', 'The start date must not be after the end date.');
     }
 
+    /*
+     * MONEY IS DECIDED HERE, NOT IN THE BROWSER. A delegate without the Payroll area
+     * gets no payout, no composition and no net — the fields are null or empty in the
+     * response, so there is nothing for a stylesheet to hide badly. An owner, who has
+     * no permission list, always may.
+     */
+    const money = !tenant.permissions || tenant.permissions.includes('salary');
+
     return fastify.withTenant(tenant, async (client) => {
       // The calendar needs the owner's week-off rule: a Sunday is a week-off because
       // the RULES say so, not because an attendance row exists for it.
       const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
+      const weekOffDays = rules?.weekOffDays ?? [];
+      const fromPeriod = from.slice(0, 7);
+      const toPeriod = to.slice(0, 7);
 
       return {
         today,
@@ -470,15 +509,31 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         // one. Every timezone literal in the system comes from this column.
         timezone: company.timezone,
         period: { from, to },
-        weekOffDays: rules?.weekOffDays ?? [],
-        kpis: await fetchKpis(client, from, to, today),
+        weekOffDays,
+        money,
+        /** The shift's start, 'HH:MM' local — the marker on the arrivals curve. */
+        workdayStart: rules?.workdayStart ?? null,
+        kpis: await fetchKpis(client, from, to, today, money),
+        now: await fetchNow(client, today),
+        needsYou: await fetchNeedsYou(client, today, money),
+        // Only a single day has an hour-by-hour shape; a month is drawn as a trend.
+        arrivals:
+          from === to
+            ? await fetchArrivals(
+                client,
+                from,
+                company.timezone,
+                rules?.workdayStart ?? null,
+                from === today,
+              )
+            : null,
         attendanceMix: await fetchAttendanceMix(client, from, to),
-        payrollComposition: await fetchPayrollComposition(
-          client,
-          from.slice(0, 7),
-          to.slice(0, 7),
-        ),
-        calendar: await fetchCalendar(client, from, to, rules?.weekOffDays ?? []),
+        payrollComposition: money
+          ? await fetchPayrollComposition(client, fromPeriod, toPeriod)
+          : [],
+        payroll: money ? await fetchPayrollNet(client, fromPeriod, toPeriod) : null,
+        departments: await fetchDepartments(client, from, to, today),
+        calendar: await fetchCalendar(client, from, to, weekOffDays),
       };
     });
   });
@@ -589,6 +644,160 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       const photos = Number(rows[0]?.photos ?? 0);
 
       return { joins, leave, photos, total: joins + leave + photos };
+    });
+  });
+
+  /**
+   * §8.4 — the ID card. Everything one card prints, in one response: the person, the
+   * company's name, logo and address, and the signatory the letters already keep. Three
+   * signed links, five minutes each, as every photo here is. Grantable with the
+   * Employees area; a removed person has no card, and an id that is not one is 404 too.
+   */
+  /**
+   * The company half of every ID card — name, logo, address and the signatory — once,
+   * for a whole grid of cards. The grid composes each face from the roster row it
+   * already holds plus this, so showing a hundred cards is one request here and none
+   * per person.
+   */
+  fastify.get('/owner/employees/card-context', owner, async (req) => {
+    const { tenant, company } = context(req);
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{
+        name: string;
+        company_code: string;
+        logo_key: string | null;
+        address_line1: string | null;
+        address_line2: string | null;
+        address_city: string | null;
+        address_state: string | null;
+        address_pincode: string | null;
+      }>(
+        `SELECT name, company_code, logo_key, address_line1, address_line2, address_city,
+                address_state, address_pincode
+           FROM companies
+          WHERE id = $1`,
+        [company.id],
+      );
+      const row = rows[0];
+      if (!row) throw new AppError(404, 'NOT_FOUND', 'Company not found.');
+
+      const signing = await fetchLetterSigning(client).catch(() => ({
+        signatureKey: null,
+        stampKey: null,
+        signatoryName: null,
+        signatoryTitle: null,
+      }));
+      const [logoUrl, signatureUrl] = await Promise.all([
+        row.logo_key ? signPhoto(req, row.logo_key) : null,
+        signing.signatureKey ? signPhoto(req, signing.signatureKey) : null,
+      ]);
+
+      return {
+        company: {
+          name: row.name,
+          companyCode: row.company_code,
+          logoUrl,
+          address: {
+            line1: row.address_line1,
+            line2: row.address_line2,
+            city: row.address_city,
+            state: row.address_state,
+            pincode: row.address_pincode,
+          },
+        },
+        signing: {
+          signatoryName: signing.signatoryName,
+          signatoryTitle: signing.signatoryTitle,
+          signatureUrl,
+        },
+      };
+    });
+  });
+
+  fastify.get('/owner/employees/:id/card', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!UUID.test(id)) throw new AppError(404, 'NOT_FOUND', 'That person is not on the roster.');
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{
+        id: string;
+        name: string;
+        employee_code: string | null;
+        department: string | null;
+        email: string;
+        phone: string | null;
+        joining_date: string | null;
+        status: string;
+        photo_key: string | null;
+        company_name: string;
+        company_code: string;
+        logo_key: string | null;
+        address_line1: string | null;
+        address_line2: string | null;
+        address_city: string | null;
+        address_state: string | null;
+        address_pincode: string | null;
+      }>(
+        `SELECT u.id, u.name, u.employee_code, u.department, u.email, u.phone,
+                u.joining_date::text AS joining_date, u.status, u.photo_key,
+                c.name AS company_name, c.company_code, c.logo_key,
+                c.address_line1, c.address_line2, c.address_city, c.address_state,
+                c.address_pincode
+           FROM users u
+           JOIN companies c ON c.id = u.company_id
+          WHERE u.id = $1 AND u.status IN ('approved', 'inactive')`,
+        [id],
+      );
+      const row = rows[0];
+      if (!row) throw new AppError(404, 'NOT_FOUND', 'That person is not on the roster.');
+
+      // The signatory is the letters' — a delegate may not be allowed to read it, and a
+      // card without a signature is still a card.
+      const signing = await fetchLetterSigning(client).catch(() => ({
+        signatureKey: null,
+        stampKey: null,
+        signatoryName: null,
+        signatoryTitle: null,
+      }));
+
+      const [photoUrl, logoUrl, signatureUrl] = await Promise.all([
+        row.photo_key ? signPhoto(req, row.photo_key) : null,
+        row.logo_key ? signPhoto(req, row.logo_key) : null,
+        signing.signatureKey ? signPhoto(req, signing.signatureKey) : null,
+      ]);
+
+      return {
+        employee: {
+          id: row.id,
+          name: row.name,
+          employeeCode: row.employee_code,
+          department: row.department,
+          email: row.email,
+          phone: row.phone,
+          joiningDate: row.joining_date,
+          status: row.status,
+          photoUrl,
+        },
+        company: {
+          name: row.company_name,
+          companyCode: row.company_code,
+          logoUrl,
+          address: {
+            line1: row.address_line1,
+            line2: row.address_line2,
+            city: row.address_city,
+            state: row.address_state,
+            pincode: row.address_pincode,
+          },
+        },
+        signing: {
+          signatoryName: signing.signatoryName,
+          signatoryTitle: signing.signatoryTitle,
+          signatureUrl,
+        },
+      };
     });
   });
 
@@ -3788,6 +3997,256 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   // -------------------------------------------------------------------------
   // §8.7 Rules
   // -------------------------------------------------------------------------
+  /**
+   * A CARD HELD UP TO THE CONSOLE'S CAMERA (0040) — attendance recorded for the person
+   * whose card it is, by whoever is holding the scanner.
+   *
+   * WHAT IT IS AND IS NOT. It is the gate's punch: one row in `punches` with
+   * `source = 'scan'`, judged by the SCANNED PERSON'S rules — their fence, their cutoff
+   * — and recorded through the same durable path as a phone punch. It is not a face
+   * check: a card can be lent, and the owner who chose Card scan chose that trade in
+   * the Rules screen, where it is spelled out. What it adds over a password is a thing
+   * that has to be physically present at the gate, and a scanner whose location is
+   * checked when the rules ask.
+   *
+   * WHO MAY SCAN. The owner, or a delegate with change access to Live — it writes, so
+   * view alone is refused. The audit row names them (action 'attendance.scan').
+   *
+   * WHICH WAY. Decided here from the day so far — PostgreSQL plus this process's
+   * un-flushed mirror — so a card held up for three seconds is one check-in, not a
+   * check-in and a check-out. A closed day takes nothing more; see scan.service.ts.
+   *
+   * ONLINE ONLY, by nature: the scanner is the console. So the server's clock is the
+   * punch time, and a scan that cannot reach the server is told so rather than queued.
+   */
+  const SCAN_LIMIT = byUser(60, 60_000);
+
+  /** The scanner's fix against the fence, when the person's rules ask for it. */
+  function scannerLocation(
+    coords: { lat: number; lng: number; accuracy: number } | null | undefined,
+    rules: { requireLocationPunch: boolean; geofence: GeofenceRules },
+  ): Extract<GeofenceVerdict, { ok: true }> {
+    const unfenced: Extract<GeofenceVerdict, { ok: true }> = {
+      ok: true,
+      flagged: false,
+      distance: null,
+      accuracy: coords?.accuracy ?? 0,
+      radius: rules.geofence.radiusM,
+    };
+    if (!rules.requireLocationPunch || rules.geofence.lat === null) return unfenced;
+    if (!coords) {
+      throw new AppError(
+        428,
+        'LOCATION_REQUIRED',
+        'This company checks where the scanner is. Allow location on this device and ' +
+          'scan the card again.',
+      );
+    }
+    const verdict = verifyPunch(coords, rules.geofence);
+    if (!verdict.ok) {
+      throw new AppError(422, verdict.code, geofenceMessage(verdict), {
+        distance: verdict.distance === null ? null : Math.round(verdict.distance),
+        accuracy: Math.round(verdict.accuracy),
+        radius: verdict.radius,
+      });
+    }
+    return verdict;
+  }
+
+  fastify.post(
+    '/owner/live/scan',
+    { ...owner, config: { rateLimit: SCAN_LIMIT } },
+    async (req, reply) => {
+      const { tenant, company } = context(req);
+      const body = CardScanRequest.parse(req.body);
+
+      // The server's clock — see the header. The work date follows from it (§6.4).
+      const punchedAt = new Date();
+      const workDate = localDateFor(company.timezone, punchedAt);
+
+      const companyRules = await fastify.withTenant(tenant, (client) =>
+        loadRules(client, rulesCache, tenant.companyId, company.timezone),
+      );
+      if (!companyRules) {
+        throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+      }
+      // THEIRS: the scanned person's fence and cutoff, not the owner's and not the default.
+      const rules = rulesForUser(companyRules, body.employeeId);
+
+      if (!rules.requireQrPunch) {
+        throw new AppError(
+          409,
+          'SCAN_NOT_ENABLED',
+          'Card scanning is off for this person. Turn on Card scan under Rules → ' +
+            'Attendance check — for everyone, or for a group they are in.',
+        );
+      }
+
+      const found = await fastify.withTenant(tenant, async (client) => {
+        const { rows } = await client.query<{
+          id: string;
+          name: string;
+          employee_code: string | null;
+          photo_key: string | null;
+          role: string;
+        }>(
+          `SELECT id, name, employee_code, photo_key, role
+             FROM users
+            WHERE id = $1 AND status = 'approved'`,
+          [body.employeeId],
+        );
+        const person = rows[0];
+        if (!person) return null;
+        const { rows: recorded } = await client.query<{
+          punch_type: 'in' | 'out';
+          punched_at: Date;
+          client_event_id: string;
+        }>(
+          `SELECT p.punch_type, p.punched_at, p.client_event_id
+             FROM punches p
+             JOIN attendance a ON a.id = p.attendance_id
+            WHERE a.user_id = $1 AND a.work_date = $2`,
+          [person.id, workDate],
+        );
+        return { person, recorded };
+      });
+      if (!found) {
+        throw new AppError(
+          404,
+          'NOT_ON_ROSTER',
+          'That card is not for anyone on this roster. It may be from another company, ' +
+            'or for somebody who has left.',
+        );
+      }
+      const { person, recorded } = found;
+
+      const verdict = scannerLocation(body.coords, rules);
+
+      const punches = mergePunches(
+        recorded.map((p) => ({
+          punchType: p.punch_type,
+          punchedAt: new Date(p.punched_at).toISOString(),
+          clientEventId: p.client_event_id,
+        })),
+        writeRouter.mirroredPunches(tenant.companyId, person.id, workDate),
+      );
+      const decision = nextScanDirection(punches, punchedAt);
+      if (!decision.ok) {
+        const at = new Intl.DateTimeFormat('en-IN', {
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true,
+          timeZone: company.timezone,
+        }).format(new Date(decision.lastAt));
+        throw new AppError(
+          409,
+          decision.code,
+          decision.code === 'SCANNED_JUST_NOW'
+            ? `${person.name} was scanned a moment ago, at ${at}. Nothing more was recorded.`
+            : `${person.name} already checked out at ${at}. Attendance is one check in and ` +
+                'one check out a day, so there is nothing more to record today.',
+          { lastAt: decision.lastAt },
+        );
+      }
+      const punchType = decision.punchType;
+
+      /*
+       * A LATE ARRIVAL AT THE GATE IS RECORDED AS IT IS. The phone asks the person why
+       * before it checks them in; a scanner cannot, and holding up the queue for a
+       * sentence typed by somebody else is not the answer. So the punch lands, the day
+       * derives to a half day exactly as it would, and the scanner says so out loud.
+       */
+      let late: { halfDayAfter: string; lateByMinutes: number } | null = null;
+      if (punchType === 'in') {
+        const arrival = localMinutes(punchedAt, rules.timezone);
+        const cutoff = parseHhMm(rules.halfDayAfter);
+        if (arrival > cutoff) {
+          late = { halfDayAfter: rules.halfDayAfter, lateByMinutes: arrival - cutoff };
+        }
+      }
+
+      const payload: PunchRecordPayload = {
+        userId: person.id,
+        workDate,
+        punchType,
+        punchedAt: punchedAt.toISOString(),
+        // The scanner's position, kept for the record whether or not it was checked.
+        lat: body.coords?.lat ?? null,
+        lng: body.coords?.lng ?? null,
+        accuracyM: body.coords?.accuracy ?? null,
+        distanceM: verdict.distance === null ? null : Number(verdict.distance.toFixed(2)),
+        flagged: verdict.flagged,
+        photoKey: null,
+        photoExpiresAt: null,
+        deviceHash: devices.identify(req, reply),
+        // No face was involved, and the row says so — NULL, never true.
+        faceSimilarity: null,
+        faceVerified: null,
+        faceDescriptorHash: null,
+        faceLiveness: null,
+        faceAntispoof: null,
+        lateReason: null,
+        source: 'scan',
+        clientEventId: body.clientEventId,
+        rulesSnapshot: toRulesSnapshot(rules),
+      };
+
+      // Durable before this returns — SQLite first, PostgreSQL second, as every punch.
+      const result = writeRouter.enqueuePunch(
+        { companyId: tenant.companyId, userId: person.id, role: person.role },
+        payload,
+      );
+
+      if (!result.duplicate) {
+        // Who held the scanner — under the delegate's own name when it was one.
+        const who = await actor(req);
+        await fastify.withTenant(tenant, (client) =>
+          writeAudit(client, tenant.companyId, {
+            actorId: who.id,
+            actorName: who.name,
+            actorRole: 'owner',
+            action: 'attendance.scan',
+            entity: 'user',
+            entityId: person.id,
+            after: {
+              punchType,
+              punchedAt: payload.punchedAt,
+              workDate,
+              clientEventId: body.clientEventId,
+              flagged: verdict.flagged,
+            },
+            ip: who.ip,
+            userAgent: who.userAgent,
+          }),
+        );
+        // The other consoles with Live open, and the person's own phone.
+        live.publish({ companyId: tenant.companyId, to: 'owner', topic: 'attendance' });
+        live.publish({ companyId: tenant.companyId, to: [person.id], topic: 'attendance' });
+      }
+
+      return reply.status(201).send({
+        accepted: true,
+        duplicate: result.duplicate,
+        queued: !result.synced,
+        employee: {
+          id: person.id,
+          name: person.name,
+          employeeCode: person.employee_code,
+          photoUrl: person.photo_key ? await signPhoto(req, person.photo_key) : null,
+        },
+        punchType,
+        punchedAt: payload.punchedAt,
+        workDate,
+        late,
+        geofence: {
+          flagged: verdict.flagged,
+          distance: verdict.distance === null ? null : Math.round(verdict.distance),
+          radius: verdict.radius,
+        },
+      });
+    },
+  );
+
   fastify.get('/owner/rules', owner, async (req) => {
     const { tenant, company } = context(req);
     const rules = await fastify.withTenant(tenant, (client) =>
@@ -3810,6 +4269,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
        * since it is the same person doing the reissuing.
        */
       employeeIdLocked: rules.empIdNext > rules.empIdStart + 1,
+      /**
+       * Whether ANYBODY here is recorded by card scan — the default or any group — so
+       * the Live page knows to offer the scanner. The scan route decides per person.
+       */
+      cardScanning:
+        rules.requireQrPunch ||
+        rules.overrides.some((o) => o.section === 'check' && o.values.requireQrPunch),
     };
   });
 
@@ -3840,7 +4306,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       const SNAPSHOT = `SELECT week_off_days, workday_start::text, half_day_after::text,
                 absent_after::text, min_full_day_minutes, min_half_day_minutes,
                 geofence_label, geofence_lat, geofence_lng, geofence_radius_m,
-                geofence_strict, require_face_punch, emp_id_prefix, emp_id_start,
+                geofence_strict, require_face_punch, require_location_punch,
+                require_qr_punch, emp_id_prefix, emp_id_start,
                 default_pf_percent, default_allowance, paid_leave_per_month,
                 night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,
                 overtime_needs_approval, checkout_reminder_minutes
@@ -3849,6 +4316,29 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       const { rows: before } = await client.query(SNAPSHOT);
       const previous = before[0];
       if (!previous) throw new AppError(500, 'RULES_MISSING', 'No attendance rules configured.');
+
+      /**
+       * THE THREE TICKS, JUDGED TOGETHER (0040): what was sent laid over what is stored.
+       * The CHECK constraint would refuse the same thing, as a 23514 with no sentence;
+       * this says which rule, in the owner's words, before anything is written.
+       */
+      if (
+        body.requireFacePunch !== undefined ||
+        body.requireLocationPunch !== undefined ||
+        body.requireQrPunch !== undefined
+      ) {
+        const stored = previous as {
+          require_face_punch: boolean;
+          require_location_punch: boolean;
+          require_qr_punch: boolean;
+        };
+        const problem = checkMethodProblem({
+          requireFacePunch: body.requireFacePunch ?? stored.require_face_punch,
+          requireLocationPunch: body.requireLocationPunch ?? stored.require_location_punch,
+          requireQrPunch: body.requireQrPunch ?? stored.require_qr_punch,
+        });
+        if (problem) throw new AppError(400, 'CHECK_METHOD_INVALID', problem);
+      }
 
       /**
        * §8.7 rule 5 — the ID scheme is editable only until an EMPLOYEE holds a code.
@@ -3889,6 +4379,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
             geofence_radius_m    = COALESCE($10, geofence_radius_m),
             geofence_strict      = COALESCE($11, geofence_strict),
             require_face_punch   = COALESCE($19, require_face_punch),
+            require_location_punch = COALESCE($25::boolean, require_location_punch),
+            require_qr_punch       = COALESCE($26::boolean, require_qr_punch),
             default_pf_percent   = COALESCE($12, default_pf_percent),
             default_allowance    = COALESCE($13, default_allowance),
             paid_leave_per_month = COALESCE($14, paid_leave_per_month),
@@ -3935,6 +4427,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           body.overtimeCapMinutes ?? null,
           body.overtimeNeedsApproval ?? null,
           body.checkoutReminderMinutes ?? null,
+          body.requireLocationPunch ?? null,
+          body.requireQrPunch ?? null,
         ],
       );
       if ((rowCount ?? 0) === 0) throw new AppError(500, 'RULES_MISSING', 'No rules row updated.');

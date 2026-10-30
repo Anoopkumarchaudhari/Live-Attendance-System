@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
+import { Chevron } from "../ui/Dropdown";
 
 /**
  * Whose rows to show — all of them, or any number of people's.
@@ -32,8 +33,10 @@ export interface FilterableEmployee {
   employeeCode: string | null;
 }
 
+/* The border colour is applied at the trigger, where it depends on whether the list is
+   open — the same two states the period and group-by dropdowns draw. */
 const field =
-  "mt-1 flex h-11 w-full items-center justify-between gap-2 rounded-ctl border border-line bg-surface px-3 text-left text-body text-ink disabled:text-ink3";
+  "mt-1 flex h-11 w-full items-center justify-between gap-2 rounded-ctl border bg-surface px-3 text-left text-body text-ink transition-colors duration-micro disabled:text-ink3";
 const labelText =
   "block font-mono text-label uppercase tracking-[0.08em] text-ink3";
 const option =
@@ -112,7 +115,7 @@ export function EmployeeFilter({
         : `${selected.size} ${selected.size === 1 ? "employee" : "employees"}`;
 
   return (
-    <div ref={wrap} className="relative min-w-[12rem]">
+    <div ref={wrap} className="relative min-w-[11rem]">
       <span id={labelId} className={labelText}>
         Employee
       </span>
@@ -129,12 +132,10 @@ export function EmployeeFilter({
         aria-expanded={open}
         aria-controls={panelId}
         onClick={() => setOpen((was) => !was)}
-        className={field}
+        className={`${field} ${open ? "border-brand" : "border-line hover:border-brand-sub/60"}`}
       >
         <span className="min-w-0 truncate">{summary}</span>
-        <span aria-hidden="true" className="text-[10px] text-ink3">
-          {open ? "▴" : "▾"}
-        </span>
+        <Chevron open={open} />
       </button>
 
       {open && (

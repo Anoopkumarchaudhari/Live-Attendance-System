@@ -366,15 +366,6 @@ export default function RequestsPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Requests
-        </h1>
-        <p className="mt-1 text-body text-ink3">
-          People waiting on you. Nobody is blocked once these are cleared.
-        </p>
-      </div>
-
       {/* Decisions report through the alert dialog, so a failure interrupts rather
           than appearing in a banner above a list the owner has already scrolled past. */}
 
@@ -614,7 +605,7 @@ export default function RequestsPage() {
                     {/*
                       PAID OR UNPAID, on the row. It is the one fact about a leave day
                       that reaches the payslip, and the history used to leave it out —
-                      so "was that Thursday paid?" meant opening Salary to find out.
+                      so "was that Thursday paid?" meant opening Payroll to find out.
                     */}
                     <p className="mt-1 font-mono text-label uppercase tracking-[0.08em] text-ink3">
                       {LEAVE_TYPE[request.leaveType] ?? `${request.leaveType} leave`}

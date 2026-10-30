@@ -20,6 +20,32 @@ import {
 } from "../../components/console/MonthCalendar";
 import { Drawer } from "../../components/ui/Drawer";
 import { Segmented } from "../../components/ui/Segmented";
+import { Dropdown } from "../../components/ui/Dropdown";
+import {
+  PeriodFilter,
+  monthPeriod,
+  type Period,
+} from "../../components/console/PeriodFilter";
+import { GroupByFilter } from "../../components/console/GroupByFilter";
+import { EmployeeFilter } from "../../components/console/EmployeeFilter";
+import { StatusFilter } from "../../components/console/StatusFilter";
+import { OvertimeFilter } from "../../components/console/OvertimeFilter";
+import { DownloadMenu } from "../../components/console/DownloadMenu";
+import { EmptyRoster, NowSheet, NowSheetSkeleton } from "../../components/console/dashboard/NowSheet";
+import { NeedsYou } from "../../components/console/dashboard/NeedsYou";
+import { DepartmentsCard } from "../../components/console/dashboard/DepartmentsCard";
+import { YearCalendar } from "../../components/console/dashboard/YearCalendar";
+import { DaySheet } from "../../components/console/dashboard/DaySheet";
+import {
+  EmployeeCardBack,
+  EmployeeCardFront,
+  FitFace,
+  type CardData,
+} from "../../components/console/EmployeeCard";
+import { EmployeeCardGrid } from "../../components/console/EmployeeCardGrid";
+import { ScanOnlyCard } from "../../components/attendance/ScanOnlyCard";
+import { ScanOutcomeList } from "../../components/attendance/CardScanner";
+import type { GroupBy } from "../../lib/attendanceGroups";
 import { ToastProvider, useToast } from "../../components/ui/Toast";
 import { AlertProvider } from "../../components/ui/AlertDialog";
 import {
@@ -337,6 +363,68 @@ const CALENDAR: CalendarDay[] = Array.from({ length: 28 }, (_, i) => {
   };
 });
 
+/** A signature for the card alone: a squiggle, so the slot is not empty. */
+const CARD_SIGNATURE =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><path d="M6 30c12-18 20-22 24-14s-2 18 6 12 14-20 22-14 2 16 10 8 16-14 24-8 10 10 22 2" fill="none" stroke="#16191c" stroke-width="2" stroke-linecap="round"/></svg>',
+  );
+
+const CARD_COMPANY: CardData["company"] = {
+  name: "TechNova Solutions",
+  companyCode: "TN0001",
+  logoUrl: "/icon.png",
+  address: { line1: "123 Business Park", line2: "Sector 62", city: "Noida", state: "Uttar Pradesh", pincode: "201309" },
+};
+
+const CARD_COMPLETE: CardData = {
+  employee: {
+    id: "u1",
+    name: "Anoop Kumar",
+    employeeCode: "TN00123",
+    department: "Software Engineer",
+    email: "anoop.kumar@technova.com",
+    phone: "+91 98765 43210",
+    joiningDate: "2024-01-15",
+    status: "approved",
+    photoUrl: "/icon.png",
+  },
+  company: CARD_COMPANY,
+  signing: { signatoryName: "Priya Singh", signatoryTitle: "HR Manager", signatureUrl: CARD_SIGNATURE },
+};
+
+const CARD_BARE: CardData = {
+  employee: {
+    id: "u2",
+    name: "Himanshu Verma",
+    employeeCode: "TN00124",
+    department: "Floor",
+    email: "himanshu@technova.com",
+    phone: null,
+    joiningDate: "2025-06-02",
+    status: "approved",
+    photoUrl: null,
+  },
+  company: { ...CARD_COMPANY, logoUrl: null },
+  signing: { signatoryName: null, signatoryTitle: null, signatureUrl: null },
+};
+
+const CARD_LONG: CardData = {
+  employee: {
+    id: "u3",
+    name: "Venkatanarasimharajuvaripeta Subramaniam",
+    employeeCode: null,
+    department: null,
+    email: "v.subramaniam@technova.com",
+    phone: "+91 91234 56789",
+    joiningDate: null,
+    status: "approved",
+    photoUrl: null,
+  },
+  company: CARD_COMPANY,
+  signing: { signatoryName: "Priya Singh", signatoryTitle: null, signatureUrl: CARD_SIGNATURE },
+};
+
 /** The gallery's fixed "today", so the calendar shows one and three days still to come. */
 const CALENDAR_TODAY = "2026-03-24";
 
@@ -398,6 +486,12 @@ export function PreviewClient() {
 function Gallery() {
   const [drawer, setDrawer] = useState(false);
   const [range, setRange] = useState<"today" | "week" | "month">("week");
+  const [sort, setSort] = useState<"name" | "code" | "department">("name");
+  const [period, setPeriod] = useState<Period>(() => monthPeriod("2026-08"));
+  const [groupBy, setGroupBy] = useState<GroupBy>("none");
+  const [employees, setEmployees] = useState<Set<string>>(() => new Set());
+  const [statuses, setStatuses] = useState<Set<string>>(() => new Set());
+  const [overtime, setOvertime] = useState(false);
   const [evidence, setEvidence] = useState<DayEvidence | null>(null);
   const [letterDesign, setLetterDesign] = useState(1);
   const toast = useToast();
@@ -516,14 +610,55 @@ function Gallery() {
       </Section>
 
       <Section title="§4.6 — Buttons">
-        <div className="flex flex-wrap items-center gap-3">
-          <Button variant="primary">Primary</Button>
-          <Button variant="secondary">Secondary</Button>
-          <Button variant="checkin">Check in</Button>
-          <Button variant="checkout">Check out</Button>
-          <Button variant="leave">Reject</Button>
-          <Button variant="warn">Deactivate</Button>
-          <Button variant="success">Approve</Button>
+        {/*
+         * Every variant in every state. Rest, hover and pressed are the real rules —
+         * `.is-hover` and `.is-active` mirror the pointer states so forty buttons can
+         * show them at once — and disabled is the real attribute.
+         */}
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-label text-ink3">
+            <thead>
+              <tr className="font-mono uppercase tracking-[0.08em]">
+                <th className="py-2 pr-4 text-left font-medium">Variant</th>
+                <th className="py-2 pr-4 text-left font-medium">Rest</th>
+                <th className="py-2 pr-4 text-left font-medium">Hover</th>
+                <th className="py-2 pr-4 text-left font-medium">Pressed</th>
+                <th className="py-2 text-left font-medium">Disabled</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {(
+                [
+                  ["Primary", "btn-primary"],
+                  ["Secondary", "btn-secondary"],
+                  ["Ghost", "btn-ghost"],
+                  ["Accent", "btn-accent"],
+                  ["Check in", "btn-checkin"],
+                  ["Check out", "btn-checkout"],
+                  ["Reject", "btn-danger"],
+                  ["Deactivate", "btn-warn"],
+                  ["Approve", "btn-success"],
+                ] as const
+              ).map(([label, variant]) => (
+                <tr key={variant}>
+                  <td className="py-3 pr-4 font-mono text-ink2">{variant}</td>
+                  <td className="py-3 pr-4"><button type="button" className={`btn ${variant}`}>{label}</button></td>
+                  <td className="py-3 pr-4"><button type="button" className={`btn ${variant} is-hover`}>{label}</button></td>
+                  <td className="py-3 pr-4"><button type="button" className={`btn ${variant} is-active`}>{label}</button></td>
+                  <td className="py-3"><button type="button" className={`btn ${variant}`} disabled>{label}</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div className="mt-4 flex flex-wrap items-center gap-3 rounded-card bg-nav p-4">
+          <button type="button" className="btn btn-ghost btn-on-fill">Ghost on the band</button>
+          <button type="button" className="btn btn-ghost btn-on-fill is-hover">Hovered</button>
+          <button type="button" className="btn btn-back">Back</button>
+        </div>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Button variant="primary" size="sm">Small</Button>
+          <Button variant="primary" size="lg">Large</Button>
           <Button
             variant="primary"
             disabled
@@ -555,6 +690,287 @@ function Gallery() {
           announces &quot;2 of 3&quot;. The indicator translates; the row never
           repaints.
         </p>
+      </Section>
+
+      <Section title="§4.6 — Dropdown">
+        <div className="flex flex-wrap items-end gap-3">
+          <Dropdown
+            label="Sort by"
+            value={sort}
+            onChange={setSort}
+            className="min-w-[10rem]"
+            options={[
+              { value: "name", label: "Name", hint: "A to Z." },
+              { value: "code", label: "Employee code", hint: "Lowest first." },
+              { value: "department", label: "Department", hint: "Grouped, then by name." },
+            ]}
+          />
+          <Dropdown
+            label="Disabled"
+            value="name"
+            onChange={() => undefined}
+            disabled
+            className="min-w-[10rem]"
+            options={[{ value: "name", label: "Name" }]}
+          />
+        </div>
+        <p className="mt-2 text-label text-ink3">
+          A listbox popup: focus moves into the list, arrows and type-ahead move the
+          highlight, Enter chooses, Escape returns focus to the trigger. The current
+          choice carries the tick; the highlighted row is the raised surface.
+        </p>
+
+        <h3 className="mb-2 mt-6 text-h2 text-brand-ink">The period filter</h3>
+        <PeriodFilter
+          period={period}
+          onChange={setPeriod}
+          today="2026-08-24"
+          actions={
+            <>
+              <EmployeeFilter
+                employees={[
+                  { id: "u1", name: "Jayant Bhola", employeeCode: "EMP1000" },
+                  { id: "u2", name: "Anoop Kumar", employeeCode: "EMP1001" },
+                  { id: "u3", name: "Himanshu Verma", employeeCode: null },
+                ]}
+                selected={employees}
+                onChange={setEmployees}
+              />
+              <StatusFilter
+                selected={statuses}
+                onChange={setStatuses}
+                counts={{ present: 34, half_day: 12, absent: 93, leave: 1, weekend: 0, holiday: 0 }}
+              />
+              <OvertimeFilter active={overtime} onChange={setOvertime} count={0} />
+              <GroupByFilter value={groupBy} onChange={setGroupBy} />
+              <div className="hidden lg:block lg:ml-auto">
+                <DownloadMenu
+                  label="Download 4 records"
+                  options={[
+                    { key: "excel", label: "Excel (CSV)", hint: "Opens in Excel or Sheets.", onSelect: () => undefined },
+                    { key: "pdf", label: "PDF", hint: "A sheet to file or hand over.", onSelect: () => undefined },
+                  ]}
+                />
+              </div>
+            </>
+          }
+        />
+        <p className="mt-2 text-label text-ink3">
+          The attendance toolbar as one row: Day, Month, Year or Custom with the field for
+          that mode, then who, which kinds of day, which also ran long, and how to arrange
+          them. Day and Extra are tick-box lists with a count on every row; empty means
+          all. Showing <span className="tnum">{period.from}</span> to{" "}
+          <span className="tnum">{period.to}</span>.
+        </p>
+      </Section>
+
+      <Section title="§8.4 — Employee card">
+        <p className="mb-4 max-w-3xl text-label text-ink3">
+          CR80 (54 × 85.6 mm), both faces, fitted to the column; the print sheet draws
+          them at true size with crop marks. Left: everything on file. Middle: no photo,
+          no signature, no logo. Right: a long name and no department.
+        </p>
+        <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
+          {(
+            [
+              ["complete", CARD_COMPLETE],
+              ["bare", CARD_BARE],
+              ["long", CARD_LONG],
+            ] as const
+          ).map(([key, card]) => (
+            <div key={key} className="space-y-4">
+              <FitFace className="rounded-card shadow-card">
+                <EmployeeCardFront data={card} />
+              </FitFace>
+              <FitFace className="rounded-card shadow-card">
+                <EmployeeCardBack data={card} />
+              </FitFace>
+            </div>
+          ))}
+        </div>
+
+        <h3 className="mb-2 mt-8 text-h2 text-brand-ink">The card grid</h3>
+        <p className="mb-4 max-w-3xl text-label text-ink3">
+          The roster as cards: tick to select, Flip to turn one over, and download the
+          ticked ones as one sheet. The first is ticked and the second is turned.
+        </p>
+        <EmployeeCardGrid
+          employees={[CARD_COMPLETE, CARD_BARE, CARD_LONG].map((card) => card.employee)}
+          context={{ company: CARD_COMPANY, signing: CARD_COMPLETE.signing }}
+          error={null}
+          onRetry={() => undefined}
+          initialSelected={["u1"]}
+          initialFlipped={["u2"]}
+        />
+      </Section>
+
+      <Section title="§8.8 — Card scan">
+        <p className="mb-4 max-w-3xl text-label text-ink3">
+          What somebody on card scan sees instead of a punch button, and what the gate sees
+          as cards go by: the latest scan large, the ones before it as a list.
+        </p>
+        <div className="grid gap-4 lg:grid-cols-3">
+          <ScanOnlyCard liveStatus="not_started" firstIn={null} lastOut={null} workedMinutes={0} timezone={Intl.DateTimeFormat().resolvedOptions().timeZone} />
+          <ScanOnlyCard
+            liveStatus="live"
+            firstIn={new Date("2026-03-24T03:31:00Z")}
+            lastOut={null}
+            workedMinutes={192}
+            timezone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+          />
+          <ScanOnlyCard
+            liveStatus="checked_out"
+            firstIn={new Date("2026-03-24T03:31:00Z")}
+            lastOut={new Date("2026-03-24T12:33:00Z")}
+            workedMinutes={522}
+            timezone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+          />
+        </div>
+        <div className="mt-6 max-w-md rounded-card border border-line bg-surface p-4">
+          <ScanOutcomeList
+            timezone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+            onAllowLocation={() => undefined}
+            outcomes={[
+              {
+                tone: "success",
+                title: "Checked in 09:01 AM",
+                detail: "Anoop Kumar's arrival is recorded.",
+                employee: { id: "u1", name: "Anoop Kumar", employeeCode: "TN00123", photoUrl: "/icon.png" },
+                at: Date.UTC(2026, 2, 24, 3, 31),
+              },
+              {
+                tone: "error",
+                title: "Not recorded",
+                detail: "This company checks where the scanner is. Allow location on this device and scan the card again.",
+                code: "LOCATION_REQUIRED",
+                at: Date.UTC(2026, 2, 24, 3, 30),
+              },
+              {
+                tone: "success",
+                title: "Checked in 09:28 AM",
+                detail: "Recorded, after the half-day cutoff, so today counts as a half day.",
+                employee: { id: "u2", name: "Himanshu Verma", employeeCode: "TN00124", photoUrl: null },
+                at: Date.UTC(2026, 2, 24, 3, 28),
+              },
+              { tone: "info", title: "Not an ID card", detail: "That code is not one of this company's cards.", at: Date.UTC(2026, 2, 24, 3, 27) },
+            ]}
+          />
+        </div>
+      </Section>
+
+      <Section title="§8.3 — Dashboard panels">
+        <h3 className="mb-2 text-h2 text-brand-ink">The Now sheet</h3>
+        <NowSheet
+          now={{
+            date: CALENDAR_TODAY,
+            comparedTo: "2026-08-17",
+            headcount: 48,
+            expected: 46,
+            live: 31,
+            checkedIn: 34,
+            checkedOut: 3,
+            absent: 9,
+            onLeave: 2,
+            halfDay: 0,
+            deltas: { checkedIn: 3, checkedOut: 0, absent: 2, onLeave: 1, halfDay: -1 },
+          }}
+          onOpen={() => undefined}
+        />
+        <div className="mt-6">
+          <NowSheetSkeleton />
+        </div>
+        <div className="mt-6">
+          <EmptyRoster />
+        </div>
+
+        <div className="mt-8 grid gap-6 xl:grid-cols-2">
+          <Card title="Needs you">
+            <NeedsYou
+              needs={{ pendingJoins: 1, pendingLeave: 3, lateNoReason: 2, deviceAlerts: 1, unsetSalary: 4 }}
+            />
+          </Card>
+          <Card title="Needs you · nothing waiting">
+            <NeedsYou
+              needs={{ pendingJoins: 0, pendingLeave: 0, lateNoReason: 0, deviceAlerts: 0, unsetSalary: null }}
+            />
+          </Card>
+        </div>
+
+        <div className="mt-6">
+          <Card title="Departments" meta="Worst first">
+            <DepartmentsCard
+              multiDay
+              onOpen={() => undefined}
+              rows={[
+                { name: "Floor", headcount: 22, rate: 71, absent: 41, trend: [80, 76, null, 70, 72, 68, 74, null, 71, 69, 73, 70, 72, 71], trendTo: CALENDAR_TODAY },
+                { name: "Sales", headcount: 12, rate: 92, absent: 6, trend: [95, 92, null, 90, 94, 91, 93, null, 92, 90, 95, 92, 91, 92], trendTo: CALENDAR_TODAY },
+                { name: "Admin", headcount: 6, rate: 97, absent: 1, trend: [100, 100, null, 100, 83, 100, 100, null, 100, 100, 100, 100, 100, 100], trendTo: CALENDAR_TODAY },
+                { name: null, headcount: 8, rate: 85, absent: 9, trend: [88, 80, null, 90, 85, 82, 88, null, 84, 86, 80, 90, 85, 85], trendTo: CALENDAR_TODAY },
+              ]}
+            />
+          </Card>
+        </div>
+
+        <div className="mt-6 grid gap-6 xl:grid-cols-2">
+          <Card title="A bad month · four staff">
+            <MonthCalendar
+              days={CALENDAR.map((d) => {
+                if (d.isWeekOff || d.holidayName || d.date > CALENDAR_TODAY) return d;
+                const dom = Number(d.date.slice(-2));
+                if (d.date === CALENDAR_TODAY) return { ...d, absent: 4, leave: 0, checkedIn: 0 };
+                const present = dom % 5 === 0 ? 3 : dom % 3 === 0 ? 1 : 0;
+                return { ...d, present, halfDay: 0, absent: 4 - present, leave: 0 };
+              })}
+              timezone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+              today={CALENDAR_TODAY}
+            />
+          </Card>
+          <Card title="A good month · forty staff">
+            <MonthCalendar
+              days={CALENDAR.map((d) => {
+                if (d.isWeekOff || d.holidayName || d.date > CALENDAR_TODAY) return d;
+                const dom = Number(d.date.slice(-2));
+                if (d.date === CALENDAR_TODAY) return { ...d, absent: 40, leave: 0, checkedIn: 37 };
+                const absent = dom % 9 === 0 ? 1 : 0;
+                return { ...d, present: 40 - absent, halfDay: 0, absent, leave: 0 };
+              })}
+              timezone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+              today={CALENDAR_TODAY}
+            />
+          </Card>
+        </div>
+
+        <div className="mt-6">
+          <Card title="The year">
+            <YearCalendar days={CALENDAR} today={CALENDAR_TODAY} onPickMonth={() => undefined} />
+          </Card>
+        </div>
+
+        <div className="mt-6">
+          <Card title="The day">
+            <DaySheet
+              date={CALENDAR_TODAY}
+              timezone={Intl.DateTimeFormat().resolvedOptions().timeZone}
+              money
+              detail={{
+                date: CALENDAR_TODAY,
+                isWeekOff: false,
+                holidayName: null,
+                holidayType: null,
+                summary: { present: 3, halfDay: 1, absent: 2, leave: 1, noRecord: 0, payable: "4120.00" },
+                members: [
+                  { id: "1", name: "Jayant Bhola", employeeCode: "EMP1000", department: "Sales", firstIn: `${CALENDAR_TODAY}T03:32:00Z`, lastOut: null, workedMinutes: 0, dayStatus: "present", earned: "1000.00" },
+                  { id: "2", name: "Anoop Kumar", employeeCode: "EMP1001", department: "Floor", firstIn: `${CALENDAR_TODAY}T04:48:00Z`, lastOut: null, workedMinutes: 0, dayStatus: "present", isLate: true, earned: "900.00" },
+                  { id: "3", name: "Himanshu Verma", employeeCode: "EMP1002", department: "Floor", firstIn: `${CALENDAR_TODAY}T03:40:00Z`, lastOut: null, workedMinutes: 0, dayStatus: "present", earned: "1100.00" },
+                  { id: "4", name: "Priya Singh", employeeCode: "EMP1003", department: "Admin", firstIn: `${CALENDAR_TODAY}T07:10:00Z`, lastOut: null, workedMinutes: 0, dayStatus: "half_day", earned: "520.00" },
+                  { id: "5", name: "Ram", employeeCode: "EMP1004", department: "Floor", firstIn: null, lastOut: null, workedMinutes: 0, dayStatus: "absent", earned: null },
+                  { id: "6", name: "John", employeeCode: "EMP1005", department: null, firstIn: null, lastOut: null, workedMinutes: 0, dayStatus: null, unrecorded: "absent", earned: null },
+                  { id: "7", name: "Meena", employeeCode: "EMP1006", department: "Sales", firstIn: null, lastOut: null, workedMinutes: 0, dayStatus: "leave", earned: null },
+                ],
+              }}
+            />
+          </Card>
+        </div>
       </Section>
 
       <Section title="§4.2 — KPI tiles">

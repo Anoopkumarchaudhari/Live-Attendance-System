@@ -224,22 +224,9 @@ export default function LeaderboardPage() {
       <Celebration spread="page" />
 
       <header className="flex flex-wrap items-end justify-between gap-3">
-        {/*
-          THE TITLE FADES, THE CONTROLS DO NOT. A month picker and a Replay button that
-          are invisible for the first second and a half are still clickable, which is
-          worse than either showing them or hiding them properly — and Replay in
-          particular has to be reachable at the one moment somebody most wants it, which
-          is while the run they want to restart is still going.
-        */}
-        <div style={{ opacity: opening, transform: `translateY(${(1 - opening) * -8}px)` }}>
-          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-            Leaderboard
-          </h1>
-          <p className="mt-1 text-body text-ink2">
-            {monthLabel(shown)} · press anybody to see how their score was made up.
-          </p>
-        </div>
-
+        {/* The controls do not fade with the rest of the opening: Replay in particular
+            has to be reachable at the one moment somebody most wants it, which is while
+            the run they want to restart is still going. */}
         <div className="flex items-end gap-3">
           <label className="block w-[11rem]">
             <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
@@ -563,7 +550,7 @@ function Podium({
               >
                 <span className="relative">
                   <span
-                    className={`inline-flex rounded-pill ring-4 ring-offset-2 ring-offset-surface transition-transform duration-base ease-out hover:scale-105 ${RING[place]}`}
+                    className={`inline-flex rounded-pill ring-4 ring-offset-2 ring-offset-surface transition-[filter] duration-base ease-out hover:brightness-110 ${RING[place]}`}
                   >
                     <span className="overflow-hidden rounded-pill">
                       <Avatar src={row.photoUrl} name={row.name} size="lg" />

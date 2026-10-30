@@ -2,15 +2,23 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
   Legend,
+  Line,
+  LineChart,
+  ReferenceArea,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
+import { FAIR_FROM, GOOD_FROM } from '../../lib/monthCalendar';
+import type { RatePoint } from '../../lib/dashboard';
 
 /**
  * §8.3 — the two dashboard charts.
@@ -335,6 +343,186 @@ function Row({ label, value }: { label: string; value: string }) {
     <div className="flex justify-between gap-6">
       <dt className="text-ink3">{label}</dt>
       <dd className="text-ink">{value}</dd>
+    </div>
+  );
+}
+
+
+// ---------------------------------------------------------------------------
+// The redesigned dashboard's two charts
+// ---------------------------------------------------------------------------
+
+const ARRIVAL_TOKENS = ['--chart-present', '--chart-absent', ...CHROME] as const;
+const RATE_TOKENS = ['--chart-present', '--chart-halfday', '--chart-absent', '--chart-salary', ...CHROME] as const;
+
+export interface ArrivalSlot {
+  /** 'HH:MM' local, the start of a half hour. */
+  time: string;
+  arrived: number;
+  cumulative: number;
+}
+
+/**
+ * Today by the hour: how many were in by each half hour, as one filled area, with the
+ * shift's start marked. No legend — there is one series, and the tooltip says the rest.
+ */
+export function ArrivalsChart({
+  data,
+  expected,
+  workdayStart,
+  isToday,
+}: {
+  data: ArrivalSlot[];
+  /** Everybody not on leave — what a count is a share of. */
+  expected: number;
+  workdayStart: string | null;
+  isToday: boolean;
+}) {
+  const tokens = useChartTokens(ARRIVAL_TOKENS);
+
+  if (data.length === 0) {
+    return (
+      <p className="mt-4 text-body text-ink3">
+        {isToday ? 'Nobody has checked in yet today.' : 'No check-ins were recorded on this day.'}
+      </p>
+    );
+  }
+
+  const marker = workdayStart && data.some((slot) => slot.time === workdayStart) ? workdayStart : null;
+
+  return (
+    <div className="mt-4 h-72">
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 8, left: 0 }}>
+          <defs>
+            <linearGradient id="arrivals-fill" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={(tokens['--chart-present'] ?? '')} stopOpacity={0.35} />
+              <stop offset="100%" stopColor={(tokens['--chart-present'] ?? '')} stopOpacity={0.04} />
+            </linearGradient>
+          </defs>
+          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={(tokens['--chart-grid'] ?? '')} />
+          <XAxis
+            dataKey="time"
+            // Every hour, not every half hour: the labels would otherwise overlap on a card.
+            interval={1}
+            {...axisProps(tokens)}
+          />
+          <YAxis allowDecimals={false} domain={[0, Math.max(expected, 1)]} {...axisProps(tokens)} />
+          <Tooltip
+            content={<ArrivalsTooltip expected={expected} />}
+            cursor={{ stroke: (tokens['--chart-axis'] ?? ''), strokeDasharray: '3 3' }}
+          />
+          {marker && (
+            <ReferenceLine
+              x={marker}
+              stroke={(tokens['--chart-absent'] ?? '')}
+              strokeDasharray="4 3"
+              label={{
+                value: 'Shift start',
+                position: 'insideTopRight',
+                fontSize: 11,
+                fill: (tokens['--chart-axis'] ?? ''),
+              }}
+            />
+          )}
+          <Area
+            type="monotone"
+            dataKey="cumulative"
+            name="In by then"
+            stroke={(tokens['--chart-present'] ?? '')}
+            strokeWidth={2}
+            fill="url(#arrivals-fill)"
+            dot={false}
+            activeDot={{ r: 4, stroke: tokens['--chart-seam'] ?? '', strokeWidth: 2 }}
+            isAnimationActive={false}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function ArrivalsTooltip({
+  active,
+  payload,
+  expected,
+}: {
+  active?: boolean;
+  payload?: { payload: ArrivalSlot }[];
+  expected: number;
+}) {
+  const slot = payload?.[0]?.payload;
+  if (!active || !slot) return null;
+  const share = expected > 0 ? Math.round((slot.cumulative / expected) * 100) : null;
+  return (
+    <div className="rounded-card border border-line bg-surface px-3 py-2 text-label shadow-lift">
+      <p className="tnum font-semibold text-ink">
+        {slot.time} · {slot.cumulative} in{share === null ? '' : ` (${share}%)`}
+      </p>
+      {slot.arrived > 0 && (
+        <p className="tnum text-ink3">
+          {slot.arrived} arrived in this half hour
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The attendance rate per day, over the three bands the calendar colours with, so a
+ * line that dips into the amber zone reads as the same event as an amber cell. A week
+ * off or a holiday is a GAP in the line — `connectNulls` is off on purpose — because a
+ * day nobody was expected on is not a day nobody came.
+ */
+export function AttendanceRateChart({ data }: { data: RatePoint[] }) {
+  const tokens = useChartTokens(RATE_TOKENS);
+
+  if (data.every((point) => point.rate === null)) {
+    return <p className="mt-4 text-body text-ink3">No finished working days in this period yet.</p>;
+  }
+
+  return (
+    <div className="mt-4 h-72">
+      <ResponsiveContainer width="100%" height="100%">
+        <LineChart data={data} margin={{ top: 8, right: 8, bottom: 8, left: 0 }}>
+          <ReferenceArea y1={GOOD_FROM} y2={100} fill={(tokens['--chart-present'] ?? '')} fillOpacity={0.08} />
+          <ReferenceArea y1={FAIR_FROM} y2={GOOD_FROM} fill={(tokens['--chart-halfday'] ?? '')} fillOpacity={0.08} />
+          <ReferenceArea y1={0} y2={FAIR_FROM} fill={(tokens['--chart-absent'] ?? '')} fillOpacity={0.06} />
+          <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={(tokens['--chart-grid'] ?? '')} />
+          <XAxis dataKey="label" {...axisProps(tokens)} />
+          <YAxis domain={[0, 100]} ticks={[0, FAIR_FROM, GOOD_FROM, 100]} unit="%" {...axisProps(tokens)} />
+          <Tooltip
+            content={<RateTooltip />}
+            cursor={{ stroke: (tokens['--chart-axis'] ?? ''), strokeDasharray: '3 3' }}
+          />
+          <Line
+            type="monotone"
+            dataKey="rate"
+            name="Attendance"
+            stroke={(tokens['--chart-salary'] ?? '')}
+            strokeWidth={2}
+            connectNulls={false}
+            dot={{ r: 2.5, strokeWidth: 0, fill: (tokens['--chart-salary'] ?? '') }}
+            activeDot={{ r: 4, stroke: tokens['--chart-seam'] ?? '', strokeWidth: 2 }}
+            isAnimationActive={false}
+          />
+        </LineChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}
+
+function RateTooltip({ active, payload }: { active?: boolean; payload?: { payload: RatePoint }[] }) {
+  const point = payload?.[0]?.payload;
+  if (!active || !point || point.rate === null) return null;
+  return (
+    <div className="rounded-card border border-line bg-surface px-3 py-2 text-label shadow-lift">
+      <p className="tnum font-semibold text-ink">
+        {point.title} · {point.rate}%
+      </p>
+      <p className="tnum text-ink3">
+        {point.attended} of {point.expected} {point.kind === 'today' ? 'in so far' : 'came in'}
+      </p>
     </div>
   );
 }

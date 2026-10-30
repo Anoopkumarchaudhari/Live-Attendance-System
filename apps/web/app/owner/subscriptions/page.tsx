@@ -203,17 +203,7 @@ export default function SubscriptionsPage() {
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-            Subscriptions
-          </h1>
-          <p className="mt-1 max-w-2xl text-body text-ink2">
-            Everything the company pays for — software, domains, hosting, memberships — with
-            the login for each and the day it runs out. The ones that need renewing first are
-            at the top. Only you can see this page.
-          </p>
-        </div>
+      <header className="flex justify-end">
         <Button onClick={() => setEditing('new')}>Add subscription</Button>
       </header>
 

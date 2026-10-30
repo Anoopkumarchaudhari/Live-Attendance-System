@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { PunchCard } from "../../../components/attendance/PunchCard";
+import { ScanOnlyCard } from "../../../components/attendance/ScanOnlyCard";
 import { GeofenceCard } from "../../../components/attendance/GeofenceCard";
 import { LateReasonSheet } from "../../../components/attendance/LateReasonSheet";
 import { Drawer } from "../../../components/ui/Drawer";
@@ -71,6 +72,9 @@ interface Attendance {
 
 interface Rules {
   requireFacePunch?: boolean;
+  /** 0040 — whether the fence applies, and whether the gate records this person. */
+  requireLocationPunch?: boolean;
+  requireQrPunch?: boolean;
   /** The half-day cutoff and the company's zone — what makes an arrival "late". */
   halfDayAfter?: string;
   timezone?: string;
@@ -158,6 +162,8 @@ export default function EmployeeLivePage() {
    */
   const [storedRules] = useState(() => recall<Rules>("me.rules"));
   const rulesData = live.data ?? storedRules;
+  /** Recorded at the gate (0040): no button here, and no fence or camera either. */
+  const scanOnly = rulesData?.requireQrPunch === true;
   useEffect(() => {
     if (live.data) remember("me.rules", live.data);
   }, [live.data]);
@@ -238,7 +244,9 @@ export default function EmployeeLivePage() {
    * they are out of range AFTER committing to the action, and waits fifteen seconds
    * for a fix to find out. Watching means the card can say "38 m" before they decide.
    */
-  const fence = rulesData?.geofence;
+  // No fence to watch when the rules do not apply one, or when the gate records them.
+  const fence =
+    rulesData?.requireLocationPunch === false || scanOnly ? undefined : rulesData?.geofence;
   useEffect(() => {
     if (!("geolocation" in navigator) || !fence) return;
     const id = navigator.geolocation.watchPosition(
@@ -447,8 +455,6 @@ export default function EmployeeLivePage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">Live</h1>
-
       {error && (
         <p role="alert" className="text-body text-leave">
           {error}
@@ -475,43 +481,60 @@ export default function EmployeeLivePage() {
         </p>
       )}
 
-      <PunchCard
-        /*
-         * THE OPEN SHIFT WINS OVER TODAY'S ROW, and only ever differs from it after
-         * midnight on a night shift. Without this the card is fed an empty day at 00:40
-         * and offers CHECK IN to somebody who has been at work since nine — which starts a
-         * second day, leaves the first one open for the night sweep, and costs them the
-         * evening they actually worked.
-         */
-        dayStatus={overnight ? "present" : asDayStatus(today?.dayStatus)}
-        liveStatus={overnight ? "live" : asLiveStatus(today?.liveStatus)}
-        firstIn={
-          overnight
-            ? new Date(overnight.firstIn)
-            : today?.firstIn
-              ? new Date(today.firstIn)
-              : null
-        }
-        lastOut={overnight ? null : today?.lastOut ? new Date(today.lastOut) : null}
-        workedMinutes={overnight ? overnight.workedMinutes : (today?.workedMinutes ?? 0)}
-        shiftStartedOn={overnightLabel}
-        /*
-         * What makes an arrival late, from the company's rules rather than this
-         * device's idea of the working day. Both fields or neither: a cutoff read in
-         * the browser's zone is how somebody two hours ahead gets asked to explain a
-         * morning they were early for.
-         */
-        halfDayAfter={rulesData?.halfDayAfter ?? null}
-        timezone={rulesData?.timezone ?? data?.timezone ?? null}
-        lateReason={today?.lateReason?.text ?? null}
-        onPunch={punch}
-        /*
-         * The amber line under the button. This prop and its markup have existed since the
-         * card was built — /preview even has a case for it — and nothing has ever passed a
-         * real number, because until now no punch was ever held on the device.
-         */
-        pendingCount={queued.length}
-      />
+      {scanOnly ? (
+        <ScanOnlyCard
+          liveStatus={overnight ? "live" : asLiveStatus(today?.liveStatus)}
+          firstIn={
+            overnight
+              ? new Date(overnight.firstIn)
+              : today?.firstIn
+                ? new Date(today.firstIn)
+                : null
+          }
+          lastOut={overnight ? null : today?.lastOut ? new Date(today.lastOut) : null}
+          workedMinutes={overnight ? overnight.workedMinutes : (today?.workedMinutes ?? 0)}
+          timezone={rulesData?.timezone ?? data?.timezone ?? null}
+          shiftStartedOn={overnightLabel}
+        />
+      ) : (
+        <PunchCard
+          /*
+           * THE OPEN SHIFT WINS OVER TODAY'S ROW, and only ever differs from it after
+           * midnight on a night shift. Without this the card is fed an empty day at 00:40
+           * and offers CHECK IN to somebody who has been at work since nine — which starts a
+           * second day, leaves the first one open for the night sweep, and costs them the
+           * evening they actually worked.
+           */
+          dayStatus={overnight ? "present" : asDayStatus(today?.dayStatus)}
+          liveStatus={overnight ? "live" : asLiveStatus(today?.liveStatus)}
+          firstIn={
+            overnight
+              ? new Date(overnight.firstIn)
+              : today?.firstIn
+                ? new Date(today.firstIn)
+                : null
+          }
+          lastOut={overnight ? null : today?.lastOut ? new Date(today.lastOut) : null}
+          workedMinutes={overnight ? overnight.workedMinutes : (today?.workedMinutes ?? 0)}
+          shiftStartedOn={overnightLabel}
+          /*
+           * What makes an arrival late, from the company's rules rather than this
+           * device's idea of the working day. Both fields or neither: a cutoff read in
+           * the browser's zone is how somebody two hours ahead gets asked to explain a
+           * morning they were early for.
+           */
+          halfDayAfter={rulesData?.halfDayAfter ?? null}
+          timezone={rulesData?.timezone ?? data?.timezone ?? null}
+          lateReason={today?.lateReason?.text ?? null}
+          onPunch={punch}
+          /*
+           * The amber line under the button. This prop and its markup have existed since the
+           * card was built — /preview even has a case for it — and nothing has ever passed a
+           * real number, because until now no punch was ever held on the device.
+           */
+          pendingCount={queued.length}
+        />
+      )}
 
       {/*
         A PUNCH THAT COULD NOT BE DELIVERED, AND WILL NOT BE.
@@ -572,10 +595,11 @@ export default function EmployeeLivePage() {
             : "This company checks your face when you punch. Set your profile photo first — that is what it matches against."}
         </p>
       )}
-      {rulesData?.requireFacePunch === false && (
+      {rulesData?.requireFacePunch === false && !scanOnly && (
         <p className="text-label text-ink3">
-          One tap records your attendance — no camera. Your location is still checked
-          against the office area.
+          {rulesData.requireLocationPunch === false
+            ? "One tap records your attendance — no camera, and no location check."
+            : "One tap records your attendance — no camera. Your location is still checked against the office area."}
         </p>
       )}
 

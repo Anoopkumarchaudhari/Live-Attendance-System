@@ -46,7 +46,7 @@ export function LetterDesignGallery({
             className={`group rounded-card border p-2 text-left transition-colors duration-micro focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-sub/40 ${
               active
                 ? 'border-brand bg-brand-wash'
-                : 'border-line bg-surface hover:border-ink3/50'
+                : 'border-line bg-surface hover:border-brand-sub/60'
             }`}
           >
             {/*

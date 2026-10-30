@@ -28,15 +28,20 @@ import {
 import {
   CARD_SECTION,
   CARD_TITLE,
+  CHECK_KEYS,
+  CHECK_LABEL,
   DAY_NAMES,
   RULE_CARDS,
   WEEK_PRESETS,
   cardFieldsDirty,
   cardSummary,
   cardsPayload,
+  checkExplanation,
   dropCards,
   groupSummary,
+  toggleCheck,
   weekModeOf,
+  type CheckValues,
   type Geofence,
   type RuleCard as RuleCardId,
   type Rules,
@@ -62,7 +67,7 @@ interface SectionValues {
   week: { weekOffDays: number[] };
   cutoffs: { workdayStart: string; halfDayAfter: string; absentAfter: string };
   hours: { minFullDayMinutes: number; minHalfDayMinutes: number };
-  check: { requireFacePunch: boolean };
+  check: CheckValues;
   area: { geofence: Geofence };
   leave: { paidLeavePerMonth: number };
   overtime: {
@@ -129,19 +134,18 @@ const WEEK_OPTIONS = [
 ];
 
 /**
- * The two ways a punch can be proved.
+ * The three ways a punch is proved, as tick boxes (0040).
  *
- * A segmented control rather than the checkbox this used to be, because the two states
- * are not "the normal one" and "the normal one plus an extra". They are different
- * products for the employee — one opens a camera and one does not — and a tick box
- * labelled "check the face" makes the unticked state look like an absence of a setting
- * rather than a choice with its own consequences. Both are now named and both are
- * described.
+ * Tick boxes rather than the segmented control this was, because the choices are no
+ * longer two alternatives: Location goes with either of the other two or stands alone.
+ * The two rules — Face and Card scan never together, at least one of the three — are
+ * applied by `toggleCheck` as the boxes are pressed, so the screen can never hold a
+ * setting the server would refuse. The hint under the boxes says what pressing one does
+ * to another, so a box that unticks itself is not a surprise.
  */
-const MODE_OPTIONS = [
-  { value: 'face' as const, label: 'Face + location' },
-  { value: 'location' as const, label: 'Location only' },
-];
+const CHECK_HINT =
+  'Face and Card scan are two ways of proving who is punching, so one replaces the other. ' +
+  'Location goes with either, or stands alone.';
 
 const field = 'mt-1.5 h-11 w-full border border-line bg-surface px-3 text-body text-ink';
 const labelText = 'block text-label font-medium text-ink2';
@@ -370,22 +374,6 @@ export default function RulesPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Rules
-        </h1>
-        <p className="mt-1 text-body text-ink3">
-          Changes apply from now on. Attendance already recorded keeps the rules that applied
-          on its own day.
-        </p>
-        <p className="mt-2 text-label text-ink3">
-          Open a rule to see what it does and change it. Each rule saves on its own. Every rule
-          has a default for everyone; under it you can add a group — the same settings with
-          different values — and tick the people it applies to. Anybody not in a group is on
-          the default.
-        </p>
-      </div>
-
       {/* Saving reports through the alert dialog, which can show WHICH field the
           server rejected — this form has a dozen of them. */}
 
@@ -489,15 +477,23 @@ export default function RulesPage() {
       <RuleCard {...cardProps('check')} tone="checkin">
         <DefaultCaption hasGroups={variants.check.length > 0} />
         <CheckFields
-          value={{ requireFacePunch: current.requireFacePunch }}
-          onChange={(v) => set('requireFacePunch', v.requireFacePunch)}
+          value={{
+            requireFacePunch: current.requireFacePunch,
+            requireLocationPunch: current.requireLocationPunch,
+            requireQrPunch: current.requireQrPunch,
+          }}
+          onChange={(v) => setDraft((d) => ({ ...d, ...v }))}
         />
         <GroupList
           section="check"
           variants={variants.check}
           onChange={(next) => setVariants('check', next)}
-          defaults={{ requireFacePunch: current.requireFacePunch }}
-          hint="Face check for the floor, one tap for the field team — or the other way round."
+          defaults={{
+            requireFacePunch: current.requireFacePunch,
+            requireLocationPunch: current.requireLocationPunch,
+            requireQrPunch: current.requireQrPunch,
+          }}
+          hint="Face check for the floor, card scan at the gate, one tap for the field team — or any other way round."
           {...groupProps}
         >
           {(values, update) => <CheckFields value={values} onChange={update} compact />}
@@ -1173,60 +1169,58 @@ function CheckFields({
   /** Inside a group the long explanations are already on the card above. */
   compact?: boolean;
 }) {
+  const explanation = checkExplanation(value, 'owner');
   return (
     <>
-      <Segmented
-        label="How attendance is recorded"
-        options={MODE_OPTIONS}
-        value={value.requireFacePunch ? 'face' : 'location'}
-        onChange={(mode) => onChange({ requireFacePunch: mode === 'face' })}
-      />
+      <fieldset>
+        <legend className={labelText}>How a punch is proved</legend>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {CHECK_KEYS.map((key) => {
+            const on = value[key];
+            // The box that would untick this one, named on it.
+            const replaces =
+              key === 'requireFacePunch' && value.requireQrPunch
+                ? 'Card scan'
+                : key === 'requireQrPunch' && value.requireFacePunch
+                  ? 'Face'
+                  : null;
+            return (
+              <label
+                key={key}
+                className={`flex cursor-pointer items-center gap-2 rounded-pill border px-3 py-2 text-body transition-colors ${
+                  on
+                    ? 'border-brand bg-brand-wash text-brand-ink'
+                    : 'border-line bg-surface text-ink2 hover:border-brand-sub/60'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={on}
+                  onChange={() => onChange(toggleCheck(value, key))}
+                />
+                <span className="font-medium">{CHECK_LABEL[key]}</span>
+                {replaces && <span className="text-label text-ink3">replaces {replaces}</span>}
+              </label>
+            );
+          })}
+        </div>
+      </fieldset>
       {compact ? (
-        <p className="mt-2 text-label text-ink3">
-          {value.requireFacePunch
-            ? 'Face and location for these people. They need a profile photo before they can punch.'
-            : 'One tap and the office area for these people. Whoever is signed in is who gets marked present.'}
-        </p>
-      ) : value.requireFacePunch ? (
-        <>
-          <p className="mt-3 text-body text-ink3">
-            Staff open the camera, the app matches them against their profile photo, and the
-            punch is recorded only if it matches and they are inside the office area. A
-            check-in also keeps the photo it took.
-          </p>
-          <p className="mt-2 text-label text-ink3">
-            Everyone needs a profile photo before they can punch. Anybody without one is sent
-            to their profile to take it.
-          </p>
-          <p role="status" className="mt-2 text-label text-warn">
-            Two things to know. The check runs on the employee&rsquo;s own device, so it deters
-            buddy-punching and gives you a photo to look at — it is not proof on its own. And a
-            face template is biometric data: staff are asked to agree before it is taken, and
-            can remove it from their profile at any time.
-          </p>
-        </>
+        <p className="mt-2 text-label text-ink3">{explanation.short}</p>
       ) : (
         <>
-          <p className="mt-3 text-body text-ink3">
-            Staff press Check In or Check Out and that is the whole punch. No camera opens. The
-            office area below is still checked, so attendance is still tied to a place.
-          </p>
-          <p className="mt-2 text-label text-ink3">
-            Faster, and it works on any phone — nothing has to be downloaded and there is no
-            photo to wait for. Choose this where staff punch in front of a supervisor, or where
-            the camera is the thing slowing the morning down.
-          </p>
+          <p className="mt-2 text-label text-ink3">{CHECK_HINT}</p>
+          <p className="mt-3 text-body text-ink3">{explanation.long}</p>
           {/*
             The honest version, in the place where the decision is made. An owner
             choosing this is choosing it; they should not discover the consequence
             from a dispute six weeks later.
           */}
-          <p role="status" className="mt-2 text-label text-warn">
-            Worth being clear about the trade: without the face check, whoever is signed in is
-            who gets marked present. Somebody who shares their password can be checked in by a
-            colleague standing inside the office area. You can switch back at any time, and
-            past attendance is unaffected either way.
-          </p>
+          {explanation.caution && (
+            <p role="status" className="mt-2 text-label text-warn">
+              {explanation.caution}
+            </p>
+          )}
         </>
       )}
     </>

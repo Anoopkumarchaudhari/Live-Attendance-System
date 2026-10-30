@@ -29,7 +29,7 @@ const NAV: readonly NavItem[] = [
   { href: "/employee/dashboard", label: "Dashboard", icon: "dashboard" },
   { href: "/employee/attendance", label: "Attendance", icon: "attendance" },
   { href: "/employee/live", label: "Live", icon: "live" },
-  { href: "/employee/salary", label: "Salary", icon: "salary" },
+  { href: "/employee/salary", label: "Payroll", icon: "salary" },
   { href: "/employee/rules", label: "Rules", icon: "rules" },
   // Beside Rules for the same reason it sits there in the owner's nav: both answer
   // "what am I judged by" rather than "what happened". A holiday is the one entry on

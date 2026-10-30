@@ -12,10 +12,10 @@
   color-scheme: light;
 
   /* Neutrals — cool grey-blue, sampled from the reel */
-  --canvas: 201 207 212; /* #C9CFD4 */
-  --surface: 232 235 238; /* #E8EBEE */
-  --raised: 244 246 248; /* #F4F6F8 */
-  --line: 183 192 199; /* #B7C0C7 */
+  --canvas: 217 223 229; /* #D9DFE5  1.16:1 under surface */
+  --surface: 236 239 242; /* #ECEFF2  the card; 1.15:1 under raised */
+  --raised: 255 255 255; /* #FFFFFF  the lightest thing on the page */
+  --line: 174 184 193; /* #AEB8C1  1.75:1 on surface, 2.01:1 on raised */
   --ink: 22 25 28; /* #16191C  11.5:1 */
   --ink2: 64 72 77; /* #40484D   7.4:1 */
   --ink3: 98 107 112; /* #626B70   4.6:1 */
@@ -43,7 +43,46 @@
   --brand-band: 4 45 69;
   --brand-ink: 47 92 138; /* #2F5C8A  brand-coloured TEXT and links */
   --brand-sub: 91 135 184; /* #5B87B8  hover / focus ring */
-  --brand-wash: 221 229 238; /* #DDE5EE  selected row, chip background */
+  --brand-wash: 215 226 239; /* #D7E2EF  selected row, chip background — 1.14:1 on surface */
+
+  /**
+   * THE BUTTON FILLS, one set per theme — read by the button rules in @layer components.
+   *
+   * Three steps each: rest, hover, active. On this theme every step goes DARKER and the
+   * label is white. On the dark theme the fills are light tints that step LIGHTER on
+   * hover and carry a dark label (`--on-fill`), because a mid blue on a near-black card
+   * goes dull, and a lit tint is what a dark theme's primary action looks like. Every
+   * label ratio below is measured against its own fill; the dark set is at the foot of
+   * the dark block.
+   *
+   * Separate from the status and chrome tokens on purpose. `--brand` still draws borders,
+   * rings and the switch; `--checkin` still tints the punch card. A button's fill is the
+   * one place a colour has to carry a label, and that constraint is this set's alone.
+   */
+  --on-fill: 255 255 255;
+  --fill-brand: 61 111 165; /* #3D6FA5  white 5.23:1 */
+  --fill-brand-hover: 52 95 142; /* #345F8E  6.62:1 */
+  --fill-brand-active: 43 80 121; /* #2B5079  8.31:1 */
+  /* accent-600, not the accent itself: #5980A6 carries white at only 4.15:1. */
+  --fill-accent: 74 108 142; /* #4A6C8E  5.49:1 */
+  --fill-accent-hover: 63 94 125; /* #3F5E7D  6.76:1 */
+  --fill-accent-active: 51 80 108; /* #33506C  8.38:1 */
+  --fill-checkin: 36 64 110; /* #24406E  10.3:1 */
+  --fill-checkin-hover: 29 53 92; /* #1D355C */
+  --fill-checkin-active: 23 43 75; /* #172B4B */
+  --fill-checkout: 110 47 44; /* #6E2F2C  9.97:1 */
+  --fill-checkout-hover: 94 40 37; /* #5E2825 */
+  --fill-checkout-active: 78 33 31; /* #4E211F */
+  --fill-success: 58 130 100; /* #3A8264  4.61:1 */
+  --fill-success-hover: 50 114 86; /* #327256  5.71:1 */
+  --fill-success-active: 42 97 73; /* #2A6149  7.23:1 */
+  --fill-danger: 178 84 79; /* #B2544F  4.91:1 — the leave red */
+  --fill-danger-hover: 158 74 70; /* #9E4A46  5.96:1 */
+  --fill-danger-active: 139 66 62; /* #8B423E  7.13:1 */
+  /* The one fill with a dark label on both themes: gold cannot carry white. */
+  --fill-warn: 192 160 80; /* #C0A050  ink 7.05:1 */
+  --fill-warn-hover: 176 146 68; /* #B09244  ink 5.92:1 */
+  --fill-warn-active: 158 132 66; /* #9E8442  ink 4.90:1 */
 
   /* Status pairs: -soft fills, unsuffixed carries text */
   --present-soft: 69 154 118; /* #459A76 */
@@ -106,9 +145,9 @@
    * button, and reads at 4.67:1 as text on a pale card.
    */
   --aurora-orange: 180 82 15; /* #B4520F */
-  --half: 138 110 36; /* #8A6E24 */
+  --half: 118 93 30; /* #765D1E  5.42:1 on surface — deeper, now the card is lighter */
   --weekoff: 152 163 170; /* #98A3AA */
-  --holiday: 124 111 168; /* #7C6FA8 */
+  --holiday: 111 98 160; /* #6F62A0  4.63:1 on surface */
 
   /**
    * ── VISION ──  the phone's palette, from the attendance handoff.
@@ -167,7 +206,7 @@
    * and in the status chip. A tint and a piece of prose are different jobs, and violet
    * text on the canvas does not carry.
    */
-  --gold: 138 110 36;
+  --gold: 118 93 30; /* #765D1E — moved with --half; it is the same gold */
 
   /**
    * SILVER AND BRONZE — second and third, and they exist because the alternative was
@@ -237,7 +276,7 @@
    * The grid is deliberately near the card: a gridline is a guide, and anything you
    * notice before the bars is drawn too strongly. The axis is the same value hints use.
    */
-  --chart-grid: #cbd3da;
+  --chart-grid: #d5dce2;
   --chart-axis: #626b70;
   /*
    * The hairline drawn between stacked segments — the CARD colour, so it reads as the
@@ -248,7 +287,79 @@
    * colours they happen to be, including for a reader who cannot tell the two reds apart
    * at all. The measured lightness gaps below are the other half.
    */
-  --chart-seam: #e8ebee;
+  --chart-seam: #eceff2;
+}
+
+/*
+ * PAPER. A printed thing shown on screen — an ID card, a slip — is white on both themes,
+ * because the thing it stands for is. This scope pins the light palette's neutrals and
+ * brand on whatever element carries it, so a card previewed on the dark theme is the
+ * card that comes out of the printer. Values repeat :root's light set above on purpose.
+ */
+.paper {
+  color-scheme: light;
+  /*
+   * THE BANDS PRINT. Browsers drop background colours when printing unless the person
+   * ticks "Background graphics", which nobody does — and an ID card's navy band, its
+   * blue strip and the white text on them are backgrounds. This is the one place in the
+   * product where a background is the content, so the page insists on it.
+   */
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
+  --canvas: 236 239 242;
+  --surface: 255 255 255;
+  --raised: 255 255 255;
+  --line: 174 184 193;
+  --ink: 22 25 28;
+  --ink2: 64 72 77;
+  --ink3: 98 107 112;
+  --brand: 61 111 165;
+  --brand-ink: 47 92 138;
+  --brand-wash: 215 226 239;
+  --brand-band: 4 45 69;
+  --accent: 89 128 166;
+}
+
+/* A printed face gets a hairline, so its white edge is still an edge on white paper. */
+@media print {
+  .paper-face {
+    box-shadow: 0 0 0 0.2mm rgb(var(--line));
+  }
+}
+
+/*
+ * THE FLIP — a card turning over to show its back.
+ *
+ * The pair rotates on its Y axis; each face hides its reverse, and the back starts
+ * pre-turned so it faces forward once the pair has turned. Transform only, as every
+ * motion here is, and a straight swap for anyone who asked for less of it.
+ */
+.flip-card {
+  perspective: 1200px;
+}
+
+.flip-inner {
+  transform-style: preserve-3d;
+  transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.flip-inner.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.flip-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.flip-back {
+  transform: rotateY(180deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flip-inner {
+    transition: none;
+  }
 }
 
 /*
@@ -302,7 +413,7 @@
    * hairline now reinforces a boundary rather than being the only evidence of one.
    */
 
-  --canvas: 14 20 25; /* #0E1419 — deeper, to buy range for everything above it */
+  --canvas: 11 16 21; /* #0B1015 — 1.19:1 under surface, so a card is a card */
   --surface: 25 34 42; /* #19222A */
   --raised: 36 48 58; /* #24303A — cards, wells, the lightest thing on the page */
 
@@ -328,6 +439,29 @@
    * is 1.49:1 on `surface` — a tint you can see without it becoming a status colour.
    */
   --brand-wash: 43 63 86; /* #2B3F56 */
+
+  /* The button fills for this theme — lit tints with a dark label. See :root. */
+  --on-fill: 11 16 21; /* #0B1015 — the canvas, as the label on every lit fill */
+  --fill-brand: 141 180 226; /* #8DB4E2  label 8.88:1 */
+  --fill-brand-hover: 159 193 234; /* #9FC1EA  10.3:1 */
+  --fill-brand-active: 122 163 212; /* #7AA3D4  7.29:1 */
+  --fill-accent: 157 184 211; /* #9DB8D3  9.31:1 */
+  --fill-accent-hover: 174 198 221; /* #AEC6DD */
+  --fill-accent-active: 138 169 199; /* #8AA9C7  7.81:1 */
+  --fill-checkin: 143 168 214; /* #8FA8D6  7.95:1 */
+  --fill-checkin-hover: 161 183 222; /* #A1B7DE */
+  --fill-checkin-active: 125 152 200; /* #7D98C8  6.55:1 */
+  --fill-checkout: 224 160 154; /* #E0A09A  8.79:1 */
+  --fill-checkout-hover: 232 176 171; /* #E8B0AB */
+  --fill-checkout-active: 209 142 136; /* #D18E88  7.22:1 */
+  --fill-success: 143 208 178; /* #8FD0B2  10.8:1 */
+  --fill-success-hover: 163 218 192; /* #A3DAC0 */
+  --fill-success-active: 124 194 162; /* #7CC2A2  9.18:1 */
+  --fill-danger: 227 160 155; /* #E3A09B  8.89:1 */
+  --fill-danger-hover: 234 177 173; /* #EAB1AD */
+  --fill-danger-active: 215 142 137; /* #D78E89  7.39:1 */
+  --fill-warn-hover: 203 174 98; /* #CBAE62  ink 8.21:1 — lighter, the way every dark hover goes */
+  --fill-warn-active: 179 147 74; /* #B3934A  ink 6.04:1 */
   --brand-ink: 160 190 222; /* #A0BEDE  7.0:1 — links and brand-coloured headings */
 
   /**
@@ -394,7 +528,7 @@
    * a brand surface that changes with a system setting nobody set deliberately is not
    * one. White sits on it at 19.2:1 and the two muted header greys at 7.6 and 6.3.
    */
-  --ground: 14 20 25;
+  --ground: 11 16 21;
   /* The band's own rule, lifted for the reason --line was: at 1.4:1 it was drawing
      nothing, and it is what separates the header from the page beneath it. */
   --hairline: 67 82 93; /* #43525D */
@@ -632,57 +766,41 @@
 }
 
 /* ---------------------------------------------------------------------------
- * §4.6 Buttons — the raised pill.
+ * §4.6 Buttons — a flat pill with five states.
  *
- * Four stacked layers on ONE element, which is why this is CSS and not a string of
- * Tailwind utilities: a gradient border and a two-layer body cannot be expressed as
- * arbitrary values without repeating the whole stack at every call site.
+ * WHAT THIS REPLACED. The pill used to be four stacked gradients — a turned-metal ring,
+ * a domed body, a bloom under the label — and on hover its border ran a five-colour
+ * rainbow. It was loud, it was the same on a destroy button as on a commit, and the
+ * colour that was supposed to carry meaning was the one part that never moved.
  *
- *   ring shine  ─┐ border-box   a light-top / dark-middle / light-bottom pass over the
- *   ring base   ─┘              rim colour, so a 2px border reads as turned metal
- *   body base   ─┐ padding-box  the flat variant colour
- *   body dome   ─┘              dark at the top edge, lifting toward the bottom
- *   ::after                     a radial bloom rising from under the label
+ * ONE HUE CARRIES INTERACTION. A button is a flat fill in its variant's colour with a
+ * 1px inner highlight and a cast shadow in its own colour. Hover moves the fill one step
+ * and rings it in the brand's `--brand-sub`; the press moves it one step further and
+ * sinks it; focus is the ring every control in the product shares. Same direction on
+ * both themes — darker on light, lighter on dark — because the steps are tokens
+ * (`--fill-*` in :root and the dark block), not arithmetic done here.
  *
- * EVERY COLOUR COMES FROM A §1.2 TOKEN. A variant class only repoints --btn and
- * --btn-ring; there is no variant that introduces a hue of its own, which is what keeps
- * the set from drifting into a palette nobody chose. The gold-on-purple of the
- * reference is deliberately NOT reproduced — the form is copied, the colour is ours.
+ * EVERY COLOUR IS A TOKEN. A variant repoints three variables; nothing in this layer
+ * introduces a hue of its own. The release ripple survives, in the variant's own ring
+ * colour, because it is the one piece of motion that answers the press rather than
+ * decorating the rest.
  *
- * The white and black alphas are shading, not colour: they darken and lighten whatever
- * token they sit over, so one stack serves navy, maroon, green and the pale secondary
- * without a per-variant gradient.
+ * `.is-hover` and `.is-active` mirror the two states for the gallery, which cannot hold
+ * a pointer on forty buttons at once.
  * ------------------------------------------------------------------------ */
 @layer components {
   .btn {
-    /* Variant inputs. --btn and --btn-ring take CHANNELS (they go through rgb() with
-       an alpha); --btn-top/--btn-bottom take finished colours. */
-    --btn: var(--brand);
-    /* The primary's rim, so a bare `class="btn"` is not a slightly different button. */
+    /* Variant inputs. --btn takes CHANNELS (the shadow needs an alpha on it); the two
+       steps take finished colours so a variant may name a wash or a mix. */
+    --btn: var(--fill-brand);
+    --btn-hover: rgb(var(--fill-brand-hover));
+    --btn-active: rgb(var(--fill-brand-active));
+    /* The ripple's colour, and the resting edge where color-mix is not available. */
     --btn-ring: 117 153 191;
-    /* And its hover panel, for the same reason. Ghost and back override it below. */
-    --btn-rise: 48 86 128;
-    --btn-label: 255 255 255;
-    --btn-top: rgb(0 0 0 / 0.3);
-    --btn-bottom: rgb(255 255 255 / 0.14);
-    --btn-bloom: rgb(255 255 255 / 0.26);
-    /*
-     * THE RIM, as a layer this rule can swap.
-     *
-     * The button already draws its ring the way the cards do — a 2px transparent border
-     * with a background layer clipped to the border box — so giving it a travelling rim
-     * needs no new element and no change of size. Naming the layer is the whole trick:
-     * the hover rule below replaces this one variable and the four-layer stack underneath
-     * is untouched.
-     *
-     * IT HAD TO BE DONE THIS WAY. `.btn` has both pseudo-elements spoken for already —
-     * ::before is the release ripple, ::after the rising hover panel — so the masked-ring
-     * technique the cards use had nowhere to live here.
-     */
-    --btn-rim-layer: linear-gradient(rgb(var(--btn-ring)), rgb(var(--btn-ring)));
+    --btn-label: var(--on-fill);
 
     position: relative;
-    /* Contains the ::after bloom's negative z-index, so it cannot escape and paint
+    /* Contains the ::before ripple's negative z-index, so it cannot escape and paint
        under a neighbouring card. */
     isolation: isolate;
     display: inline-flex;
@@ -694,7 +812,7 @@
        narrow phone grows the pill instead of overflowing it. */
     min-height: 44px;
     padding-inline: 1.25rem;
-    border: 2px solid transparent;
+    border: 2px solid rgb(var(--btn-ring));
     border-radius: 999px;
 
     font-size: 14px;
@@ -702,71 +820,41 @@
     letter-spacing: 0.01em;
     line-height: 1.2;
     color: rgb(var(--btn-label));
-    text-shadow: 0 1px 1px rgb(0 0 0 / 0.28);
 
-    /*
-     * The gradient-border trick: the border is transparent, and the ring layers are
-     * clipped to the border box while the body layers stop at the padding box. Origin
-     * is the border box for all four so the dome runs edge to edge rather than
-     * restarting inside the rim.
-     */
-    background-origin: border-box;
-    background-clip: padding-box, padding-box, border-box, border-box;
-    background-image:
-      linear-gradient(180deg, var(--btn-top) 0%, transparent 46%, var(--btn-bottom) 100%),
-      linear-gradient(rgb(var(--btn)), rgb(var(--btn))),
-      linear-gradient(
-        180deg,
-        rgb(255 255 255 / 0.7) 0%,
-        rgb(255 255 255 / 0.06) 34%,
-        rgb(0 0 0 / 0.2) 66%,
-        rgb(255 255 255 / 0.45) 100%
-      ),
-      var(--btn-rim-layer);
-
+    background-color: rgb(var(--btn));
     box-shadow:
-      /* the bright inner rim, just under the top of the ring */
-      inset 0 1px 0 rgb(255 255 255 / 0.22),
-      0 1px 2px rgb(16 25 32 / 0.2),
-      /* the cast glow is the button's OWN colour, not a neutral drop shadow */
-      0 10px 22px -10px rgb(var(--btn) / 0.6);
+      inset 0 1px 0 rgb(255 255 255 / 0.12),
+      0 1px 2px rgb(16 25 32 / 0.12),
+      /* the cast shadow is the button's OWN colour, not a neutral drop shadow */
+      0 6px 16px -8px rgb(var(--btn) / 0.35);
 
-    /* §5 — filter and transform only. Nothing here can trigger layout. */
+    /* §5 — colour, shadow and transform only. Nothing here can trigger layout. */
     transition:
-      filter 120ms cubic-bezier(0.16, 1, 0.3, 1),
-      transform 120ms cubic-bezier(0.16, 1, 0.3, 1),
-      box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1);
+      background-color 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 120ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   /*
-   * The bloom under the label.
-   *
-   * z-index -1 with isolation on the button paints it ABOVE the background layers and
-   * BELOW the label — the one ordering that lets a single element carry both a
-   * gradient body and a glow without a wrapper div at every call site.
+   * THE RESTING EDGE IS THE FILL MOVED A STEP TOWARD THE PAGE — 28% of `--raised` mixed
+   * in. On the light theme that is a lighter rim (1.72:1 against the fill, the same lift
+   * the old solved rims had); on the dark theme the tints are already light, so the same
+   * mix is a slightly deeper outline. One rule, both themes, every variant.
    */
+  @supports (color: color-mix(in srgb, red, blue)) {
+    .btn {
+      border-color: color-mix(in srgb, rgb(var(--btn)) 72%, rgb(var(--raised)));
+    }
+  }
+
   /*
    * ── THE WAVE ── a ripple out of the button on release.
    *
-   * ITS COLOUR IS THE BUTTON'S OWN RIM, `--btn-ring`, which is what makes this one rule
-   * serve nine variants and both themes without a single override. Blue commits ripple
-   * blue, red destroys ripple red, amber warns ripple amber; the neutral pill ripples in
-   * `--line`, which inverts with the surface it sits on. A fixed white wave would have
-   * been invisible on the pale secondary and wrong on the amber, and a fixed colour would
-   * have been the one part of the button that ignored its meaning.
-   *
-   * HOW IT RUNS WITHOUT JAVASCRIPT. The trick is which state carries the transition.
-   * `:active` sets the small, opaque start and turns transitions OFF, so pressing snaps
-   * the wave to its origin instantly. Releasing drops `:active`, and the resting rule —
-   * which DOES carry a transition — animates it out to twice the button and to nothing.
-   * The wave is therefore the release, not the press, which is also when a person is
-   * looking for confirmation that the tap registered.
-   *
-   * `z-index: -1` under `isolation: isolate`, exactly like the bloom below it: above the
-   * button's own background layers, below the label. `pointer-events: none` so the
-   * expanding circle can never intercept the click that spawned it.
-   *
-   * Nothing here can trigger layout — transform and opacity only, per §5.
+   * ITS COLOUR IS THE BUTTON'S OWN RING, `--btn-ring`, which is what makes this one rule
+   * serve every variant and both themes without an override. `:active` sets the small,
+   * opaque start and turns transitions OFF, so pressing snaps the wave to its origin;
+   * releasing drops `:active`, and the resting rule's transition runs it outward.
    */
   .btn::before {
     content: '';
@@ -785,7 +873,6 @@
     pointer-events: none;
   }
 
-  /* The resting rule owns the animation: this is what a RELEASE runs. */
   .btn:not(:active)::before {
     transition:
       transform 520ms cubic-bezier(0.16, 1, 0.3, 1),
@@ -806,576 +893,240 @@
   }
 
   /*
-   * ── THE RISE ── a panel of the hover colour that climbs the button.
-   *
-   * `transform: scaleY(0)` FROM THE BOTTOM EDGE, not `top: 100%` as the reference does.
-   * Both look identical — a coloured face growing upward — but the reference's version
-   * sits a full button-height BELOW the button while at rest, which is only invisible
-   * because its container clips. Ours cannot clip: buttons here carry badge dots pinned
-   * outside their own box, and `overflow: hidden` would shear them off. A scale never
-   * leaves the box, so nothing has to be clipped and nothing gets cut.
-   *
-   * IT IS ALSO WHAT MAKES THE HOVER COLOUR FADE. The fill is a gradient LAYER and
-   * gradients are not animatable, so setting a different `--btn` on hover snapped — the
-   * limitation flagged when those colours went in. A transform is animatable and
-   * composited, so the same colour now arrives as a wipe instead of a jump, and the
-   * refactor that would have been needed to do it with `background-color` is not.
-   *
-   * `z-index: -1` under `isolation: isolate`: above the button's own background layers,
-   * below its label. The label therefore stays put and stays legible while the colour
-   * passes behind it — the contrast figures on each variant are solved against exactly
-   * this colour for that reason.
-   *
-   * This replaces the bloom that used to live here. `--btn-bloom` is still declared by
-   * the variants and is now unread; it is left in place because the pale pill's dark-mode
-   * pass sets it, and a token that is set but unused costs nothing next to a rule that
-   * has to be found and edited in five places to remove it.
-   */
-  .btn::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    border-radius: inherit;
-    background: rgb(var(--btn-rise));
-    transform: scaleY(0);
-    transform-origin: bottom;
-    transition: transform 460ms cubic-bezier(0.23, 1, 0.32, 1);
-    pointer-events: none;
-  }
-
-  .btn:hover:not(:disabled)::after {
-    transform: scaleY(1);
-  }
-
-  /* Nothing rises out of a control that will not accept the click. */
-  .btn:disabled::after {
-    display: none;
-  }
-
-  /*
-   * THE GLYPH TURNS AS THE COLOUR ARRIVES — the second half of the reference, and the
-   * part that makes the button feel like it answered rather than just changed shade.
-   *
-   * `rotateY`, so it turns about its own vertical axis and is briefly edge-on. On a
-   * symmetrical mark that reads as a flip; on an asymmetric one it reads as the icon
-   * turning to face you. Either is right.
-   *
-   * Scoped to `.btn svg` and no further. The rail's nav icons are inside links, not
-   * buttons, and they already have the fill effect of their own — two animations on one
-   * glyph is a fidget, not a response.
-   */
-  .btn svg {
-    transition: transform 460ms cubic-bezier(0.23, 1, 0.32, 1);
-  }
-
-  .btn:hover:not(:disabled) svg {
-    transform: rotateY(360deg);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    /*
-     * The colour still arrives — it is the hover state, not decoration. It stops
-     * travelling, and the glyph stops turning entirely: a spin carries no information
-     * that the colour behind it has not already given.
-     */
-    .btn::after {
-      transition: opacity 100ms ease-out;
-      transform: scaleY(1);
-      opacity: 0;
-    }
-
-    .btn:hover:not(:disabled)::after {
-      opacity: 1;
-    }
-
-    .btn svg,
-    .btn:hover:not(:disabled) svg {
-      transition: none;
-      transform: none;
-    }
-  }
-
-  /**
-   * THE RIM RUNS THE BUTTON'S BORDER ON HOVER, in five colours. BUTTONS ONLY — the cards
-   * used to wear the same line and no longer do.
-   *
-   * `:focus-visible` as well as `:hover`, so a keyboard user gets the same "you are on
-   * this one" cue a pointer gets. Not bare `:focus` — every button clicked with a mouse
-   * would keep sweeping after the click.
+   * HOVER: one step, the brand ring, a stronger cast shadow and a one-pixel lift.
+   * `:focus-visible` as well, so a keyboard user gets the same "you are on this one" cue
+   * a pointer gets — and not bare `:focus`, or every button clicked with a mouse would
+   * stay lit after the click.
    */
   .btn:hover:not(:disabled),
-  .btn:focus-visible:not(:disabled) {
-    /*
-     * IT NO LONGER STARTS AND ENDS ON THE BUTTON'S OWN RING. That version kept a red
-     * destroy button ringing red while only a short segment carried colour — quieter, and
-     * quiet was the problem. The variant is still readable from its FILL, which is the
-     * part that never moves.
-     */
-    /*
-     * Inline for the reason spelled out beside the five rim colours on `:root`: a gradient
-     * reading `--rim-angle` has to be declared on the element that animates it, and
-     * `--btn-rim-layer` IS declared here, on the button.
-     */
-    --btn-rim-layer: conic-gradient(
-      from var(--rim-angle),
-      rgb(var(--rim-red)) 0deg,
-      rgb(var(--rim-blue)) 72deg,
-      rgb(var(--rim-orange)) 144deg,
-      rgb(var(--rim-green)) 216deg,
-      rgb(var(--rim-pink)) 288deg,
-      rgb(var(--rim-red)) 360deg
-    );
-    /*
-     * THE RING'S GLOSS IS TURNED DOWN WHILE THE RIM RUNS, and this is the half of the fix
-     * that is not about colour.
-     *
-     * Layer three is a bevel painted OVER the ring — white at 0.7 along the top edge,
-     * white at 0.45 along the bottom. It is what gives the resting button its machined
-     * edge, and it also washes almost all the colour out of anything underneath: rendered
-     * side by side, the same conic gradient with and without it is the difference between
-     * a hint and a line. Softened to 0.16 the button keeps its shape and the rim becomes
-     * legible.
-     *
-     * The other three layers are repeated verbatim rather than left alone because
-     * `background-image` is a list: overriding it means restating all of it.
-     */
-    /*
-     * FIVE LAYERS NOW: the flare is added ABOVE the colour ring and below the ring's own
-     * gloss, so the bright line crosses the rim rather than sitting under it. The clip
-     * list gains a matching `border-box` — a background-clip list shorter than its
-     * background-image list repeats, and getting that wrong paints the ring across the
-     * label.
-     */
-    background-clip: padding-box, padding-box, border-box, border-box, border-box;
-    background-image:
-      linear-gradient(180deg, var(--btn-top) 0%, transparent 46%, var(--btn-bottom) 100%),
-      linear-gradient(rgb(var(--btn)), rgb(var(--btn))),
-      linear-gradient(
-        180deg,
-        rgb(255 255 255 / 0.16) 0%,
-        rgb(255 255 255 / 0.04) 40%,
-        rgb(0 0 0 / 0.1) 100%
-      ),
-      conic-gradient(
-        from var(--rim-angle),
-        rgb(255 255 255 / 0) 0deg,
-        rgb(255 255 255 / 0) 318deg,
-        rgb(255 255 255 / calc(0.55 * var(--rim-glow))) 340deg,
-        rgb(255 255 255 / calc(0.95 * var(--rim-glow))) 352deg,
-        rgb(255 255 255 / 0) 360deg
-      ),
-      var(--btn-rim-layer);
-    animation:
-      rim-run 1.6s linear infinite,
-      rim-blink 0.9s ease-in-out infinite;
+  .btn:focus-visible:not(:disabled),
+  .btn.is-hover {
+    background-color: var(--btn-hover);
+    border-color: rgb(var(--brand-sub) / 0.6);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.12),
+      0 2px 4px rgb(16 25 32 / 0.12),
+      0 10px 20px -8px rgb(var(--btn) / 0.5);
+    transform: translateY(-1px);
   }
 
-  /*
-   * The colour without the travel, for anybody who asked for less motion. The global
-   * reduced-motion block would otherwise clamp this to a single 100ms lap, which is the
-   * most distracting version of it available.
-   */
-  @media (prefers-reduced-motion: reduce) {
-    .btn:hover:not(:disabled),
-    .btn:focus-visible:not(:disabled) {
-      animation: none;
-      --btn-rim-layer: var(--rim-sweep-still);
-    }
-  }
-
-  .btn-primary:hover:not(:disabled) {
-    filter: none;
-  }
-
-  .btn-accent:hover:not(:disabled) {
-    filter: none;
-  }
-
-  .btn-checkin:hover:not(:disabled) {
-    filter: none;
-  }
-
-  .btn-checkout:hover:not(:disabled) {
-    filter: none;
-  }
-
-  .btn-danger:hover:not(:disabled) {
-    filter: none;
-  }
-
-  .btn-success:hover:not(:disabled) {
-    filter: none;
-  }
-
-  .btn-warn:hover:not(:disabled) {
-    filter: none;
-  }
-
-  /*
-   * The pale pill moves to the surface BENEATH it — `--raised` is the lightest thing on
-   * the page and `--surface` is the card under it, so this is the one hover in the set
-   * that needs no literal: both tokens invert together, and the step is downward on
-   * either theme, which is the direction every variant above runs.
-   */
-  .btn-secondary:hover:not(:disabled) {
-    filter: none;
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .btn::after {
-      transition: opacity 100ms ease-out;
-    }
-  }
-
-  /* Pressed: the pill sinks INTO the rim — outer glow out, inner shadow in. */
-  .btn:active:not(:disabled) {
+  /* Pressed: one step further, and the pill sinks — glow out, inner shadow in. */
+  .btn:active:not(:disabled),
+  .btn.is-active {
+    background-color: var(--btn-active);
     transform: translateY(1px);
     box-shadow:
-      inset 0 2px 6px rgb(0 0 0 / 0.35),
-      0 1px 1px rgb(16 25 32 / 0.18);
+      inset 0 2px 6px rgb(0 0 0 / 0.25),
+      0 1px 1px rgb(16 25 32 / 0.12);
   }
 
   /*
    * §4.6 / §9 — disabled is desaturated AND flattened, never just faded. Opacity alone
-   * leaves the gloss and the glow intact, and a dimmed-but-shiny button still reads as
-   * pressable. The reason still has to be rendered in words by the caller.
+   * leaves the shadow intact, and a dimmed-but-lifted button still reads as pressable.
+   * The reason still has to be rendered in words by the caller.
    */
   .btn:disabled {
     cursor: not-allowed;
     opacity: 0.45;
     filter: saturate(0.3);
-    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14);
+    transform: none;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12);
   }
 
-  .btn:disabled::after {
-    opacity: 0;
-  }
-
-  /* ── The rim. ──
-   *
-   * EVERY BUTTON IS OUTLINED IN ITS OWN COLOUR, one step lighter than its fill.
-   *
-   * `.btn` paints the ring as its own background layer, so each variant only has to name
-   * a colour. What it names now is a tint of that variant's own fill rather than a token
-   * borrowed from somewhere else — a navy button was ringed in the brand's blue-grey,
-   * which is a different hue family and read as a mismatched edge rather than a lit one.
-   *
-   * LIGHTER, ALWAYS, because the rim is meant to catch light from above. Three of these
-   * used to point at the unsuffixed half of a §1.2 pair — `--leave`, `--present`,
-   * `--warn` — and those invert by design so red and green TEXT stays legible on a dark
-   * canvas. With the fills now pinned, that left the rim DARKER than its fill on the
-   * light theme and lighter on the dark one: the same button lit from above or from
-   * below depending on a system setting.
-   *
-   * SOLVED, NOT PICKED. Each is its fill mixed with white until the rim sits at 1.75:1
-   * against it — the same perceived lift on all seven. A flat percentage would not do
-   * that: 30% white on the navy is a strong edge and on the amber is almost nothing,
-   * because a pale colour has less room above it. The mix that reaches 1.75 ranges from
-   * 19% to 57% for exactly that reason.
-   *
-   * Pinned across both themes, like the fills they belong to. A rim that moved while its
-   * fill did not would be the one part of the button that changed with the setting.
-   */
-
-  /* ── Variants. ──
-   *
-   * THESE TWO TOKENS NO LONGER DECIDE THE FILL, and the declarations are kept anyway.
-   *
-   * Combination 1 below repoints `--btn` to `--raised` for all six, so every committing
-   * button is the same neutral pill and the colours here paint nothing. They are left in
-   * place because they ARE the lever back: delete the `--btn` line from combination 1
-   * and green approve, red reject and the two halves of a punch return, each still
-   * wearing the warm rim. Solved values are cheap to keep and expensive to re-derive —
-   * the dark-theme pass at the foot of this file explains what it cost to get the danger
-   * red right once already.
-   */
+  /* ── Variants. Three variables each; the ripple ring is the fill a step lighter. ── */
   .btn-primary {
-    --btn-rise: 48 86 128; /* #305680  white 7.59:1 — the hover panel */
-    --btn: var(--brand);
-    --btn-ring: 117 153 191; /* #7599BF — its own fill, +1.75:1 */
+    --btn: var(--fill-brand);
+    --btn-hover: rgb(var(--fill-brand-hover));
+    --btn-active: rgb(var(--fill-brand-active));
+    --btn-ring: 117 153 191; /* #7599BF */
   }
 
-  /**
-   * The VISION steel, for the phone's own actions.
-   *
-   * Every download control in the console is one component, and it was `btn-secondary` —
-   * a pale near-white pill. Against this design's language that is the shape of a
-   * dismiss, not of the one thing on the screen you are there to press, and it is the
-   * only control on those pages not in the accent the Live disc and the selected segment
-   * already use. Same fill as those, so a person learns the colour once.
-   *
-   * The ring lightens rather than darkens, which is the direction every other variant in
-   * this block runs — the rim catches light from above.
-   */
   .btn-accent {
-    --btn-rise: 71 102 132; /* #476684  white 6.00:1 — the hover panel */
-    --btn: var(--accent);
-    --btn-ring: 146 171 196; /* #92ABC4 — its own fill, +1.75:1 */
+    --btn: var(--fill-accent);
+    --btn-hover: rgb(var(--fill-accent-hover));
+    --btn-active: rgb(var(--fill-accent-active));
+    --btn-ring: 146 171 196; /* #92ABC4 */
   }
 
   .btn-checkin {
-    --btn-rise: 22 38 66; /* #162642  white 15.1:1 — the hover panel */
-    --btn: var(--checkin);
-    --btn-ring: 79 101 138; /* #4F658A — its own fill, +1.75:1 */
+    --btn: var(--fill-checkin);
+    --btn-hover: rgb(var(--fill-checkin-hover));
+    --btn-active: rgb(var(--fill-checkin-active));
+    --btn-ring: 79 101 138; /* #4F658A */
   }
 
   .btn-checkout {
-    --btn-rise: 69 29 28; /* #451D1C  white 14.5:1 — the hover panel */
-    --btn: var(--checkout);
-    --btn-ring: 140 89 87; /* #8C5957 — its own fill, +1.75:1 */
+    --btn: var(--fill-checkout);
+    --btn-hover: rgb(var(--fill-checkout-hover));
+    --btn-active: rgb(var(--fill-checkout-active));
+    --btn-ring: 140 89 87; /* #8C5957 */
   }
 
-  /**
-   * `--leave-soft`, NOT `--leave`, and the difference is the whole dark-mode pass this
-   * file used to carry.
-   *
-   * The palette's rule at the top is "-soft fills, unsuffixed carries text": the
-   * unsuffixed half LIGHTENS on the dark theme so red text stays legible on a dark
-   * canvas. A button filling with it came out pale salmon there, which needed an
-   * override to put back. The -soft half is pinned on both themes and carries white at
-   * 4.91:1, so one value is correct on either canvas and there is nothing to override.
-   */
   .btn-danger {
-    --btn-rise: 139 66 62; /* #8B423E  white 7.13:1 — the hover panel */
-    --btn: var(--leave-soft);
-    --btn-ring: 202 138 134; /* #CA8A86 — its own fill, +1.75:1 */
+    --btn: var(--fill-danger);
+    --btn-hover: rgb(var(--fill-danger-hover));
+    --btn-active: rgb(var(--fill-danger-active));
+    --btn-ring: 202 138 134; /* #CA8A86 */
   }
 
-  /**
-   * A LITERAL, which globals.css is the one file allowed to hold.
-   *
-   * Neither half of the green pair works under a white label: `--present` is 1.93:1 —
-   * it exists to carry text on a dark card — and `--present-soft` is 3.42:1, chosen as
-   * a fill BEHIND dark text rather than under white. This is the same green solved for
-   * white at 4.61:1, pinned on both themes for the reason above.
-   */
   .btn-success {
-    --btn-rise: 46 103 79; /* #2E674F  white 6.63:1 — the hover panel */
-    --btn: 58 130 100; /* #3A8264  white 4.61:1 */
-    --btn-ring: 120 170 149; /* #78AA95 — its own fill, +1.75:1 */
+    --btn: var(--fill-success);
+    --btn-hover: rgb(var(--fill-success-hover));
+    --btn-active: rgb(var(--fill-success-active));
+    --btn-ring: 120 170 149; /* #78AA95 */
   }
 
-  /**
-   * CAUTION, which is a third thing and had no variant.
-   *
-   * Deactivating somebody is not a commit and not a destruction: it stops their access
-   * today and one tap puts it back. Blue understates it — it reads as an ordinary
-   * action — and red overstates it, which matters because red is what Remove wears two
-   * inches away and the two must not be confused at a glance.
-   *
-   * THE LABEL IS DARK, and pinned dark, which is the one place this variant departs
-   * from every other solid button. Amber is a light colour: white on `--warn-soft` is
-   * 2.50:1, so a white label here would be the only unreadable button in the product.
-   * Ink on it is 7.05:1. And the value is a literal rather than `var(--ink)` because
-   * `--ink` inverts to near-white on the dark theme, which would reintroduce exactly
-   * the 2.50:1 it is here to avoid — the fill is pinned, so its label must be too.
-   *
-   * The dome inverts with the label for the same reason the secondary's does: a
-   * dark-topped gradient on a light fill reads as a smudge rather than a curve.
-   */
   .btn-warn {
-    --btn-rise: 158 132 66; /* #9E8442  ink 4.90:1 — the hover panel */
-    --btn: var(--warn-soft);
-    --btn-ring: 228 215 180; /* #E4D7B4 — its own fill, +1.75:1 */
+    --btn: var(--fill-warn);
+    --btn-hover: rgb(var(--fill-warn-hover));
+    --btn-active: rgb(var(--fill-warn-active));
+    --btn-ring: 228 215 180; /* #E4D7B4 */
     --btn-label: 22 25 28; /* #16191C on #C0A050 — 7.05:1, both themes */
-    --btn-top: rgb(255 255 255 / 0.45);
-    --btn-bottom: rgb(0 0 0 / 0.1);
-    --btn-bloom: rgb(var(--warn-soft) / 0.5);
-
-    text-shadow: 0 1px 0 rgb(255 255 255 / 0.35);
   }
 
-  /* -------------------------------------------------------------------------
-   * ── AURORA ── three colour combinations, assigned by the ROLE a control plays.
-   *
-   *   1  gold → red → orange    the RIM of every committing button
-   *   2  —                      (was the outline family; folded into 1)
-   *   3  red → green → blue     every text link
-   *
-   * COMBINATION 1 USED TO BE red → orange → blue IN THE FILL, and combination 2 the warm
-   * rim on the secondary. They have collapsed into each other: the fill is now a neutral
-   * surface on every solid button, and the warm rim is what says a button commits. What
-   * used to be two families is one pill in two weights — rim and glow, or hairline and
-   * flat.
-   *
-   * One rule, applied from here rather than at eighty-six call sites, which is the
-   * only reason it can claim to cover the whole app: a button added next month is in
-   * the scheme without anybody remembering to put it there.
-   *
-   * WHERE EACH COMBINATION IS ALLOWED TO LAND IS A CONTRAST DECISION, not a taste one.
-   * Combination 1 no longer sits under a label at all — it is a 2px edge — so it is free
-   * to use the soft halves of each §1.2 pair and inherit their theme swap, which is
-   * exactly what makes one rule serve both canvases. Combination 3 IS the text and reads
-   * the same pairs for the same reason.
-   *
-   * The earlier version of this block put the gradient on the LABEL of a filled button
-   * and it is gone: a colour light enough to be legible on a mid-tone fill is four
-   * percent off white, so the effect was a shimmer nobody could name. The fill is where
-   * a gradient on a solid button is actually visible.
-   *
-   * NOTHING HERE MOVES. All three combinations were briefly animated — the gradients ran
-   * at 200% width and drifted across on a ping-pong loop — and the travel is gone by
-   * request. Which also means the stops now span the element rather than half of it, so
-   * every button and link shows all three colours at once instead of whichever two
-   * happened to be under the window. There is nothing left for the reduced-motion block
-   * at the foot of this file to neutralise.
-   * ---------------------------------------------------------------------- */
-
-  /* ── 1 ── the fill IS the meaning. ──
-   *
-   * There is deliberately no rule here.
-   *
-   * Every solid button now takes its background from its own variant above — blue
-   * commits, red destroys, amber warns, green approves, navy and maroon are the two
-   * halves of a punch — and `.btn` already defaults to the white label and the dark-top
-   * dome that a saturated fill needs. The shortest way to say "each button is its own
-   * colour" is to let the base do it and add nothing.
-   *
-   * TWO EARLIER VERSIONS SAT HERE AND BOTH LOST THE COLOUR. First a red → orange → blue
-   * gradient in the body, which made Approve and Reject the same three colours and
-   * readable only by their words. Then a neutral `--raised` fill on all six with the
-   * gradient moved to a warm rim, which had the same effect for the same reason — a rim
-   * is not what anybody sees first on a roster being worked through at speed.
-   *
-   * WHAT COLOUR MEANS IS NOT A TASTE QUESTION HERE, and that is why the fills are chosen
-   * against their labels rather than by eye:
-   *
-   *     brand      #3D6FA5   white 5.23:1     commit
-   *     leave-soft #B2544F   white 4.91:1     destroy
-   *     warn-soft  #C0A050   INK   7.05:1     caution — see .btn-warn
-   *     success    #3A8264   white 4.61:1     approve
-   *     checkin    #24406E   white 10.3:1     punch in
-   *     checkout   #6E2F2C   white 10.0:1     punch out
-   *     raised     #F4F6F8   ink  16.3:1      dismiss
-   *
-   * EVERY ONE OF THOSE FILLS IS PINNED ACROSS BOTH THEMES, which is what removed the
-   * dark-mode pass this file used to need. The palette's rule is "-soft fills,
-   * unsuffixed carries text", and the unsuffixed halves LIGHTEN on the dark theme so red
-   * text stays legible on a dark canvas — so a button filling with `--leave` came out
-   * pale salmon there and needed its own override. Filling with `--leave-soft` instead
-   * is the rule working as written, and it means one value serves both canvases.
-   */
-
   /*
-   * NOTHING TO PIN ANY MORE, and the deletion here is the point.
-   *
-   * `--aurora-orange` swaps to a lighter value on the dark theme, which used to be
-   * wrong for these because they filled with it under a WHITE label — 1.8:1. The fill
-   * is gone; the colour now runs along a 2px rim with nothing read on it, so the
-   * theme's own value is not merely acceptable, it is the one that belongs: a rim that
-   * did not lighten with the canvas would be the only edge in the console that ignored
-   * the setting.
-   */
-
-  /*
-   * THE QUIET TIER, and the only thing separating it from the pill above.
-   *
-   * Same geometry, same fill, same lettering — a hairline rim instead of the warm one,
-   * no bloom, and a shadow that sits rather than lifts. That is enough: put Close beside
-   * Edit pay and the eye goes to the one with the coloured edge, without either having
-   * to be a different shape or a different colour.
-   *
-   * IT USED TO BE THE OTHER WAY ROUND. This was the pale sibling of a saturated primary,
-   * and it wore the warm rim itself. Now the rim is what MARKS a committing action, so
-   * leaving it here would put the same mark on the button whose whole job is to not be
-   * pressed — and a dialog would offer two identical controls.
-   *
-   * The dome still INVERTS — light at the top, faintly shaded at the bottom — because a
-   * dark-topped gradient on this fill reads as a smudge rather than a curve.
+   * THE QUIET TIER. The pale pill is the raised surface with the ink on it, edged in
+   * `line`; hover takes the brand wash, the press a wash with a little more brand in it.
+   * No cast shadow: a dismissal that glows is asking to be pressed.
    */
   .btn-secondary {
-    --btn-rise: var(--surface); /* the card beneath it — inverts with the theme */
     --btn: var(--raised);
+    --btn-hover: rgb(var(--brand-wash));
+    --btn-active: rgb(var(--brand-wash));
     --btn-ring: var(--line);
     --btn-label: var(--ink);
-    --btn-top: rgb(255 255 255 / 0.7);
-    --btn-bottom: rgb(0 0 0 / 0.06);
-    /* No glow. A dismissal that blooms is asking to be pressed. */
-    --btn-bloom: transparent;
 
-    text-shadow: 0 1px 0 rgb(255 255 255 / 0.55);
     box-shadow:
       inset 0 1px 0 rgb(255 255 255 / 0.5),
       0 1px 1px rgb(16 25 32 / 0.08);
+  }
 
-    /*
-     * The ring shine is switched off with the rim. It exists to make a coloured edge
-     * read as turned metal; over a hairline of `--line` it only smears it.
-     */
-    background-image:
-      linear-gradient(180deg, var(--btn-top) 0%, transparent 46%, var(--btn-bottom) 100%),
-      linear-gradient(rgb(var(--btn)), rgb(var(--btn))),
-      linear-gradient(transparent, transparent),
-      linear-gradient(rgb(var(--btn-ring)), rgb(var(--btn-ring)));
+  @supports (color: color-mix(in srgb, red, blue)) {
+    .btn-secondary {
+      --btn-active: color-mix(in srgb, rgb(var(--brand-wash)) 85%, rgb(var(--brand)));
+      border-color: rgb(var(--line));
+    }
+  }
+
+  .btn-secondary:hover:not(:disabled),
+  .btn-secondary:focus-visible:not(:disabled),
+  .btn-secondary.is-hover {
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.5),
+      0 1px 2px rgb(16 25 32 / 0.1);
   }
 
   /*
-   * Chrome, not command: toolbar and dialog-close controls that need the pill's
-   * geometry so they line up with real buttons, but must not compete with them. The
-   * rim and fill arrive on hover only.
+   * THE GHOST. No fill, the brand ink as its label, and the brand wash arriving on hover
+   * — the same wash a selected row or a current chip wears, so "this is the one under
+   * the pointer" is said the way the rest of the console says it.
    */
-  /* ── 3 ── red → green → blue, on every text link.
+  .btn-ghost {
+    --btn: var(--raised);
+    --btn-hover: rgb(var(--brand-wash));
+    --btn-active: rgb(var(--brand-wash));
+    --btn-ring: var(--brand-sub);
+    --btn-label: var(--brand-ink);
+
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    font-weight: 500;
+  }
+
+  .btn-ghost:hover:not(:disabled),
+  .btn-ghost:focus-visible:not(:disabled),
+  .btn-ghost.is-hover {
+    border-color: transparent;
+    box-shadow: none;
+    transform: none;
+  }
+
+  .btn-ghost:active:not(:disabled),
+  .btn-ghost.is-active {
+    box-shadow: inset 0 2px 5px rgb(16 25 32 / 0.14);
+  }
+
+  .btn-ghost:disabled {
+    filter: none;
+  }
+
+  /* A ghost on a dark fill — a toolbar over the navy band. White, whatever the theme,
+     because the band is navy whatever the theme says. */
+  .btn-ghost.btn-on-fill {
+    --btn-label: 255 255 255;
+    --btn-hover: rgb(255 255 255 / 0.14);
+    --btn-active: rgb(255 255 255 / 0.22);
+    --btn-ring: 255 255 255;
+
+    border-color: rgb(255 255 255 / 0.25);
+  }
+
+  .btn-ghost.btn-on-fill:hover:not(:disabled),
+  .btn-ghost.btn-on-fill.is-hover {
+    border-color: rgb(255 255 255 / 0.45);
+  }
+
+  /* The one dark pill: the back control on the auth screens. */
+  .btn-back {
+    --btn: 22 28 35; /* #161C23 */
+    --btn-hover: #222b36;
+    --btn-active: #121820;
+    --btn-ring: var(--line);
+    --btn-label: 255 255 255;
+  }
+
+  /*
+   * A control that is disabled BECAUSE IT HAS NOTHING TO DO, as opposed to one refusing
+   * a press: drawn as a quiet fact rather than a greyed-out action.
+   */
+  .btn-inert:disabled {
+    opacity: 1;
+    filter: none;
+    background-color: rgb(var(--raised));
+    border-color: rgb(var(--line));
+    color: rgb(var(--ink3));
+    box-shadow: none;
+  }
+
+  /* ── Links: one hue. ──
+   * Every plain text link is the brand ink with a quiet underline that firms up on
+   * hover. It used to be a red-to-green-to-blue gradient — status colours standing in for
+   * "clickable", which is exactly the confusion §4.3 exists to prevent. On the navy band
+   * and the glass header the ink is white, because the band is navy on both themes.
    *
-   * ALL THREE STOPS ARE §1.2 PAIRS — `--absent`, `--present`, `--brand-ink` — which is
-   * a coincidence worth keeping: the combination asked for is literally red, green and
-   * blue, and this palette already carries a solved value for each on both themes. So
-   * the link inherits the theme swap for free, dark on a pale card and pale on a dark
-   * one, and no override is needed for either.
-   *
-   * `.link-aurora` is the explicit opt-in; the bare `a` rule below is what makes the
-   * claim "every link" true. Both land here.
+   * The selector is deliberately narrow: an <a> with no element children and no button
+   * class, so the nav's icon-and-label links and every pill are left to their own rules.
    */
   .link-aurora,
   a:not(.btn):not([class*='btn-']):not(:has(*)) {
+    color: rgb(var(--brand-ink));
     text-decoration: underline;
-    text-decoration-color: rgb(var(--absent) / 0.4);
-    text-underline-offset: 3px;
-    transition: text-decoration-color 120ms ease-out;
+    text-decoration-color: rgb(var(--brand-ink) / 0.4);
+    text-underline-offset: 2px;
+    transition:
+      color 120ms ease-out,
+      text-decoration-color 120ms ease-out;
   }
 
   .link-aurora {
     font-weight: 600;
   }
 
-  @supports (background-clip: text) or (-webkit-background-clip: text) {
-    .link-aurora,
-    a:not(.btn):not([class*='btn-']):not(:has(*)) {
-      background-image: linear-gradient(
-        100deg,
-        rgb(var(--absent)) 0%,
-        rgb(var(--present)) 50%,
-        rgb(var(--brand-ink)) 100%
-      );
-      background-clip: text;
-      -webkit-background-clip: text;
-      color: transparent;
-    }
-
-    /*
-     * THE CHROME BANDS ARE NAVY ON BOTH THEMES, so the links on them cannot follow the
-     * theme swap the rule above depends on. `--absent` and friends are solved against a
-     * PALE card; on #050E25 the light theme's values would be the darkest thing in the
-     * bar. These are the dark theme's own values, pinned, because the band does not
-     * change with the setting.
-     */
-    .glass-header a:not(.btn):not([class*='btn-']):not(:has(*)),
-    .bg-nav a:not(.btn):not([class*='btn-']):not(:has(*)) {
-      background-image: linear-gradient(
-        100deg,
-        #f2a8a0 0%,
-        #83c9aa 50%,
-        #a0bede 100%
-      );
-      text-decoration-color: rgb(255 255 255 / 0.35);
-    }
+  .glass-header a:not(.btn):not([class*='btn-']):not(:has(*)),
+  .bg-nav a:not(.btn):not([class*='btn-']):not(:has(*)) {
+    color: rgb(255 255 255);
+    text-decoration-color: rgb(255 255 255 / 0.35);
   }
 
-  /* Transparent text takes a transparent focus ring and a transparent underline with
-     it, so both are stated in a colour rather than in currentColor. */
   .link-aurora:hover,
   a:not(.btn):not([class*='btn-']):not(:has(*)):hover {
-    text-decoration-color: rgb(var(--brand-ink) / 0.8);
+    text-decoration-color: rgb(var(--brand-ink) / 0.9);
+  }
+
+  .glass-header a:not(.btn):not([class*='btn-']):not(:has(*)):hover,
+  .bg-nav a:not(.btn):not([class*='btn-']):not(:has(*)):hover {
+    text-decoration-color: rgb(255 255 255 / 0.75);
   }
 
   .link-aurora:focus-visible,
@@ -1385,33 +1136,6 @@
     border-radius: 2px;
   }
 
-  /*
-   * ── THE FLIP ── the entrance a dialog makes, with the pause that makes it read.
-   *
-   * `enter-card` at 200ms was too quick to see. A 14° turn takes about a fifth of a
-   * second to travel, and at 200ms the whole thing is over before the eye has found the
-   * panel — so what arrived read as an appearance rather than as a card turning over,
-   * which is the point of the animation.
-   *
-   * THE DELAY IS CHOREOGRAPHY, NOT PADDING. The scrim lands first and the panel turns in
-   * behind it, which is the order the two things actually happen in: the page dims, then
-   * something is put in front of it. Ninety milliseconds is under the threshold where a
-   * control feels unresponsive to a tap, and it is what stops the dialog and its own
-   * backdrop arriving in the same frame as one indistinct block.
-   *
-   * `backwards` IS LOAD-BEARING and is the whole reason a delay is safe here. Without a
-   * fill mode the element holds its FINAL state during the delay — fully opaque, facing
-   * front — and then snaps back to the start when the animation begins. The dialog would
-   * flash on, vanish, and flip in. `backwards` applies the `from` keyframe through the
-   * delay instead, so it stays invisible until its turn.
-   *
-   * The easing is the reference's own — a long, decelerating settle rather than this
-   * file's usual snap, because it is the curve that makes a turn look like weight.
-   *
-   * NOT ON THE TOAST, which shares the same keyframes. A toast is a notification, not a
-   * decision: one that waits 90ms and then takes 420 to arrive is a slower toast, and
-   * there is nothing behind it for the delay to be choreographed against.
-   */
   .flip-in {
     animation: enter-card 420ms cubic-bezier(0.23, 1, 0.32, 1) 90ms backwards;
   }
@@ -1540,221 +1264,6 @@
    * showing a combination anywhere but the rim.
    */
 
-  /* ── 5 ── teal → indigo → magenta, on a dark body, and the ONE control wearing it.
-   *
-   * The back control, which is not in any of the other families because it is not doing
-   * any of their jobs. It does not commit anything, so it must not look like the
-   * primary; it is not a link in a sentence; and the outline combination would have
-   * bracketed it with Cancel and Edit, which are choices offered INSIDE a form rather
-   * than the way off the page entirely.
-   *
-   * THE COMBINATION IS ON THE RIM, NOT THE FILL, which is the third shape this control
-   * has taken and the right one. Filled, it was a small saturated pill in three hues
-   * nothing else uses — loud for something whose whole job is to be available without
-   * being pressed. On a dark body the same three colours draw a 2px edge instead, so
-   * the button reads as a quiet dark object that happens to be outlined in its own
-   * colour. The gradient is still the identifier; it just stopped shouting.
-   *
-   * ALL THREE STOPS ARE LITERALS, unusually, and they have to be — §1.2 has no teal, no
-   * indigo and no magenta, because none of them has ever meant anything in this product.
-   * That is exactly why they were available.
-   *
-   * THE BODY IS PINNED DARK ON BOTH THEMES, like `--brand-band` and for the same reason.
-   * Following `--raised` would make it #F4F6F8 on the light theme — a white label on a
-   * white pill — and the alternative, flipping the label to ink, would give the back
-   * control two completely different appearances depending on a system setting nobody
-   * set deliberately. #161C23 carries white at 17.2:1, and reads as a
-   * deliberate dark object on the pale auth canvas at 15.8:1.
-   *
-   * The dome and the ring shine are switched off. Both exist to make a solid fill read
-   * as turned metal, and on a flat dark body under a coloured edge they only muddy the
-   * one line doing the work.
-   */
-  .btn-back {
-    /* Drives the cast glow and the disabled desaturation. The body colour, so the
-       shadow under it stays neutral rather than casting indigo onto the page. */
-    --btn: 22 28 35;
-    --btn-label: 255 255 255;
-    --btn-bloom: transparent;
-
-    background-image:
-      linear-gradient(transparent, transparent),
-      linear-gradient(#161c23, #161c23),
-      linear-gradient(transparent, transparent),
-      linear-gradient(100deg, #0b7a89 0%, #6f61c3 50%, #cb248e 100%);
-  }
-
-  /* ── 2 ── gold → red → orange — MOVED UP, to combination 1.
-   *
-   * This block put the warm rim on the secondary, on the reasoning that a coloured rim
-   * around a pale pill was the most that button could show without becoming a primary.
-   * That reasoning held while the primary was a saturated fill. It no longer is: every
-   * committing button now IS that pale pill, so the rim is what tells the two tiers
-   * apart, and leaving it here would have given Close the same edge as Save.
-   *
-   * The stops themselves are unchanged and now live in combination 1 — the soft halves
-   * of each §1.2 pair, which hold steady across both themes because a rim is a rim on
-   * either canvas and nothing is read on one.
-   */
-
-  /*
-   * The ghost is the one button whose background is genuinely EMPTY, which is what
-   * lets it take the combination on its text with no wrapper element: there is no fill
-   * competing for the layer, so the gradient can clip to the glyphs directly.
-   *
-   * `--btn-label` still holds the fallback colour, and `@supports` below is what
-   * decides whether it is used — a browser with no text clipping must not be handed a
-   * transparent word.
-   */
-  .btn-ghost {
-    --btn-label: var(--ink2);
-    --btn-bloom: transparent;
-
-    background-image: none;
-    background-color: transparent;
-    border-color: transparent;
-    box-shadow: none;
-    text-shadow: none;
-    font-weight: 500;
-  }
-
-  /*
-   * NO PANEL ON THE GHOST. Its whole premise is an empty background — a colour climbing
-   * behind its lettering would make it a filled button on hover, which is the one thing
-   * the variant exists not to be. Its hover is the inset scrim further down.
-   */
-  .btn-ghost::after {
-    display: none;
-  }
-
-  /*
-   * The back control gets its own, a step up from its pinned dark body rather than the
-   * default blue. Same reasoning as the body itself: this button is dark on both themes,
-   * so anything it animates to has to be pinned too.
-   */
-  .btn-back {
-    --btn-rise: 34 43 54; /* #222B36 — white 12.9:1 */
-  }
-
-  @supports (background-clip: text) or (-webkit-background-clip: text) {
-    .btn-ghost {
-      background-image: linear-gradient(
-        100deg,
-        rgb(var(--half)) 0%,
-        rgb(var(--absent)) 50%,
-        rgb(var(--aurora-orange)) 100%
-      );
-      background-clip: text;
-      -webkit-background-clip: text;
-      color: transparent;
-    }
-
-    /*
-     * ICONS ARE NOT TEXT, and this is the line that keeps them visible.
-     *
-     * `color: transparent` above is read by every `currentColor` inside the button, so
-     * a ghost carrying an icon — the download control on a report, the icon-only ghost
-     * in the attendance toolbar, which has no label at all — came out with a fully
-     * transparent glyph. Handing the svg back a real colour restores it without
-     * touching the gradient on the words beside it, because `background-clip` is not
-     * inherited and the child never had the gradient in the first place.
-     */
-    .btn-ghost svg {
-      color: rgb(var(--btn-label));
-    }
-
-    /* A ghost on a dark fill — a toolbar over the navy band. The unsuffixed halves are
-       solved against a PALE card, so on #050E25 they would be the darkest thing there.
-       These are the dark theme's own values, pinned, because the band is navy whatever
-       the theme says. */
-    .btn-ghost.btn-on-fill {
-      background-image: linear-gradient(
-        100deg,
-        #decc98 0%,
-        #f2a8a0 50%,
-        #f0a46a 100%
-      );
-    }
-  }
-
-  /*
-   * THE HOVER FILL IS AN INSET SHADOW, not a background-color, and it had to become
-   * one: `background-clip: text` clips the background COLOUR to the glyphs along with
-   * the image, so the old declaration painted a `raised` rectangle exactly the shape of
-   * the word and nothing else. `box-shadow` is not clipped, so it fills the pill.
-   *
-   * `color` is left alone here — on a browser that clips, the text is transparent and
-   * setting it does nothing; on one that does not, it is the hover state of the
-   * fallback.
-   */
-  .btn-ghost:hover:not(:disabled) {
-    filter: none;
-    color: rgb(var(--ink));
-    box-shadow: inset 0 0 0 999px rgb(var(--raised));
-    border-color: rgb(var(--line) / 0.7);
-  }
-
-  /* The press shadow is listed AFTER the hover fill rather than replacing it — a
-     single box-shadow declaration wins outright, and dropping the fill mid-press made
-     the button flash back to transparent under the pointer. */
-  .btn-ghost:active:not(:disabled) {
-    box-shadow:
-      inset 0 0 0 999px rgb(var(--raised)),
-      inset 0 2px 5px rgb(16 25 32 / 0.14);
-  }
-
-  .btn-ghost:disabled {
-    filter: none;
-  }
-
-  /*
-   * A ghost sitting ON a filled band — the phone header's brand blue, the sync pill.
-   *
-   * Plain `.btn-ghost` hovers to `raised`, a near-white that becomes a pale blob on a
-   * mid-blue header, and hovers its label to `ink`, which is nearly black on it. Both
-   * of those tokens are chosen against the page surface; over a filled band the only
-   * safe pair is white on a white scrim.
-   */
-  .btn-ghost.btn-on-fill {
-    --btn-label: 255 255 255;
-
-    border-color: rgb(255 255 255 / 0.25);
-  }
-
-  /* Same substitution as the plain ghost above, and for the same reason: a
-     background-color on a text-clipped element paints only the letters. */
-  .btn-ghost.btn-on-fill:hover:not(:disabled) {
-    color: rgb(255 255 255);
-    box-shadow: inset 0 0 0 999px rgb(255 255 255 / 0.14);
-    border-color: rgb(255 255 255 / 0.45);
-  }
-
-  /*
-   * "Not this one's turn" — distinct from disabled.
-   *
-   * The §3.4 punch pair draws BOTH halves at all times so the shape of the day stays
-   * legible, which means the unavailable half is on screen for most of the working day.
-   * At the disabled treatment's 45% it reads as broken rather than as waiting, and its
-   * hue — the navy or the maroon that tells you WHICH half it is — desaturates away.
-   *
-   * So: full opacity, full hue, but flat. No dome, no bloom, no cast glow, nothing that
-   * says "press me". The caller still renders the reason in words.
-   */
-  .btn-inert:disabled {
-    opacity: 1;
-    filter: none;
-    background-image: none;
-    background-color: rgb(var(--raised));
-    border-color: rgb(var(--line));
-    color: rgb(var(--ink3));
-    text-shadow: none;
-    box-shadow: none;
-  }
-
-  .btn-inert:disabled::after {
-    opacity: 0;
-  }
-
   /* ── Sizes. The 44px floor is only relaxed where the control sits inside another
      44px target (a table row, a segmented rail). ── */
   .btn-sm {
@@ -1804,7 +1313,10 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .btn:active:not(:disabled) {
+    .btn:active:not(:disabled),
+    .btn:hover:not(:disabled),
+    .btn.is-hover,
+    .btn.is-active {
       transform: none;
     }
 
@@ -1972,41 +1484,6 @@
   height: 0;
 }
 
-/*
- * §1.3 — the ONE variant that needs a dark-mode pass.
- *
- * It used to be three. `.btn-danger` and `.btn-success` each carried an override here
- * because they filled with the unsuffixed half of their pair — `--leave`, `--present` —
- * and the palette lightens those on this theme so red and green TEXT stay legible on a
- * dark canvas. A button filling with them came out pale salmon and pale mint, so each
- * needed a real colour putting back for dark only.
- *
- * Both are gone because the variants stopped asking the wrong half. They fill with
- * `--leave-soft` and a solved literal now, and both are pinned across themes — so one
- * value is right on either canvas and there is nothing left to override. That is the
- * better fix by some distance: an override is a second place for a colour to live, and
- * the failure it hides is a control that looks like two different buttons depending on
- * a system setting nobody chose.
- *
- * WHAT REMAINS is the pale pill, which genuinely cannot be pinned: its fill IS `--raised`
- * and that inverts by design. White at 70% over the dark surface is a blown-out band and
- * the inset white rim becomes a hairline scar, so the dome and the shadow are restated
- * for it here. The saturated variants keep the base dome on both themes, which is what
- * their fills were solved against.
- */
-@layer components {
-  /* The quiet tier takes the same pass without the lift — see its rule above. */
-  :root[data-theme='dark'] .btn-secondary {
-    --btn-top: rgb(255 255 255 / 0.12);
-    --btn-bottom: rgb(0 0 0 / 0.22);
-    --btn-bloom: transparent;
-
-    text-shadow: none;
-    box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.08),
-      0 1px 2px rgb(0 0 0 / 0.3);
-  }
-}
 
 @layer utilities {
   /*
@@ -2376,8 +1853,33 @@
   }
 }
 
+/*
+ * THE DROPDOWN LIST SETTLES INTO PLACE rather than appearing.
+ *
+ * Four pixels of drop and a hair of scale over 160ms: enough that the panel reads as
+ * having come FROM the control that opened it, not enough to be waited for. Opacity
+ * and transform only, as everything in this section is, so nothing underneath lays
+ * out while it runs. `both` holds the first frame until the animation starts, so a
+ * panel never flashes at full strength before its own fade-in.
+ */
+@keyframes enter-menu {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.menu-enter {
+  transform-origin: top;
+  animation: enter-menu 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 /* ---------------------------------------------------------------------------
- * TONED CARDS — a colour per panel — and the rim that runs a BUTTON's border on hover.
+ * TONED CARDS — a colour per panel, and the one variable that names it.
  *
  * WHAT THIS IS FOR. The Rules screen is nine panels of settings that all look alike,
  * and an owner hunting for "where do I set the geofence" reads nine identical titles
@@ -2391,10 +1893,10 @@
  * that is 7% of a mid blue on white becomes 7% of a light blue on near-black without a
  * single `dark:` variant.
  *
- * NO BOX ANIMATES ITS BORDER. Every card used to run the five-colour line round its edge
- * on hover and focus-within; that was removed, and the travelling rim is a BUTTON effect
- * only now (`.btn:hover` above). The angle, the glow and the five colours stay in this
- * section because the button reads them.
+ * NO BOX ANIMATES ITS BORDER. Every card used to run a five-colour line round its edge
+ * on hover and focus-within, and for a while the buttons ran the same line; both are gone.
+ * A hover is one step of the fill now (see the button rules), and the only thing left in
+ * this section is the tint a toned panel wears.
  *
  * The tinted heading band and the coloured hairline are opt-in, and deliberately so. They
  * are a navigational aid for a screen of many similar panels found by memory, which is
@@ -2415,17 +1917,7 @@
  * gradient edge on hover. That is a perfectly good hover state — the effect
  * degrades to a quieter version of itself rather than to nothing or to a bug.
  */
-@property --rim-angle {
-  syntax: '<angle>';
-  initial-value: 0deg;
-  inherits: false;
-}
 
-@keyframes rim-run {
-  to {
-    --rim-angle: 360deg;
-  }
-}
 
 /**
  * How bright the travelling flare is, as a REGISTERED number so it can be animated.
@@ -2434,21 +1926,7 @@
  * on the button — one of five — and CSS cannot animate the opacity of a single layer.
  * Animating the alpha the layer is drawn with does the same job.
  */
-@property --rim-glow {
-  syntax: '<number>';
-  initial-value: 1;
-  inherits: false;
-}
 
-@keyframes rim-blink {
-  0%,
-  100% {
-    --rim-glow: 1;
-  }
-  50% {
-    --rim-glow: 0.2;
-  }
-}
 
 /**
  * THE RIM'S COLOURS, and the default for a toned card's `--rim`.
@@ -2471,11 +1949,6 @@
    * on half the product. Every value here clears 3:1 on both (worst case: blue at 3.30 on
    * dark, orange and green at 3.00 on light).
    */
-  --rim-red: 217 58 63; /* #D93A3F */
-  --rim-blue: 47 107 224; /* #2F6BE0 */
-  --rim-orange: 206 108 13; /* #CE6C0D */
-  --rim-green: 37 153 106; /* #25996A */
-  --rim-pink: 206 69 144; /* #CE4590 */
 
   /*
    * THE GRADIENTS THEMSELVES ARE NOT DECLARED HERE, and that is a rule rather than a
@@ -2511,15 +1984,6 @@
    * 42 degrees of 360 is deliberately short: a long flare is just a second colour band,
    * and the point of this one is a LINE.
    */
-  /* The still version, for anybody who asked for less motion. */
-  --rim-sweep-still: linear-gradient(
-    135deg,
-    rgb(var(--rim-red)),
-    rgb(var(--rim-blue)),
-    rgb(var(--rim-orange)),
-    rgb(var(--rim-green)),
-    rgb(var(--rim-pink))
-  );
 
   /*
    * STILL PER PANEL, and not part of the sweep. `--rim` is what tints a card's heading
@@ -2832,6 +2296,14 @@
     }
   }
   @keyframes enter-card {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes enter-menu {
     from {
       opacity: 0;
     }

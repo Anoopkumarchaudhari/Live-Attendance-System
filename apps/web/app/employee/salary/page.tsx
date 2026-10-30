@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react';
 import { useApi } from '../../../lib/useApi';
-import { formatDate } from '../../../lib/dates';
 import { Card, Skeleton } from '../../../components/ui/primitives';
 import {
   PeriodFilter,
@@ -67,17 +66,6 @@ export default function EmployeeSalaryPage() {
       {/* Everything on screen collapses for print, so the payslip below is the only
           thing with height and the sheet ends where the document does. */}
       <div className="space-y-6 print:hidden">
-        <div>
-          <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-            Salary
-          </h1>
-          <p className="mt-1 text-body text-ink3">
-            <span className="tnum">{formatDate(data.from)}</span> to{' '}
-            <span className="tnum">{formatDate(data.to)}</span>. Worked out from your
-            recorded attendance.
-          </p>
-        </div>
-
         {period && (
           <PeriodFilter
             period={period}

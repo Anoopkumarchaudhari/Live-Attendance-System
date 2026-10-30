@@ -40,7 +40,7 @@ export interface RuleSectionValues {
   week: { weekOffDays: number[] };
   cutoffs: { workdayStart: string; halfDayAfter: string; absentAfter: string };
   hours: { minFullDayMinutes: number; minHalfDayMinutes: number };
-  check: { requireFacePunch: boolean };
+  check: { requireFacePunch: boolean; requireLocationPunch: boolean; requireQrPunch: boolean };
   area: { geofence: GeofenceRules & { label: string | null } };
   leave: { paidLeavePerMonth: number };
   overtime: {
@@ -85,6 +85,10 @@ export interface CompanyRules extends DerivationRules {
   checkoutReminderMinutes: number;
   /** §6.3 — a punch must carry a face check. Off until the owner turns it on. */
   requireFacePunch: boolean;
+  /** 0040 — whether the office area is applied at all. On for every company so far. */
+  requireLocationPunch: boolean;
+  /** 0040 — attendance is recorded by scanning the ID card at the gate, not by the employee. */
+  requireQrPunch: boolean;
   geofence: GeofenceRules & { label: string | null };
   empIdPrefix: string;
   empIdStart: number;
@@ -140,6 +144,8 @@ interface RulesRow {
   geofence_radius_m: number;
   geofence_strict: boolean;
   require_face_punch: boolean;
+  require_location_punch: boolean;
+  require_qr_punch: boolean;
   emp_id_prefix: string;
   emp_id_start: number;
   emp_id_next: number;
@@ -168,6 +174,8 @@ export interface OverrideRow {
   min_full_day_minutes: number | null;
   min_half_day_minutes: number | null;
   require_face_punch: boolean | null;
+  require_location_punch: boolean | null;
+  require_qr_punch: boolean | null;
   geofence_label: string | null;
   geofence_lat: string | null;
   geofence_lng: string | null;
@@ -184,6 +192,7 @@ export interface OverrideRow {
 export const OVERRIDE_COLUMNS = `id, company_id, section, label, position, week_off_days,
           workday_start::text, half_day_after::text, absent_after::text,
           min_full_day_minutes, min_half_day_minutes, require_face_punch,
+  require_location_punch, require_qr_punch,
           geofence_label, geofence_lat, geofence_lng, geofence_radius_m, geofence_strict,
           paid_leave_per_month, night_cutoff::text, overtime_after_minutes,
           overtime_cap_minutes, overtime_needs_approval, checkout_reminder_minutes`;
@@ -218,7 +227,11 @@ export function overrideValues(row: OverrideRow): RuleSectionValues[RuleSection]
         minHalfDayMinutes: row.min_half_day_minutes ?? 240,
       };
     case 'check':
-      return { requireFacePunch: row.require_face_punch ?? false };
+      return {
+        requireFacePunch: row.require_face_punch ?? false,
+        requireLocationPunch: row.require_location_punch ?? true,
+        requireQrPunch: row.require_qr_punch ?? false,
+      };
     case 'area':
       return {
         geofence: {
@@ -263,6 +276,8 @@ function toRules(row: RulesRow, timezone: string, overrides: RuleOverride[]): Co
       strict: row.geofence_strict,
     },
     requireFacePunch: row.require_face_punch,
+    requireLocationPunch: row.require_location_punch,
+    requireQrPunch: row.require_qr_punch,
     empIdPrefix: row.emp_id_prefix,
     empIdStart: row.emp_id_start,
     empIdNext: row.emp_id_next,
@@ -297,7 +312,8 @@ export async function queryRules(
     `SELECT company_id, week_off_days, workday_start::text, half_day_after::text,
             absent_after::text, min_full_day_minutes, min_half_day_minutes,
             geofence_label, geofence_lat, geofence_lng, geofence_radius_m,
-            geofence_strict, require_face_punch, emp_id_prefix, emp_id_start, emp_id_next,
+            geofence_strict, require_face_punch, require_location_punch, require_qr_punch,
+            emp_id_prefix, emp_id_start, emp_id_next,
             default_pf_percent, default_allowance, paid_leave_per_month, auto_absent_hour,
             night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,
             overtime_needs_approval, checkout_reminder_minutes
@@ -428,6 +444,8 @@ export function rulesForUser(rules: CompanyRules, userId: string): EffectiveRule
         break;
       case 'check':
         effective.requireFacePunch = override.values.requireFacePunch;
+        effective.requireLocationPunch = override.values.requireLocationPunch;
+        effective.requireQrPunch = override.values.requireQrPunch;
         break;
       case 'area':
         effective.geofence = override.values.geofence;

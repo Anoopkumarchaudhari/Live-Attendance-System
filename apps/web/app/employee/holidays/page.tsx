@@ -99,16 +99,6 @@ export default function EmployeeHolidaysPage() {
 
   return (
     <div className="space-y-6">
-      <header>
-        <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
-          Holidays
-        </h1>
-        <p className="mt-1 max-w-2xl text-body text-ink2">
-          The days the office is shut. You are not marked absent on these, and a paid
-          holiday counts as a paid day in your salary. Your employer sets them.
-        </p>
-      </header>
-
       <div className="flex flex-wrap items-end gap-4">
         <label className="min-w-[8rem]">
           <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
