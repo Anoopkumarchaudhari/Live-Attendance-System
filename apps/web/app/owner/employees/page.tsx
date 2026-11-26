@@ -809,6 +809,7 @@ function SalaryDialog({
 }) {
   const [salary, setSalary] = useState(employee.monthlySalary ?? '');
   const [department, setDepartment] = useState(employee.department ?? '');
+  const [joiningDate, setJoiningDate] = useState(employee.joiningDate ?? '');
   const [pfPercent, setPfPercent] = useState('0');
   const [allowance, setAllowance] = useState('0');
   /**
@@ -857,6 +858,18 @@ function SalaryDialog({
         await authedFetch(`/owner/employees/${employee.id}/department`, {
           method: 'PATCH',
           body: { department: department.trim() },
+        });
+      }
+
+      /*
+       * The joining date too, for the same reasons. A blank box is left alone rather
+       * than sent: the date cannot be cleared from here (see EmployeeJoiningDateRequest),
+       * and a record that never had one must not block a pay change.
+       */
+      if (joiningDate !== '' && joiningDate !== (employee.joiningDate ?? '')) {
+        await authedFetch(`/owner/employees/${employee.id}/joining-date`, {
+          method: 'PATCH',
+          body: { joiningDate },
         });
       }
 
@@ -916,6 +929,18 @@ function SalaryDialog({
           />
           <span className="mt-1 block text-label text-ink3">
             Saved on its own — it is not part of the pay record.
+          </span>
+        </Labelled>
+
+        <Labelled label="Joining date">
+          <input
+            type="date"
+            value={joiningDate}
+            onChange={(e) => setJoiningDate(e.target.value)}
+            className="w-full border border-line bg-surface px-3 py-2 text-body"
+          />
+          <span className="mt-1 block text-label text-ink3">
+            Also saved on its own. Absences and paid week-offs are counted from this day.
           </span>
         </Labelled>
 

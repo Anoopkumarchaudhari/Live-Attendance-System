@@ -456,6 +456,72 @@ describe('a leaver still gets their last month', () => {
   });
 });
 
+/**
+ * The joining date is defaulted at approval and bounds two things afterwards — where
+ * markAbsent starts writing absences and where payroll starts paying week offs — so an
+ * owner must be able to put it right, and the record of having done so must survive.
+ */
+describe('correcting the joining date', () => {
+  let id = '';
+
+  beforeAll(async () => {
+    id = await addApproved('Late Entry', 'late@lifecycle.test');
+  });
+
+  function setJoiningDate(target: string, joiningDate: unknown) {
+    return h.inject({
+      method: 'PATCH',
+      url: `/api/owner/employees/${target}/joining-date`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { joiningDate },
+    });
+  }
+
+  it('moves the date, and the roster shows the new one', async () => {
+    const res = await setJoiningDate(id, '2025-12-15');
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toEqual({ ok: true, joiningDate: '2025-12-15' });
+
+    const list = await roster();
+    const row = list.json().employees.find((e: { id: string }) => e.id === id);
+    expect(row.joiningDate).toBe('2025-12-15');
+  });
+
+  it('records what it was and what it became', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT before, after FROM audit_log
+        WHERE entity_id = $1 AND action = 'employee.joining_date'
+        ORDER BY at DESC LIMIT 1`,
+      [id],
+    );
+    expect(rows[0].before).toEqual({ joiningDate: '2026-01-01' });
+    expect(rows[0].after).toEqual({ joiningDate: '2025-12-15' });
+  });
+
+  it('refuses anything that is not a calendar day', async () => {
+    expect((await setJoiningDate(id, '2026-02-30')).statusCode).toBe(400);
+    expect((await setJoiningDate(id, '15/12/2025')).statusCode).toBe(400);
+  });
+
+  /** NULL would switch off absences and week-off pay for the person; see the schema. */
+  it('will not clear it', async () => {
+    expect((await setJoiningDate(id, null)).statusCode).toBe(400);
+    expect((await setJoiningDate(id, undefined)).statusCode).toBe(400);
+  });
+
+  it('will not set one on a pending join request', async () => {
+    const { rows } = await h.superuser.query(
+      `INSERT INTO users (company_id, role, status, name, email, password_hash)
+       VALUES ($1, 'employee', 'pending', 'Not Yet In', 'notyet@lifecycle.test', $2)
+       RETURNING id`,
+      [companyId, passwordHash],
+    );
+    const res = await setJoiningDate(rows[0].id, '2026-01-01');
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error.code).toBe('EMPLOYEE_NOT_FOUND');
+  });
+});
+
 describe('what it will not do', () => {
   it('will not remove the owner', async () => {
     const res = await setStatus(ownerId, 'deleted');

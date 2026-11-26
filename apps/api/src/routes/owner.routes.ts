@@ -20,6 +20,7 @@ import {
   CompanyLogoRequest,
   CompensationCreateRequest,
   EmployeeDepartmentRequest,
+  EmployeeJoiningDateRequest,
   EmployeeStatusRequest,
   HolidayUpsertRequest,
   IsoDate,
@@ -997,6 +998,60 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       });
 
       return { ok: true, department: next };
+    });
+  });
+
+  /**
+   * The day somebody started.
+   *
+   * Set at approval — or rather defaulted there: the Requests screen approves with one
+   * tap and sends no date, so for most of the roster `joining_date` is the day the owner
+   * approved them, not the day they turned up. Nothing could correct it afterwards.
+   *
+   * IT IS A BOUND, NOT A LABEL. markAbsent writes no absence before it and payroll pays
+   * no week off before it, so an owner who moves it is moving where those two start.
+   * Days already recorded are left as they are, the same as a department move leaves old
+   * payslips naming the old team — rewriting history is payroll's job to refuse, not
+   * this route's to attempt.
+   *
+   * Same shape as the department edit above, and for the same reason it is not a
+   * compensation row: a profile fact, not a pay record.
+   */
+  fastify.patch('/owner/employees/:id/joining-date', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const body = EmployeeJoiningDateRequest.parse(req.body);
+    const who = await actor(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows: before } = await client.query<{ joining_date: string | null }>(
+        `SELECT joining_date::text AS joining_date
+           FROM users WHERE id = $1 AND status IN ('approved','inactive')`,
+        [id],
+      );
+      if (!before[0]) {
+        throw new AppError(404, 'EMPLOYEE_NOT_FOUND', 'No such employee on this roster.');
+      }
+
+      await client.query(
+        `UPDATE users SET joining_date = $2::date, updated_at = now() WHERE id = $1`,
+        [id, body.joiningDate],
+      );
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'employee.joining_date',
+        entity: 'users',
+        entityId: id,
+        before: { joiningDate: before[0].joining_date },
+        after: { joiningDate: body.joiningDate },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return { ok: true, joiningDate: body.joiningDate };
     });
   });
 

@@ -22,11 +22,20 @@ export const Password = z
   .min(10, 'Use at least 10 characters.')
   .max(200, 'Passwords longer than 200 characters are not accepted.');
 
-/** ISO calendar day, e.g. '2026-07-29'. Day keys are `date` in the DB, never timestamptz. */
+/**
+ * ISO calendar day, e.g. '2026-07-29'. Day keys are `date` in the DB, never timestamptz.
+ *
+ * ROUND-TRIPPED, not merely parsed. V8 reads '2026-02-30' as the 2nd of March rather than
+ * as nothing, so a NaN check alone let an impossible day through to PostgreSQL, which
+ * refused it with a 500 where the form deserved a 400 naming the field.
+ */
 export const IsoDate = z
   .string()
   .regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected a date as YYYY-MM-DD.')
-  .refine((s) => !Number.isNaN(Date.parse(`${s}T00:00:00Z`)), 'Not a real calendar date.');
+  .refine((s) => {
+    const parsed = Date.parse(`${s}T00:00:00Z`);
+    return !Number.isNaN(parsed) && new Date(parsed).toISOString().slice(0, 10) === s;
+  }, 'Not a real calendar date.');
 
 /** 'HH:MM', matching the `time` columns in attendance_rules. */
 export const TimeOfDay = z

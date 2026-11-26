@@ -76,6 +76,7 @@ export const DELEGATE_ROUTES: Readonly<Record<string, AreaRule>> = {
   'GET /owner/employees/:id/card': ['employees'],
   'GET /owner/employees/card-context': ['employees'],
   'PATCH /owner/employees/:id/department': ['employees'],
+  'PATCH /owner/employees/:id/joining-date': ['employees'],
   'PATCH /owner/employees/:id/status': ['employees'],
   'POST /owner/employees/:id/compensation': ['employees'],
 

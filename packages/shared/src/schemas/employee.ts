@@ -136,6 +136,24 @@ export const EmployeeDepartmentRequest = z.object({
 });
 
 /**
+ * The day somebody started, corrected after approval.
+ *
+ * APPROVAL RARELY KNOWS IT. The Requests screen approves with one tap and sends no
+ * date, so `joining_date` defaults to the day the owner got round to it — which for
+ * somebody who started on Monday and was let in on Thursday is three days wrong, and
+ * stays wrong on every payslip and letter for as long as the record stands. This is
+ * the correction.
+ *
+ * REQUIRED, NOT NULLABLE, unlike the department. A NULL joining date is not "unknown":
+ * markAbsent skips the person entirely and payroll pays every week off back to the
+ * start of the month, so clearing it would quietly switch two things off. There is no
+ * day on which an owner wants that.
+ */
+export const EmployeeJoiningDateRequest = z.object({
+  joiningDate: IsoDate,
+});
+
+/**
  * Salary is never employee-editable — it is not in this schema at all.
  *
  * EVERY TEXT FIELD ACCEPTS AN EMPTY STRING, and that is not laxity. The profile form
@@ -264,6 +282,7 @@ export type PhotoChangeDecisionRequest = z.infer<typeof PhotoChangeDecisionReque
 export type PhotoChangeRequestRow = z.infer<typeof PhotoChangeRequestRow>;
 export type PendingApproval = z.infer<typeof PendingApproval>;
 export type EmployeeDepartmentRequest = z.infer<typeof EmployeeDepartmentRequest>;
+export type EmployeeJoiningDateRequest = z.infer<typeof EmployeeJoiningDateRequest>;
 export type FaceEnrolRequest = z.infer<typeof FaceEnrolRequest>;
 export type FaceCheck = z.infer<typeof FaceCheck>;
 export type LeaveRequestCreate = z.infer<typeof LeaveRequestCreate>;
