@@ -72,6 +72,13 @@ export const DELEGATE_ROUTES: Readonly<Record<string, AreaRule>> = {
   // Employees — the roster, and what is changed from it: department, status, salary.
   'GET /owner/employees': ROSTER,
   'GET /owner/employees/pending': ['employees', 'requests'],
+  /*
+   * The QR join link lives on the Employees screen, so whoever runs hiring there may
+   * show it (view) and replace it (change). A request it produces still has to be
+   * approved on Requests, which is a separate grant.
+   */
+  'GET /owner/join-link': ['employees'],
+  'POST /owner/join-link/rotate': ['employees'],
   'GET /owner/employees/:id/compensation': ['employees'],
   'GET /owner/employees/:id/card': ['employees'],
   'GET /owner/employees/card-context': ['employees'],

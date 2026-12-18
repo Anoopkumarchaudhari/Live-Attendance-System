@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import {
   EmployeeDetailsRequest,
@@ -6,12 +6,20 @@ import {
   ONBOARDING_TOKEN_TTL_SECONDS,
   OwnerCompleteRequest,
   OwnerDetailsRequest,
+  QrJoinRequest,
+  QrJoinToken,
   nationalHolidaysFor,
 } from "@liveattendance/shared";
 
 import type { Env } from "../env.js";
 import { AppError } from "../plugins/errorHandler.plugin.js";
-import { JOIN_LIMIT, SIGNUP_LIMIT } from "../plugins/rateLimit.plugin.js";
+import {
+  JOIN_LIMIT,
+  QR_JOIN_LIMIT,
+  QR_JOIN_LOOKUP_LIMIT,
+  SIGNUP_LIMIT,
+} from "../plugins/rateLimit.plugin.js";
+import { companyForJoinToken } from "../services/joinLink.service.js";
 import {
   encryptField,
   hashPassword,
@@ -179,6 +187,165 @@ export async function onboardingRoutes(
   opts: Options,
 ): Promise<void> {
   const { pool, env, mailer, push, companyCache } = opts;
+
+  /**
+   * WHAT EVERY WAY OF ASKING TO JOIN ENDS IN: a 'pending' employee row, or a sentence
+   * saying why there cannot be one. Shared by the company-code form and the QR join
+   * page, so the two cannot drift into different rules about who may ask.
+   */
+  async function insertJoinRequest(
+    company: { id: string },
+    person: {
+      name: string;
+      email: string;
+      passwordHash: string;
+      aadhaarCipher: Buffer | null;
+      aadhaarLast4: string | null;
+      addressState: string | null;
+      addressDistrict: string | null;
+      addressFull: string | null;
+    },
+  ): Promise<{ id: string; created_at: Date }> {
+    // withCompany, not withTenant: the person joining has no account yet, so there
+    // is no user id or role to set. tenant_isolation's WITH CHECK only needs
+    // company_id, and inventing a fake owner context to satisfy a signature would
+    // put a role claim in the transaction that nothing verified.
+    /*
+     * TWO KINDS OF CONFLICT REACH THIS INSERT NOW, and they are not the same event.
+     *
+     * `ON CONFLICT (company_id, email) DO NOTHING` catches the one this route has
+     * always handled: the address is already known TO THIS COMPANY, which the block
+     * below reads back and explains — already a member, already asked, rejected,
+     * inactive, or the owner themselves.
+     *
+     * Since 0024 there is a second: the address belongs to somebody at ANOTHER
+     * company. ON CONFLICT cannot absorb that one — it is raised by an AFTER trigger
+     * on user_directory, after the row has been accepted here — so it arrives as a
+     * thrown 23505 and would otherwise surface as a 500 on a signup form.
+     */
+    const created = await runJoinInsert(async () =>
+      fastify.withCompany(company.id, async (client) => {
+      const { rows } = await client.query<{ id: string; created_at: Date }>(
+        `INSERT INTO users
+             (company_id, role, status, name, email, password_hash,
+              aadhaar_cipher, aadhaar_last4, address_state, address_district, address_full)
+           VALUES ($1, 'employee', 'pending', $2, $3, $4, $5, $6, $7, $8, $9)
+           ON CONFLICT (company_id, email) DO NOTHING
+           RETURNING id, created_at`,
+        [
+          company.id,
+          person.name,
+          person.email,
+          person.passwordHash,
+          person.aadhaarCipher,
+          person.aadhaarLast4,
+          // Undefined since the address left the signup form — coalesced to NULL so
+          // the column stores "not given yet" rather than a Postgres parameter error.
+          person.addressState,
+          person.addressDistrict,
+          person.addressFull,
+        ],
+      );
+      return rows[0] ?? null;
+      }),
+    );
+
+    if (!created) {
+      /**
+       * The insert conflicted on (company_id, email) — but that says nothing about
+       * WHY, and there are three very different reasons.
+       *
+       * This used to report "you have already asked to join" for all of them. The
+       * common case in practice is the third one: somebody signs up as staff using
+       * the email that already owns the company, is told a request is waiting, and
+       * the owner's Requests page correctly shows nothing — because nothing was ever
+       * created. Two screens telling opposite stories, and no way to act on either.
+       *
+       * Read the row back and say what is actually true.
+       */
+      const existing = await fastify.withCompany(company.id, async (client) => {
+        const { rows } = await client.query<{ role: string; status: string }>(
+          `SELECT role, status FROM users WHERE company_id = $1 AND email = $2`,
+          [company.id, person.email],
+        );
+        return rows[0] ?? null;
+      });
+
+      if (existing?.role === "owner") {
+        throw new AppError(
+          409,
+          "EMAIL_IS_OWNER",
+          "That email already owns this company, so it cannot also join as staff. " +
+            "Sign in as the owner, or use a different email address.",
+        );
+      }
+      if (existing?.status === "approved") {
+        throw new AppError(
+          409,
+          "ALREADY_A_MEMBER",
+          "That email is already on this company's roster. Sign in instead of signing up.",
+        );
+      }
+      if (existing?.status === "rejected") {
+        throw new AppError(
+          409,
+          "REQUEST_REJECTED",
+          "A previous request from this email was rejected. Ask your employer to " +
+            "add you before trying again.",
+        );
+      }
+      if (existing?.status === "inactive") {
+        throw new AppError(
+          409,
+          "ACCOUNT_INACTIVE",
+          "That email belongs to an account that is no longer active here. Ask your " +
+            "employer to reactivate it.",
+        );
+      }
+
+      // Genuinely a repeat request, which is what the original message described.
+      throw new AppError(
+        409,
+        "ALREADY_REQUESTED",
+        "You have already asked to join this company. Wait for the owner to approve it.",
+      );
+    }
+
+    return created;
+  }
+
+  /** Tells the owner somebody is waiting — by email and by push, for the reasons on `push`. */
+  async function announceJoinRequest(
+    log: FastifyBaseLogger,
+    company: { id: string; name: string },
+    ownerEmail: string,
+    name: string,
+  ): Promise<void> {
+    const message = approvalRequestMessage(
+      name,
+      company.name,
+      env.NODE_ENV === "production"
+        ? "LiveAttendance"
+        : "LiveAttendance (dev)",
+    );
+    if (ownerEmail) {
+      await mailer
+        .send({ to: ownerEmail, ...message })
+        // The request is already committed. A mail failure must not undo it or
+        // return an error that makes the employee re-submit and hit the conflict.
+        .catch((err: unknown) =>
+          log.error({ err }, "owner approval email failed"),
+        );
+    }
+
+    // Not awaited, unlike the mail above — the mailer's own error is caught and
+    // logged, whereas `notify` never rejects at all, so there is nothing here to
+    // wait for except latency on a response the new employee is watching.
+    void push.notifyOwner(
+      company.id,
+      joinRequestedPush(name, company.name),
+    );
+  }
 
   // -------------------------------------------------------------------------
   // OWNER — step 1 of 4: details
@@ -621,135 +788,82 @@ export async function onboardingRoutes(
 
       const details = draft.payload as Record<string, string | undefined>;
 
-      // withCompany, not withTenant: the person joining has no account yet, so there
-      // is no user id or role to set. tenant_isolation's WITH CHECK only needs
-      // company_id, and inventing a fake owner context to satisfy a signature would
-      // put a role claim in the transaction that nothing verified.
-      /*
-       * TWO KINDS OF CONFLICT REACH THIS INSERT NOW, and they are not the same event.
-       *
-       * `ON CONFLICT (company_id, email) DO NOTHING` catches the one this route has
-       * always handled: the address is already known TO THIS COMPANY, which the block
-       * below reads back and explains — already a member, already asked, rejected,
-       * inactive, or the owner themselves.
-       *
-       * Since 0024 there is a second: the address belongs to somebody at ANOTHER
-       * company. ON CONFLICT cannot absorb that one — it is raised by an AFTER trigger
-       * on user_directory, after the row has been accepted here — so it arrives as a
-       * thrown 23505 and would otherwise surface as a 500 on a signup form.
-       */
-      const created = await runJoinInsert(async () =>
-        fastify.withCompany(company.id, async (client) => {
-        const { rows } = await client.query<{ id: string; created_at: Date }>(
-          `INSERT INTO users
-               (company_id, role, status, name, email, password_hash,
-                aadhaar_cipher, aadhaar_last4, address_state, address_district, address_full)
-             VALUES ($1, 'employee', 'pending', $2, $3, $4, $5, $6, $7, $8, $9)
-             ON CONFLICT (company_id, email) DO NOTHING
-             RETURNING id, created_at`,
-          [
-            company.id,
-            details.name,
-            draft.email,
-            draft.password_hash,
-            draft.aadhaar_cipher,
-            draft.aadhaar_last4,
-            // Undefined since the address left the signup form — coalesced to NULL so
-            // the column stores "not given yet" rather than a Postgres parameter error.
-            details.addressState ?? null,
-            details.addressDistrict ?? null,
-            details.addressFull ?? null,
-          ],
-        );
-        return rows[0] ?? null;
-        }),
-      );
-
-      if (!created) {
-        /**
-         * The insert conflicted on (company_id, email) — but that says nothing about
-         * WHY, and there are three very different reasons.
-         *
-         * This used to report "you have already asked to join" for all of them. The
-         * common case in practice is the third one: somebody signs up as staff using
-         * the email that already owns the company, is told a request is waiting, and
-         * the owner's Requests page correctly shows nothing — because nothing was ever
-         * created. Two screens telling opposite stories, and no way to act on either.
-         *
-         * Read the row back and say what is actually true.
-         */
-        const existing = await fastify.withCompany(company.id, async (client) => {
-          const { rows } = await client.query<{ role: string; status: string }>(
-            `SELECT role, status FROM users WHERE company_id = $1 AND email = $2`,
-            [company.id, draft.email],
-          );
-          return rows[0] ?? null;
-        });
-
-        if (existing?.role === "owner") {
-          throw new AppError(
-            409,
-            "EMAIL_IS_OWNER",
-            "That email already owns this company, so it cannot also join as staff. " +
-              "Sign in as the owner, or use a different email address.",
-          );
-        }
-        if (existing?.status === "approved") {
-          throw new AppError(
-            409,
-            "ALREADY_A_MEMBER",
-            "That email is already on this company's roster. Sign in instead of signing up.",
-          );
-        }
-        if (existing?.status === "rejected") {
-          throw new AppError(
-            409,
-            "REQUEST_REJECTED",
-            "A previous request from this email was rejected. Ask your employer to " +
-              "add you before trying again.",
-          );
-        }
-        if (existing?.status === "inactive") {
-          throw new AppError(
-            409,
-            "ACCOUNT_INACTIVE",
-            "That email belongs to an account that is no longer active here. Ask your " +
-              "employer to reactivate it.",
-          );
-        }
-
-        // Genuinely a repeat request, which is what the original message described.
-        throw new AppError(
-          409,
-          "ALREADY_REQUESTED",
-          "You have already asked to join this company. Wait for the owner to approve it.",
-        );
-      }
+      const created = await insertJoinRequest(company, {
+        name: String(details.name ?? ""),
+        email: draft.email,
+        passwordHash: draft.password_hash,
+        aadhaarCipher: draft.aadhaar_cipher,
+        aadhaarLast4: draft.aadhaar_last4,
+        addressState: details.addressState ?? null,
+        addressDistrict: details.addressDistrict ?? null,
+        addressFull: details.addressFull ?? null,
+      });
 
       await pool.query(`DELETE FROM pending_signups WHERE id = $1`, [draft.id]);
 
-      const message = approvalRequestMessage(
-        String(details.name ?? ""),
-        company.name,
-        env.NODE_ENV === "production"
-          ? "LiveAttendance"
-          : "LiveAttendance (dev)",
-      );
-      await mailer
-        .send({ to: ownerRows[0].email, ...message })
-        // The request is already committed. A mail failure must not undo it or
-        // return an error that makes the employee re-submit and hit the conflict.
-        .catch((err: unknown) =>
-          req.log.error({ err }, "owner approval email failed"),
-        );
+      await announceJoinRequest(req.log, company, ownerRows[0]?.email ?? "", String(details.name ?? ""));
 
-      // Not awaited, unlike the mail above — the mailer's own error is caught and
-      // logged, whereas `notify` never rejects at all, so there is nothing here to
-      // wait for except latency on a response the new employee is watching.
-      void push.notifyOwner(
-        company.id,
-        joinRequestedPush(String(details.name ?? ""), company.name),
-      );
+      return reply.status(201).send({
+        companyName: company.name,
+        requestedAt: created.created_at.toISOString(),
+        status: "pending" as const,
+      });
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // EMPLOYEE — joining by QR code (0042)
+  //
+  // The owner's QR opens /join/<token>. One form — name, email, password — and the
+  // request lands in the same approval queue as the four-step flow above, through the
+  // same insert and the same explanations. The token stands in for the company code AND
+  // the owner's email: it is unguessable and the owner can replace it at any time.
+  // -------------------------------------------------------------------------
+
+  /** One answer for a bad token, a replaced one and an inactive company alike. */
+  const JOIN_LINK_INVALID = new AppError(
+    404,
+    "JOIN_LINK_INVALID",
+    "This join code is no longer valid. Ask your employer for their current QR code.",
+  );
+
+  async function companyForLink(token: unknown) {
+    const parsed = QrJoinToken.safeParse(token);
+    if (!parsed.success) throw JOIN_LINK_INVALID;
+    const company = await companyForJoinToken(pool, parsed.data);
+    if (!company) throw JOIN_LINK_INVALID;
+    return company;
+  }
+
+  /** What the join page shows before anything is typed: whose company this is. */
+  fastify.get(
+    "/onboarding/join/:token",
+    { config: { rateLimit: QR_JOIN_LOOKUP_LIMIT } },
+    async (req) => {
+      const company = await companyForLink((req.params as { token?: string }).token);
+      return { companyName: company.name };
+    },
+  );
+
+  fastify.post(
+    "/onboarding/join/:token",
+    { config: { rateLimit: QR_JOIN_LIMIT } },
+    async (req, reply) => {
+      const company = await companyForLink((req.params as { token?: string }).token);
+      const body = QrJoinRequest.parse(req.body);
+
+      const created = await insertJoinRequest(company, {
+        name: body.name,
+        email: body.email,
+        passwordHash: await hashPassword(body.password),
+        aadhaarCipher: null,
+        aadhaarLast4: null,
+        addressState: null,
+        addressDistrict: null,
+        addressFull: null,
+      });
+
+      await announceJoinRequest(req.log, company, company.ownerEmail ?? "", body.name);
 
       return reply.status(201).send({
         companyName: company.name,

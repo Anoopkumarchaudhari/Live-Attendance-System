@@ -8,6 +8,7 @@ import { Avatar } from '../../../components/console/Avatar';
 import { Drawer } from '../../../components/ui/Drawer';
 import { EmployeeCardDialog } from '../../../components/console/EmployeeCard';
 import { EmployeeCardGrid } from '../../../components/console/EmployeeCardGrid';
+import { JoinQrButton } from '../../../components/console/JoinQr';
 import { matchesSearch, type CardContext } from '../../../lib/employeeCard';
 import { Segmented } from '../../../components/ui/Segmented';
 import { Button, Field, ListSkeleton } from '../../../components/ui/primitives';
@@ -254,6 +255,8 @@ export default function EmployeesPage() {
             className="mt-1 h-11 w-full rounded-ctl border border-line bg-surface px-3 text-body text-ink placeholder:text-ink3 hover:border-brand-sub/60"
           />
         </label>
+        {/* Beside the search, where new people are looked for: the way to add them. */}
+        <JoinQrButton />
       </div>
 
       {/* The grid cannot tell "still loading" from "nobody matches"; it is not asked to. */}

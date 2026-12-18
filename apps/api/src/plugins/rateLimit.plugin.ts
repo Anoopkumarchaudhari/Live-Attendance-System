@@ -133,5 +133,15 @@ export const JOIN_LIMIT = byIp(5, 60 * 60 * 1000);
 export const LOGIN_LIMIT = byIp(10, 15 * 60 * 1000);
 export const OTP_LIMIT = byIp(10, 15 * 60 * 1000);
 
+/**
+ * Joining by QR code. MUCH looser per IP than JOIN_LIMIT, and on purpose: JOIN_LIMIT
+ * exists to blunt company-code guessing, and a 144-bit token cannot be guessed — while a
+ * QR on a factory wall is scanned by a whole shift on ONE Wi-Fi, which is one IP. At 5
+ * an hour the sixth new hire would be refused. This still caps argon2 work per address.
+ */
+export const QR_JOIN_LIMIT = byIp(60, 60 * 60 * 1000);
+/** Opening the join page (it shows the company's name). Cheap, so roomier still. */
+export const QR_JOIN_LOOKUP_LIMIT = byIp(120, 15 * 60 * 1000);
+
 /** Signup is heavier (argon2 + a provisioning transaction), so it is tighter. */
 export const SIGNUP_LIMIT = byIp(5, 60 * 60 * 1000);

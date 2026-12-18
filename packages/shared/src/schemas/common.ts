@@ -23,6 +23,28 @@ export const Password = z
   .max(200, 'Passwords longer than 200 characters are not accepted.');
 
 /**
+ * The password a SIGN-IN form accepts: anything non-empty. Length rules belong where a
+ * password is CHOSEN; enforcing them at sign-in only locks out somebody whose password
+ * was set under a different rule — the QR join below accepts 8 characters, and a sign-in
+ * that demanded 10 would refuse those people at the door with a validation error.
+ */
+export const LoginPassword = z
+  .string()
+  .min(1, 'Enter your password.')
+  .max(200, 'Passwords longer than 200 characters are not accepted.');
+
+/**
+ * The QR join page's password: at least 8 characters. Shorter than `Password` on
+ * purpose — that page is filled in on a phone, standing up, by somebody who has just
+ * scanned a code on a wall, and every request it makes still waits for the owner's
+ * approval before it can do anything.
+ */
+export const JoinPassword = z
+  .string()
+  .min(8, 'Use at least 8 characters.')
+  .max(200, 'Passwords longer than 200 characters are not accepted.');
+
+/**
  * ISO calendar day, e.g. '2026-07-29'. Day keys are `date` in the DB, never timestamptz.
  *
  * ROUND-TRIPPED, not merely parsed. V8 reads '2026-02-30' as the 2nd of March rather than

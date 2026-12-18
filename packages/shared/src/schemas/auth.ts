@@ -1,5 +1,13 @@
 import { z } from 'zod';
-import { CompanyCode, Email, EmployeeCode, OtpCode, Password, Uuid } from './common.js';
+import {
+  CompanyCode,
+  Email,
+  EmployeeCode,
+  LoginPassword,
+  OtpCode,
+  Password,
+  Uuid,
+} from './common.js';
 import { DelegateArea, PublicOtpPurpose, SessionRole, UserRole, UserStatus } from '../enums.js';
 
 /**
@@ -8,7 +16,7 @@ import { DelegateArea, PublicOtpPurpose, SessionRole, UserRole, UserStatus } fro
  */
 export const OwnerLoginRequest = z.object({
   email: Email,
-  password: Password,
+  password: LoginPassword,
 });
 
 /**
@@ -29,7 +37,7 @@ export const OwnerLoginRequest = z.object({
  */
 export const EmployeeLoginRequest = z.object({
   email: Email,
-  password: Password,
+  password: LoginPassword,
   companyCode: CompanyCode.optional(),
 });
 

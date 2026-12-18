@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CompanyCode, Email, Gstin, Password } from './common.js';
+import { CompanyCode, Email, Gstin, JoinPassword, Password } from './common.js';
 
 const AddressFields = z.object({
   addressLine1: z.string().trim().max(200).optional(),
@@ -106,6 +106,23 @@ export const EmployeeJoinRequest = z.object({
   companyCode: CompanyCode,
 });
 
+/**
+ * Joining by QR code (0042): the whole form, in one request. The company comes from the
+ * token in the link the QR opened, so there is no code or employer email to type.
+ */
+export const QrJoinToken = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{20,64}$/, 'This join link is not valid.');
+
+export const QrJoinRequest = withMatchingPasswords(
+  z.object({
+    name: z.string().trim().min(2, 'Enter your full name.').max(120),
+    email: Email,
+    password: JoinPassword,
+    confirmPassword: z.string(),
+  }),
+);
+
 export const EmployeeJoinResponse = z.object({
   companyName: z.string(),
   requestedAt: z.string(),
@@ -116,3 +133,4 @@ export type OwnerDetailsRequest = z.infer<typeof OwnerDetailsRequest>;
 export type OwnerCompleteResponse = z.infer<typeof OwnerCompleteResponse>;
 export type EmployeeDetailsRequest = z.infer<typeof EmployeeDetailsRequest>;
 export type EmployeeJoinRequest = z.infer<typeof EmployeeJoinRequest>;
+export type QrJoinRequest = z.infer<typeof QrJoinRequest>;

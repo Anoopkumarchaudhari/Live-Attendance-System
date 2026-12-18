@@ -44,6 +44,7 @@ import {
 import { AppError } from '../plugins/errorHandler.plugin.js';
 import type { Env } from '../env.js';
 import { localDateFor, invalidateCompany, type CompanyCache } from '../services/company.service.js';
+import { joinLinkFor, rotateJoinLink } from '../services/joinLink.service.js';
 import {
   invalidateRules,
   loadRules,
@@ -823,6 +824,57 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     return fastify.withTenant(tenant, async (client) => ({
       pending: await fetchPendingApprovals(client),
     }));
+  });
+
+  /**
+   * THE QR JOIN LINK (0042). The token only: the screen builds `/join/<token>` from its
+   * own address, so the QR always points at the host the owner is actually using — the
+   * office LAN, the public domain — with no server setting to keep in step.
+   *
+   * A Designate Owner with the Employees screen may show it too (DELEGATE_ROUTES) —
+   * whoever holds the link can only ASK to join; approving is the Requests screen's.
+   */
+  fastify.get('/owner/join-link', owner, async (req) => {
+    const { tenant, company } = context(req);
+    /*
+     * withCompany, not withTenant: the first ask CREATES the link, and a Designate
+     * Owner's GET runs in a read-only transaction. The company id is the verified
+     * session's, and the table holds nothing but this one token per company.
+     */
+    const link = await fastify.withCompany(tenant.companyId, (client) =>
+      joinLinkFor(client, tenant.companyId),
+    );
+    // The name too, for the heading of the printed poster.
+    return {
+      token: link.token,
+      createdAt: link.createdAt.toISOString(),
+      companyName: company.name,
+    };
+  });
+
+  /** "Make a new QR code": every printed copy of the old one stops working at once. */
+  fastify.post('/owner/join-link/rotate', owner, async (req) => {
+    const { tenant } = context(req);
+    const who = await actor(req);
+    const link = await fastify.withTenant(tenant, async (client) => {
+      const rotated = await rotateJoinLink(client, tenant.companyId);
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'company.join_link.rotate',
+        entity: 'company_join_links',
+        entityId: tenant.companyId,
+        // Never the token itself: the audit log is read far more widely than a secret
+        // should be, and "it was replaced, by whom, when" is the whole story.
+        before: null,
+        after: { replaced: true },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+      return rotated;
+    });
+    return { token: link.token, createdAt: link.createdAt.toISOString() };
   });
 
   /**
