@@ -37,7 +37,7 @@ const ROLES = [
 
 export default function ChooseRolePage() {
   return (
-    <div className="w-full px-4 py-5 sm:px-6 sm:py-6">
+    <div className="w-full px-4 pb-5 pt-[30px] sm:px-6 sm:pb-6">
       {/* At the page's left edge, outside the centred column, like every auth screen. */}
       <BackButton href="/" />
       <div className="mx-auto mt-2 w-full max-w-3xl">

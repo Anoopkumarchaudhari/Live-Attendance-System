@@ -90,6 +90,10 @@ interface PhotoRequest {
   employeeCode: string | null;
   department: string | null;
   photoUrl: string | null;
+  /** The photo the employee uploaded, while it is undecided (0043). */
+  proposedPhotoUrl?: string | null;
+  /** 'upload' — approving puts that photo on file; 'live' — it lets them take one. */
+  kind?: 'upload' | 'live';
   status: 'pending' | 'approved' | 'rejected' | 'used';
   reason: string | null;
   decidedByName: string | null;
@@ -389,7 +393,9 @@ export default function RequestsPage() {
       });
       confirm(
         status === 'approved'
-          ? `${request.name} can now take one new photo. The approval is used up as soon as they do.`
+          ? request.kind === 'upload'
+            ? `${request.name}’s uploaded photo is now on file. Attendance matches against it from now on.`
+            : `${request.name} can now take one new photo. The approval is used up as soon as they do.`
           : `${request.name}’s photo update was rejected.`,
       );
       setNotes((current) => {
@@ -699,26 +705,56 @@ export default function RequestsPage() {
                 <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="flex min-w-0 gap-3">
                     {/*
-                     * THE PHOTO BEING REPLACED, not the one being proposed — there is
-                     * no proposed one yet. "Does this still look like Priya?" is the
-                     * question, and it cannot be answered without seeing it.
+                     * THE PHOTO BEING REPLACED — and, for an upload, the one that would
+                     * replace it, side by side. "Does this still look like Priya?" and
+                     * "is this new one really her?" are the questions, and neither can
+                     * be answered without seeing the pictures.
                      *
                      * A plain <img>: the source is a short-lived signed link to private
                      * storage, which next/image has no permanent host to fetch from.
                      */}
-                    <span className="h-14 w-14 shrink-0 overflow-hidden rounded-card border border-line bg-raised">
-                      {request.photoUrl ? (
-                        <img
-                          src={request.photoUrl}
-                          alt={`Current photo of ${request.name}`}
-                          className="h-full w-full object-cover"
-                        />
-                      ) : (
-                        <span className="flex h-full w-full items-center justify-center text-label text-ink3">
-                          none
+                    <div className="flex shrink-0 items-start gap-2">
+                      <figure>
+                        <span className="block h-14 w-14 overflow-hidden rounded-card border border-line bg-raised">
+                          {request.photoUrl ? (
+                            <img
+                              src={request.photoUrl}
+                              alt={`Current photo of ${request.name}`}
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <span className="flex h-full w-full items-center justify-center text-label text-ink3">
+                              none
+                            </span>
+                          )}
                         </span>
+                        {request.kind === 'upload' && (
+                          <figcaption className="mt-1 text-center text-label text-ink3">
+                            Now
+                          </figcaption>
+                        )}
+                      </figure>
+                      {request.kind === 'upload' && (
+                        <figure>
+                          <span className="block h-14 w-14 overflow-hidden rounded-card border-2 border-brand bg-raised">
+                            {request.proposedPhotoUrl ? (
+                              <img
+                                src={request.proposedPhotoUrl}
+                                alt={`Photo ${request.name} uploaded`}
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <span className="flex h-full w-full items-center justify-center text-label text-ink3">
+                                —
+                              </span>
+                            )}
+                          </span>
+                          <figcaption className="mt-1 text-center text-label font-medium text-brand-ink">
+                            New
+                          </figcaption>
+                        </figure>
                       )}
-                    </span>
+                    </div>
 
                     <div className="min-w-0">
                       <p className="font-medium text-ink">{request.name}</p>
@@ -728,6 +764,11 @@ export default function RequestsPage() {
                       </p>
                       <p className="mt-1 text-label text-ink3">
                         Asked {formatDate(request.createdAt.slice(0, 10))}
+                      </p>
+                      <p className="mt-1 text-label text-ink2">
+                        {request.kind === 'upload'
+                          ? 'Uploaded a photo from their gallery. Approving puts it on file — check it is really them.'
+                          : 'Wants to take a new photo with the camera.'}
                       </p>
                       {request.reason && (
                         <p className="mt-2 border-l-2 border-line pl-3 text-body text-ink2">

@@ -126,6 +126,7 @@ import {
 } from '../db/queries/leave.queries.js';
 import {
   PhotoRequestConflictError,
+  applyUploadedPhoto,
   decidePhotoChangeRequest,
   fetchPhotoChangeRequests,
 } from '../db/queries/photoRequest.queries.js';
@@ -4762,9 +4763,20 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
       // One unsigned photo must not empty the queue — signPhoto returns null and the
       // row still shows a name and a date, which is enough to decide on.
       const requests = await Promise.all(
-        rows.map(async ({ photoKey, ...rest }) => ({
+        rows.map(async ({ photoKey, proposedPhotoKey, ...rest }) => ({
           ...rest,
           photoUrl: photoKey ? await signPhoto(req, photoKey) : null,
+          /*
+           * The photo the employee UPLOADED, when they did (0043) — the one approving
+           * would put on file. Only while it is still undecided: after a decision it is
+           * either the current photo already or gone, and a signed link to it would be
+           * a link to nothing.
+           */
+          proposedPhotoUrl:
+            proposedPhotoKey && rest.status === 'pending'
+              ? await signPhoto(req, proposedPhotoKey)
+              : null,
+          kind: proposedPhotoKey ? ('upload' as const) : ('live' as const),
         })),
       );
 
@@ -4775,9 +4787,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   /**
    * Approve or reject.
    *
-   * Approving stores NO image. It opens a window in which that employee may capture a
-   * new photo live on their own device, under the same liveness checks as the first
-   * enrolment, and the window closes the moment it is used (see spendPhotoChangeApproval).
+   * Two kinds of request, told apart by whether a photo came with it (0043):
+   *
+   *   * A request to take a new photo LIVE. Approving stores no image: it opens a
+   *     window in which the employee captures one under the liveness checks, and the
+   *     window closes the moment it is used (see spendPhotoChangeApproval).
+   *   * An UPLOADED photo. The owner has seen the exact picture, so approving puts it
+   *     on file there and then, and rejecting deletes it.
    */
   fastify.post('/owner/photo-requests/:id/decision', owner, async (req) => {
     const { tenant } = context(req);
@@ -4794,6 +4810,17 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           actorId: who.id,
         });
 
+        /*
+         * AN UPLOADED PHOTO IS APPLIED BY THE APPROVAL ITSELF, in this transaction. The
+         * owner has looked at the exact picture, so there is no window left for the
+         * employee to use — the decision and the new face commit together or not at all.
+         */
+        let applied: Awaited<ReturnType<typeof applyUploadedPhoto>> = null;
+        if (body.status === 'approved' && result.proposedPhotoKey) {
+          applied = await applyUploadedPhoto(client, id);
+          if (!applied) throw new Error('the approved photo could not be applied');
+        }
+
         await writeAudit(client, tenant.companyId, {
           actorId: who.id,
           actorName: who.name,
@@ -4801,13 +4828,41 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           action: 'photoRequest.decide',
           entity: 'photo_change_requests',
           entityId: id,
-          after: { status: body.status, userId: result.userId, note: body.note ?? null },
+          after: {
+            status: body.status,
+            userId: result.userId,
+            note: body.note ?? null,
+            uploaded: Boolean(result.proposedPhotoKey),
+          },
           ip: who.ip,
           userAgent: who.userAgent,
         });
 
-        return result;
+        if (applied) {
+          await writeAudit(client, tenant.companyId, {
+            actorId: who.id,
+            actorName: who.name,
+            actorRole: 'owner',
+            action: 'face.replace',
+            entity: 'users',
+            entityId: result.userId,
+            after: { self: false, photoChangeRequestId: id, uploaded: true },
+            ip: who.ip,
+            userAgent: who.userAgent,
+          });
+        }
+
+        return { ...result, applied };
       });
+
+      /*
+       * A rejected upload is never going on file, so its object goes — after the commit,
+       * best effort: a leftover costs storage, never a wrong face. The photo an approved
+       * upload REPLACED is kept, exactly as a live replacement keeps it.
+       */
+      if (body.status === 'rejected' && decided.proposedPhotoKey) {
+        void storage.deleteObjects([decided.proposedPhotoKey]).catch(() => {});
+      }
 
       /*
        * Approving does not change the photo — it opens a WINDOW in which the employee may
@@ -4816,7 +4871,11 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
        * notification earns its place most clearly: an approval nobody knows about is a
        * window that closes unused.
        */
-      void push.notify(tenant.companyId, [decided.userId], photoDecidedPush(body.status));
+      void push.notify(
+        tenant.companyId,
+        [decided.userId],
+        photoDecidedPush(body.status, Boolean(decided.proposedPhotoKey)),
+      );
       queueChanged(tenant.companyId);
 
       return { ok: true, name: decided.name, status: body.status };

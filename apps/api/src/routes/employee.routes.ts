@@ -5,6 +5,7 @@ import {
   CheckoutClaimAnswer,
   EmployeeSelfUpdateRequest,
   FaceEnrolRequest,
+  FaceUploadRequest,
   IsoDate,
   LateReasonRequest,
   LeaveRequestCreate,
@@ -17,6 +18,7 @@ import type { Env } from '../env.js';
 import {
   assertKeyBelongsToCompany,
   PhotoKeyError,
+  profileKeyOwner,
   type Storage,
 } from '../services/storage.service.js';
 import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
@@ -28,6 +30,7 @@ import { createLeaveRequest, fetchLeaveRequests } from '../db/queries/leave.quer
 import {
   createPhotoChangeRequest,
   fetchMyPhotoChangeRequests,
+  fileUploadedPhoto,
   PhotoRequestConflictError,
   spendPhotoChangeApproval,
 } from '../db/queries/photoRequest.queries.js';
@@ -437,6 +440,15 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         (r) => r.status === 'pending' || r.status === 'approved',
       );
 
+      let proposedPhotoUrl: string | null = null;
+      if (open?.proposedPhotoKey) {
+        try {
+          proposedPhotoUrl = await storage.createDownloadUrl(open.proposedPhotoKey);
+        } catch (err) {
+          req.log.warn({ err }, 'could not sign the uploaded photo URL');
+        }
+      }
+
       return {
         enrolled: Boolean(row?.face_descriptor),
         enrolledAt: row?.face_enrolled_at ? row.face_enrolled_at.toISOString() : null,
@@ -456,7 +468,17 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           tenant.role === 'owner' ||
           open?.status === 'approved',
         photoRequest: open
-          ? { id: open.id, status: open.status, createdAt: open.createdAt }
+          ? {
+              id: open.id,
+              status: open.status,
+              createdAt: open.createdAt,
+              /**
+               * 'upload' when a photo from the gallery is waiting on it, so the screen
+               * can show the person WHICH photo they sent rather than a bare "pending".
+               */
+              kind: open.proposedPhotoKey ? ('upload' as const) : ('live' as const),
+              proposedPhotoUrl: proposedPhotoUrl,
+            }
           : null,
         /** Owners answer to nobody, so they are never sent to a queue. */
         needsApprovalToChange: tenant.role !== 'owner',
@@ -600,6 +622,102 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
     }
 
     return { ok: true, enrolled: true, photoChangeRequestId: spent };
+  });
+
+  /**
+   * Send a photo from the gallery — for the OWNER to approve. See 0043.
+   *
+   * NEVER APPLIED BY THE PERSON WHO SENT IT, not even as a first photo. A live capture
+   * proves somebody was in front of the lens while the anti-spoof models watched; a
+   * file proves nothing about who chose it, and "upload a colleague's portrait" is the
+   * buddy-punching the face check exists to stop. So the picture waits on a request,
+   * and the owner — looking at it beside the photo on file — is who makes it the face
+   * attendance matches against.
+   *
+   * Owners apply their own directly, as they already may with the camera: there is
+   * nobody above them to ask, and the replacement lands in the audit log instead.
+   *
+   * The live camera is untouched by this: a first photo taken live is still instant.
+   */
+  fastify.post('/me/face/upload', approved, async (req, reply) => {
+    const { tenant } = context(req);
+    const body = FaceUploadRequest.parse(req.body);
+    const who = await actor(req);
+
+    try {
+      assertKeyBelongsToCompany(body.photoKey, tenant.companyId, 'profile');
+    } catch (err) {
+      if (err instanceof PhotoKeyError) {
+        throw new AppError(403, 'PHOTO_KEY_REJECTED', err.message);
+      }
+      throw err;
+    }
+    // Their OWN upload — see profileKeyOwner. A colleague's key would put that face up
+    // for approval, and a rejection would delete it.
+    if (profileKeyOwner(body.photoKey) !== tenant.userId) {
+      throw new AppError(403, 'PHOTO_KEY_REJECTED', 'That photo was not uploaded by you.');
+    }
+
+    if (tenant.role === 'owner') {
+      await fastify.withTenant(tenant, async (client) => {
+        const { rows } = await client.query<{ had_face: boolean }>(
+          `SELECT face_descriptor IS NOT NULL AS had_face FROM users WHERE id = $1`,
+          [tenant.userId],
+        );
+        await client.query(
+          `UPDATE users
+              SET face_descriptor  = $2::real[],
+                  face_enrolled_at = now(),
+                  face_consent_at  = now(),
+                  photo_key        = $3,
+                  updated_at       = now()
+            WHERE id = $1`,
+          [tenant.userId, body.descriptor, body.photoKey],
+        );
+        if (rows[0]?.had_face) {
+          await writeAudit(client, tenant.companyId, {
+            actorId: who.id,
+            actorName: who.name,
+            actorRole: who.role,
+            action: 'face.replace',
+            entity: 'users',
+            entityId: tenant.userId,
+            after: { self: true, approvedBy: null, uploaded: true },
+            ip: who.ip,
+            userAgent: who.userAgent,
+          });
+        }
+      });
+      return { ok: true, status: 'applied' as const };
+    }
+
+    let filed: { id: string; replacedProposal: string | null };
+    try {
+      filed = await fastify.withCompany(tenant.companyId, (client) =>
+        fileUploadedPhoto(client, {
+          companyId: tenant.companyId,
+          userId: tenant.userId,
+          photoKey: body.photoKey,
+          descriptor: body.descriptor,
+        }),
+      );
+    } catch (err) {
+      if (err instanceof PhotoRequestConflictError) {
+        throw new AppError(409, 'PHOTO_CHANGE_ALREADY_APPROVED', err.message);
+      }
+      throw err;
+    }
+
+    // The photo it replaced on the request will never be looked at again. Best effort:
+    // a leftover object is storage, not a wrong answer.
+    if (filed.replacedProposal && filed.replacedProposal !== body.photoKey) {
+      void storage.deleteObjects([filed.replacedProposal]).catch(() => {});
+    }
+
+    void push.notifyOwner(tenant.companyId, photoRequestedPush(who.name));
+
+    reply.code(201);
+    return { ok: true, status: 'pending' as const, requestId: filed.id };
   });
 
   // -------------------------------------------------------------------------

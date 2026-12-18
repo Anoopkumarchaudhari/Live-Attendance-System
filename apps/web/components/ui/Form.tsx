@@ -559,7 +559,7 @@ export function AuthCard({
      * The BOTTOM keeps its original value: that one is doing a real job, holding the
      * card off the footer.
      */
-    <div className="w-full px-4 pb-5 pt-3 sm:px-6 sm:pb-6 sm:pt-4">
+    <div className="w-full px-4 pb-5 pt-[30px] sm:px-6 sm:pb-6">
       {/* The back control sits at the page's left edge, outside the centred column —
           where the eye goes to leave, not where the form happens. */}
       {back}

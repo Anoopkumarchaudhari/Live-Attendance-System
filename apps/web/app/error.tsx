@@ -58,7 +58,7 @@ export default function RouteError({
   }, [error]);
 
   return (
-    <div className="mx-auto max-w-md px-4 py-16">
+    <div className="mx-auto max-w-md px-4 pb-16 pt-[30px]">
       <div className="overflow-hidden rounded-card border border-line bg-surface">
         <div aria-hidden="true" className="h-1 w-full bg-leave" />
         <div className="p-5">

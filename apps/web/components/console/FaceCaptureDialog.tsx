@@ -25,13 +25,15 @@ import {
 import { useOptionalPermission } from "../ui/PermissionDialog";
 
 /**
- * Taking the profile photo — live, from the camera, and never from a file.
+ * Taking the profile photo — live, from the camera.
  *
- * WHY THERE IS NO FILE PICKER ANY MORE. This photo stopped being an avatar in 0011:
- * it is the face a punch is matched against. A file chosen from a disk proves nothing
+ * WHY THIS DIALOG HAS NO FILE PICKER. This photo stopped being an avatar in 0011: it
+ * is the face a punch is matched against. A file chosen from a disk proves nothing
  * about who chose it — the obvious attack is to upload a colleague's portrait and hand
  * them your attendance, and it needs no skill at all. A live capture forces the person
- * enrolling to be in front of the lens while the anti-spoof models are watching.
+ * enrolling to be in front of the lens while the anti-spoof models are watching, which
+ * is why a live photo may be applied at once. A gallery photo is a separate path
+ * (ProfilePhoto's "Upload photo", 0043) that always waits for the owner's approval.
  *
  * CAPTURE IS MANUAL, SAVING IS SEPARATE. The camera will not let a bad frame through —
  * the shutter is disabled until a live face is actually detected — but which good
@@ -277,10 +279,10 @@ export function FaceCaptureDialog({
           )}
 
           <p className="mt-3 text-label text-ink3">
-            Taken here, on this device — there is no option to upload a file, because a
-            photo from a disk cannot show who chose it. Your face is also stored as a
-            numeric template so attendance can confirm it is you, and you can remove it
-            from this page at any time.
+            Taken here, on this device. (A photo uploaded from your gallery instead is
+            checked by your employer before attendance uses it.) Your face is also stored
+            as a numeric template so attendance can confirm it is you, and you can remove
+            it from this page at any time.
           </p>
 
           {captured ? (

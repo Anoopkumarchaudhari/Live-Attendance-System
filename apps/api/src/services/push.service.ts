@@ -442,7 +442,20 @@ export function photoRequestedPush(employeeName: string): PushMessage {
   };
 }
 
-export function photoDecidedPush(status: 'approved' | 'rejected'): PushMessage {
+export function photoDecidedPush(
+  status: 'approved' | 'rejected',
+  /** An uploaded photo (0043): approving it already put it on file. */
+  uploaded = false,
+): PushMessage {
+  if (status === 'approved' && uploaded) {
+    return {
+      title: 'Your new photo is approved',
+      body: 'Attendance now matches against the photo you uploaded.',
+      url: '/employee/profile',
+      tag: 'my-photo',
+      topic: 'profile',
+    };
+  }
   return status === 'approved'
     ? {
         title: 'You can replace your photo',

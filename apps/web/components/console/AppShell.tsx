@@ -798,13 +798,10 @@ export function AppShell({
            * moves the dead space from under the labels to under the last row of the list.
            * `env()` is added on top for the home indicator.
            *
-           * TEN PIXELS AT THE TOP on the desktop console. No page carries a heading or
-           * a lead line any more, so every one opens straight on its controls or its
-           * first card, and the 24px the headings used to sit in read as an empty band
-           * between the header and the content. The phone keeps 18px: the band above
-           * it is dark, and the first control wants that breath.
+           * THIRTY PIXELS AT THE TOP, on every screen size: the same gap above the first
+           * control or card on every console page, phone and desktop alike.
            */
-          className={`no-scrollbar min-w-0 flex-1 rounded-t-[20px] bg-ground px-[18px] py-[18px] lg:rounded-none lg:bg-transparent lg:px-4 lg:pt-[10px] lg:pb-8 ${
+          className={`no-scrollbar min-w-0 flex-1 rounded-t-[20px] bg-ground px-[18px] pt-[30px] lg:rounded-none lg:bg-transparent lg:px-4 lg:pb-8 ${
             hasNav
               ? "pb-[calc(env(safe-area-inset-bottom)+80px)]"
               : "pb-[calc(env(safe-area-inset-bottom)+32px)]"
@@ -1231,7 +1228,7 @@ export function ShellLoading() {
           the length of the session restore, and a white bar that turns navy a moment
           later is a flash rather than a loading state. */}
       <div className="h-header border-b border-white/10 bg-nav" />
-      <div className="px-4 py-6">
+      <div className="px-4 pb-6 pt-[30px]">
         <div className="grid gap-px overflow-hidden rounded-card border border-line/60 bg-line/60 sm:grid-cols-2 lg:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (
             <div key={i} className="min-h-[96px] bg-surface p-4">

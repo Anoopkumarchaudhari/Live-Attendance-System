@@ -46,7 +46,7 @@ const BENEFITS = [
 
 export default function InstallPage() {
   return (
-    <div className="mx-auto max-w-3xl px-6 py-12 sm:py-16">
+    <div className="mx-auto max-w-3xl px-6 pb-12 pt-[30px] sm:pb-16">
       <header>
         <p className="font-mono text-label uppercase tracking-[0.12em] text-ink3">Install</p>
         <h1 className="mt-2 font-display text-h1 font-bold uppercase tracking-wide text-brand-ink">

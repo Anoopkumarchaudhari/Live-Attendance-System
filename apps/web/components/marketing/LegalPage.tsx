@@ -28,7 +28,7 @@ export function LegalPage({
   clauses: Clause[];
 }) {
   return (
-    <article className="mx-auto max-w-3xl px-6 py-14">
+    <article className="mx-auto max-w-3xl px-6 pb-14 pt-[30px]">
       {/* Falls back to the landing page, which is where these are linked from. */}
       <BackButton href="/" />
 

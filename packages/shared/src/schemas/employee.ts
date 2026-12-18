@@ -95,6 +95,18 @@ export const FaceEnrolRequest = z.object({
 });
 
 /**
+ * Sending a photo from the gallery for the owner to approve.
+ *
+ * The same template and consent as a live enrolment, but the photo is REQUIRED: the
+ * owner decides by looking at it, and an upload with no picture would ask them to
+ * approve a face they cannot see.
+ */
+export const FaceUploadRequest = FaceEnrolRequest.extend({
+  photoKey: z.string().min(1).max(500),
+});
+export type FaceUploadRequest = z.infer<typeof FaceUploadRequest>;
+
+/**
  * What the device reports about a face check on a punch.
  *
  * Scores, deliberately, not a verdict. Verification runs on the device — the models

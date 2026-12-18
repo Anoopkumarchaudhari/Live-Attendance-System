@@ -191,7 +191,8 @@ export async function loadFaceEngine(): Promise<Human> {
  */
 export async function readFace(
   human: Human,
-  source: HTMLVideoElement,
+  /** A camera frame, or a still photo drawn onto a canvas (an uploaded profile photo). */
+  source: HTMLVideoElement | HTMLCanvasElement,
   options: { descriptor?: boolean } = {},
 ): Promise<FaceReading | null> {
   const wantDescriptor = options.descriptor ?? true;
@@ -238,7 +239,12 @@ export async function readFace(
     // descriptor depends on, so carrying it costs nothing beyond the array copy.
     mesh: (face.mesh ?? []).map((point) => [point[0], point[1]] as [number, number]),
     box: [box[0], box[1], box[2], box[3]],
-    source: { width: source.videoWidth, height: source.videoHeight },
+    // By shape, not `instanceof`: a video has `videoWidth`, a canvas does not — and the
+    // DOM classes do not exist where the unit tests run.
+    source:
+      "videoWidth" in source
+        ? { width: source.videoWidth, height: source.videoHeight }
+        : { width: source.width, height: source.height },
   };
 }
 

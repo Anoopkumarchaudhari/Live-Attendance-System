@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { authedFetch } from "../../lib/useApi";
 import { useLiveReload } from "../../lib/live";
 import { useAlert } from "../ui/AlertDialog";
 import type { CapturedFace } from "./FaceCaptureDialog";
+import type { PreparedFacePhoto } from "../../lib/facePhoto";
 import { CONTROL_BARE } from "../ui/Form";
 
 /**
@@ -14,15 +15,16 @@ import { CONTROL_BARE } from "../ui/Form";
  * IT IS NO LONGER AN AVATAR. Since 0011 a punch is checked against this image's
  * template, so the rules around it are the rules around somebody's attendance:
  *
- *   * Taken live, never uploaded. A file from a disk says nothing about who chose it,
- *     and "upload a colleague's portrait" is a buddy-punching attack that needs no
- *     skill whatsoever.
- *   * The FIRST one is self-service. There is nothing to protect yet and the person is
- *     already authenticated as themselves.
- *   * Every REPLACEMENT is approved by the owner. Whoever can silently swap this image
- *     can hand their attendance to somebody else.
+ *   * A LIVE photo's first one is self-service. There is nothing to protect yet and the
+ *     person is already authenticated as themselves.
+ *   * Every live REPLACEMENT is approved by the owner. Whoever can silently swap this
+ *     image can hand their attendance to somebody else.
+ *   * A photo UPLOADED from the gallery is always approved by the owner, first one
+ *     included (0043). A file says nothing about who chose it — "upload a colleague's
+ *     portrait" is a buddy-punching attack that needs no skill — so it waits on a
+ *     request until the owner has looked at it. Owners apply their own.
  *
- * The server enforces all three. This screen only offers the action the server has
+ * The server enforces all of it. This screen only offers the action the server has
  * already said is available — `canCapture` is computed there, and the enrolment route
  * re-derives it rather than trusting what it is sent.
  */
@@ -37,7 +39,14 @@ interface FaceState {
   photoUrl: string | null;
   canCapture: boolean;
   needsApprovalToChange: boolean;
-  photoRequest: { id: string; status: string; createdAt: string } | null;
+  photoRequest: {
+    id: string;
+    status: string;
+    createdAt: string;
+    /** 'upload' when a gallery photo is waiting on it (0043). */
+    kind?: "upload" | "live";
+    proposedPhotoUrl?: string | null;
+  } | null;
 }
 
 export function ProfilePhoto({
@@ -58,6 +67,10 @@ export function ProfilePhoto({
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState("");
+  /** A gallery photo, prepared and shown back before anything is sent. */
+  const [chosen, setChosen] = useState<PreparedFacePhoto | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const picker = useRef<HTMLInputElement | null>(null);
   const alert = useAlert();
 
   const initials = name
@@ -156,6 +169,92 @@ export function ProfilePhoto({
     [alert, load, onChanged],
   );
 
+  /**
+   * A photo from the gallery: read it HERE first, then show it back.
+   *
+   * The face is found, its template read and the picture cropped and shrunk on the
+   * device, so a photo with no usable face is refused at once with a reason, instead of
+   * after an upload and an owner's wasted look. The library is loaded only now — the
+   * face models are megabytes, and most visits to a profile never upload anything.
+   */
+  const choose = useCallback(
+    async (file: File | undefined) => {
+      if (!file) return;
+      setPreparing(true);
+      try {
+        const { prepareFacePhoto } = await import("../../lib/facePhoto");
+        const prepared = await prepareFacePhoto(file);
+        setChosen((previous) => {
+          if (previous) URL.revokeObjectURL(previous.previewUrl);
+          return prepared;
+        });
+      } catch (err) {
+        // A photo with no usable face is the person's next step, not a fault in the
+        // app — said as an instruction, without an error code. By name: the class
+        // lives in the module loaded above, so there is nothing to `instanceof` here.
+        if (err instanceof Error && err.name === "FacePhotoError") {
+          alert.show({ tone: "error", title: "Choose another photo", message: err.message });
+        } else {
+          alert.showError(err);
+        }
+      }
+      setPreparing(false);
+    },
+    [alert],
+  );
+
+  const dropChosen = useCallback(() => {
+    setChosen((previous) => {
+      if (previous) URL.revokeObjectURL(previous.previewUrl);
+      return null;
+    });
+  }, []);
+
+  /** Upload first, then file it — the same order, and for the same reason, as `save`. */
+  const sendChosen = useCallback(async () => {
+    if (!chosen) return;
+    setBusy(true);
+    await alert.run(async () => {
+      const issued = await authedFetch<{ url: string; photoKey: string }>(
+        "/attendance/upload-url",
+        { method: "POST", body: { purpose: "profile", contentLength: chosen.photo.size } },
+      );
+      const put = await fetch(issued.url, {
+        method: "PUT",
+        body: chosen.photo,
+        headers: { "Content-Type": "image/jpeg" },
+      });
+      if (!put.ok) throw new Error("The photo could not be uploaded.");
+
+      const result = await authedFetch<{ status: "applied" | "pending" }>(
+        "/me/face/upload",
+        {
+          method: "POST",
+          body: { descriptor: chosen.descriptor, photoKey: issued.photoKey, consent: true },
+        },
+      );
+
+      dropChosen();
+      await load();
+      if (result.status === "applied") {
+        onChanged();
+        alert.show({
+          tone: "success",
+          title: "Photo saved",
+          message: "Attendance will match against this photo from now on.",
+        });
+      } else {
+        alert.show({
+          tone: "success",
+          title: "Sent for approval",
+          message:
+            "Your employer will check the photo. Attendance keeps using your current photo until it is approved.",
+        });
+      }
+    });
+    setBusy(false);
+  }, [alert, chosen, dropChosen, load, onChanged]);
+
   const requestChange = useCallback(async () => {
     setBusy(true);
     await alert.run(async () => {
@@ -179,6 +278,9 @@ export function ProfilePhoto({
   const shown = state?.photoUrl ?? photoUrl;
   const pending = state?.photoRequest?.status === "pending";
   const approved = state?.photoRequest?.status === "approved";
+  const pendingUpload = pending && state?.photoRequest?.kind === "upload";
+  /** Owners' uploads are applied at once — there is nobody to send them to. */
+  const selfApproves = state ? !state.needsApprovalToChange : false;
 
   return (
     <div className="space-y-3">
@@ -227,6 +329,38 @@ export function ProfilePhoto({
               </button>
             )}
 
+            {/*
+             * From the gallery — offered unless an approval for a LIVE photo is open, which
+             * the server would refuse to turn into an upload (it would take away a yes the
+             * person was already given).
+             */}
+            {state && !approved && (
+              <button
+                type="button"
+                disabled={busy || preparing}
+                onClick={() => picker.current?.click()}
+                className="btn btn-secondary btn-sm"
+              >
+                {preparing
+                  ? "Reading photo…"
+                  : pendingUpload
+                    ? "Choose a different photo"
+                    : "Upload photo"}
+              </button>
+            )}
+            <input
+              ref={picker}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                // Cleared so choosing the SAME file again still fires a change.
+                event.target.value = "";
+                void choose(file);
+              }}
+            />
+
             {state &&
               state.enrolled &&
               !state.canCapture &&
@@ -243,10 +377,24 @@ export function ProfilePhoto({
               )}
           </div>
 
-          {pending && (
+          {pending && !pendingUpload && (
             <p className="mt-2 text-label text-ink3">
               Your photo update request is waiting for a decision.
             </p>
+          )}
+          {pendingUpload && (
+            <div className="mt-2 flex items-center gap-2">
+              {state?.photoRequest?.proposedPhotoUrl && (
+                <img
+                  src={state.photoRequest.proposedPhotoUrl}
+                  alt="The photo you sent"
+                  className="h-10 w-10 rounded-ctl border border-line object-cover"
+                />
+              )}
+              <p className="text-label text-ink3">
+                Your uploaded photo is waiting for your employer to approve it.
+              </p>
+            </div>
           )}
           {approved && (
             <p className="mt-2 text-label text-present">
@@ -255,6 +403,60 @@ export function ProfilePhoto({
           )}
         </div>
       </div>
+
+      {/*
+       * The chosen gallery photo, shown back before it goes anywhere — cropped as it
+       * will be stored, so what the person approves here is exactly what the owner sees.
+       */}
+      {chosen && (
+        <div className="rounded-ctl border border-line bg-raised p-3">
+          <div className="flex flex-wrap items-start gap-3">
+            <img
+              src={chosen.previewUrl}
+              alt="The photo you chose"
+              className="h-28 w-28 shrink-0 rounded-card border border-line object-cover"
+            />
+            <div className="min-w-0 flex-1">
+              <p className="text-body font-medium text-ink">
+                {selfApproves ? "Use this photo?" : "Send this photo for approval?"}
+              </p>
+              <p className="mt-1 text-label text-ink3">
+                {selfApproves
+                  ? "It replaces the photo attendance matches against."
+                  : "Your employer checks it first. Until they approve it, attendance keeps using your current photo."}{" "}
+                Your face is also stored as a numeric template so attendance can confirm it
+                is you, and you can remove it from this page at any time.
+              </p>
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void sendChosen()}
+              className="btn btn-primary btn-sm"
+            >
+              {busy ? "Sending…" : selfApproves ? "Save photo" : "Send for approval"}
+            </button>
+            <button
+              type="button"
+              disabled={busy || preparing}
+              onClick={() => picker.current?.click()}
+              className="btn btn-secondary btn-sm"
+            >
+              Choose another
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={dropChosen}
+              className="btn btn-secondary btn-sm"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {/*
        * The reason box, only when asked for. It is optional — an owner can decide

@@ -1371,7 +1371,7 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
   };
 
   return (
-    <main className="mx-auto max-w-6xl space-y-6 p-4 lg:p-8">
+    <main className="mx-auto max-w-6xl space-y-6 p-4 pt-[30px] lg:p-8 lg:pt-[30px]">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-lg font-semibold text-brand-ink">Developer console</h1>

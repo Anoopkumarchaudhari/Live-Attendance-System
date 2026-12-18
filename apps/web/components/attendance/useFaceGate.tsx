@@ -53,6 +53,8 @@ const FaceScanner = dynamic(
 interface FaceState {
   enrolled: boolean;
   descriptor: number[] | null;
+  /** A photo uploaded from the gallery is waiting for the owner (0043). */
+  uploadPending?: boolean;
   person: {
     name: string;
     employeeCode: string | null;
@@ -175,12 +177,16 @@ export function useFaceGate(options: {
       enrolled: boolean;
       descriptor: number[] | null;
       person: FaceState["person"];
+      photoRequest?: { status: string; kind?: "upload" | "live" } | null;
     }>("/me/face")
       .then((response) => {
         const next: FaceState = {
           enrolled: response.enrolled,
           descriptor: response.descriptor,
           person: response.person,
+          uploadPending:
+            response.photoRequest?.status === "pending" &&
+            response.photoRequest.kind === "upload",
         };
         known.current = next;
         setState(next);
@@ -372,8 +378,14 @@ export function useFaceGate(options: {
        * image every future punch is judged against.
        */
       if (required) {
+        /*
+         * Somebody whose uploaded photo is still with the owner has done what they were
+         * told — so they are told where it stands, and that a camera photo works today.
+         */
         setBlocked(
-          "Your profile picture is not set. Attendance needs a photo to match against — taking you to your profile now.",
+          found.uploadPending
+            ? "Your uploaded photo is waiting for your employer to approve it. To check in now, take a photo with the camera on your profile — taking you there."
+            : "Your profile picture is not set. Attendance needs a photo to match against — taking you to your profile now.",
         );
         // Long enough to read the sentence before the page changes under them.
         setTimeout(() => router.push(profileHref), 1600);

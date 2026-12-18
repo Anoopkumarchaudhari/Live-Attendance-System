@@ -177,6 +177,20 @@ export function assertKeyBelongsToCompany(
   }
 }
 
+/**
+ * Whose profile photo a key is — the user id written into it when the upload URL was
+ * issued, or null when it is not a profile key at all.
+ *
+ * `assertKeyBelongsToCompany` stops a key from another company. This stops one from a
+ * COLLEAGUE: where a key the client sends back will be shown to the owner as "the photo
+ * this person wants", and deleted if the owner says no, it must be one that person
+ * uploaded — not the key of somebody else's current photo, which would put that face up
+ * for approval and then delete it on a rejection.
+ */
+export function profileKeyOwner(photoKey: string): string | null {
+  return PROFILE_KEY_PATTERN.exec(photoKey)?.[2] ?? null;
+}
+
 export class PhotoKeyError extends Error {
   constructor(message: string) {
     super(message);
