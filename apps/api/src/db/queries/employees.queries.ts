@@ -396,57 +396,72 @@ export async function insertCompensation(
     [input.userId, input.effectiveFrom],
   );
 
-  const { rows } = await client.query<{ id: string }>(
-    `INSERT INTO compensation (company_id, user_id, monthly_salary, pf_percent,
-                               allowance, custom_fields, effective_from, note, created_by,
-                               overtime_rate)
-     VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)
-     /*
-      * The conflict target is the PLACEHOLDER, and nothing else.
-      *
-      * Approval writes a row dated the joining day with a NULL salary, so without this
-      * an owner could not set pay on the day they hired somebody — the date was already
-      * taken by a row that records nothing. A NULL-salary row has no payroll meaning
-      * (it enters no segment, no payslip can have come from it), so filling it in
-      * destroys no history.
-      *
-      * The WHERE is what keeps the append-only rule intact: a row that already HAS a
-      * salary is not matched, so no update happens, RETURNING yields nothing, and the
-      * caller raises EFFECTIVE_DATE_TAKEN exactly as before. Migration 0010 grants the
-      * UPDATE privilege and pins the same NULL-only condition in a RESTRICTIVE policy,
-      * so this cannot be widened from here.
-      */
-     ON CONFLICT (user_id, effective_from) DO UPDATE
-        SET monthly_salary = EXCLUDED.monthly_salary,
-            pf_percent     = EXCLUDED.pf_percent,
-            allowance      = EXCLUDED.allowance,
-            overtime_rate  = EXCLUDED.overtime_rate,
-            custom_fields  = EXCLUDED.custom_fields,
-            note           = EXCLUDED.note,
-            created_by     = EXCLUDED.created_by
-      WHERE compensation.monthly_salary IS NULL
-     RETURNING id`,
-    [
-      input.companyId,
-      input.userId,
-      input.monthlySalary,
-      input.pfPercent,
-      input.allowance,
-      JSON.stringify(input.customFields),
-      input.effectiveFrom,
-      input.note ?? null,
-      input.actorId,
-      input.overtimeRate,
-    ],
+  const values = [
+    input.companyId,
+    input.userId,
+    input.monthlySalary,
+    input.pfPercent,
+    input.allowance,
+    JSON.stringify(input.customFields),
+    input.effectiveFrom,
+    input.note ?? null,
+    input.actorId,
+    input.overtimeRate,
+  ];
+
+  /*
+   * TWO STATEMENTS, NOT ONE UPSERT — and the order of the checks is the reason.
+   *
+   * Approval writes a row dated the joining day with a NULL salary, so an owner setting
+   * pay on the day they hired somebody must FILL that placeholder rather than collide
+   * with it. A row that already HAS a salary must stay untouched (append-only, §5.4) —
+   * enforced by the RESTRICTIVE `fill_placeholder_only` policy from 0010.
+   *
+   * This used to be one `INSERT … ON CONFLICT DO UPDATE … WHERE monthly_salary IS NULL`,
+   * relying on that WHERE to skip a configured row quietly. Newer PostgreSQL minor
+   * releases check the UPDATE policy against the conflicting row BEFORE the WHERE, so the
+   * same statement started failing with 42501 — answered as a 403 — instead of the 409
+   * the owner should see. Same data, different patch release.
+   *
+   *   1. A plain UPDATE of the placeholder. RLS FILTERS a plain UPDATE silently, on every
+   *      version: a configured row is simply not matched.
+   *   2. Otherwise an INSERT with DO NOTHING, which never consults an UPDATE policy. A
+   *      clash leaves nothing returned, and the caller gets EFFECTIVE_DATE_TAKEN.
+   */
+  const { rows: filled } = await client.query<{ id: string }>(
+    `UPDATE compensation
+        SET monthly_salary = $3,
+            pf_percent     = $4,
+            allowance      = $5,
+            custom_fields  = $6::jsonb,
+            note           = $8,
+            created_by     = $9,
+            overtime_rate  = $10
+      WHERE company_id = $1 AND user_id = $2 AND effective_from = $7
+        AND monthly_salary IS NULL
+      RETURNING id`,
+    values,
   );
+
+  const { rows } = filled.length
+    ? { rows: filled }
+    : await client.query<{ id: string }>(
+        `INSERT INTO compensation (company_id, user_id, monthly_salary, pf_percent,
+                                   allowance, custom_fields, effective_from, note, created_by,
+                                   overtime_rate)
+         VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)
+         ON CONFLICT (user_id, effective_from) DO NOTHING
+         RETURNING id`,
+        values,
+      );
 
   const id = rows[0]?.id;
   if (!id) {
     /*
-     * The ON CONFLICT above matched a row that already carries a salary, so its WHERE
-     * refused the update and nothing came back. That is the same situation a 23505
-     * described before this became an upsert — a real change already recorded on that
-     * date — so it has to reach the caller as the same refusal, not as a 500.
+     * Neither statement wrote: that date already carries a configured salary, so the
+     * placeholder UPDATE matched nothing and the INSERT hit the conflict. A real change
+     * is already recorded on that date, and it reaches the caller as the same refusal a
+     * 23505 always did — EFFECTIVE_DATE_TAKEN, not a 500.
      */
     throw new EffectiveDateTakenError(
       'A change is already recorded from that date. Pick a different effective date.',
