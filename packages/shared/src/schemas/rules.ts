@@ -59,6 +59,12 @@ export function attendanceModeOf(requireFacePunch: boolean, requireQrPunch = fal
  *
  * Face and Card scan are two answers to the same question — "is this the person" — and
  * are never both required. Location is a constraint laid over either, or stands alone.
+ *
+ * `phoneWithCard` (0044) turns Card scan from "the only way" into "one of two ways": the
+ * card at the gate, OR the employee's own Check In, checked by Face and/or Location. As
+ * alternatives, Face and Card scan may then both be ticked — it is never both on one
+ * punch. Optional on the wire and false when absent, so a screen that predates it saves
+ * exactly what it always did.
  * So the five settings a company can hold are: face, face + location, location only,
  * card scan, card scan + location. Nothing at all is not one of them.
  *
@@ -68,18 +74,35 @@ export const CheckMethods = z.object({
   requireFacePunch: z.boolean(),
   requireLocationPunch: z.boolean(),
   requireQrPunch: z.boolean(),
+  phoneWithCard: z.boolean().optional(),
 });
 export type CheckMethods = z.infer<typeof CheckMethods>;
 
 /** Why a set of ticks is not allowed, worded for the owner — or null when it is. */
 export function checkMethodProblem(v: CheckMethods): string | null {
-  if (v.requireFacePunch && v.requireQrPunch) {
-    return 'Face and Card scan cannot both be on. A face is checked on the employee\'s phone and a card at the gate — choose the one this group punches with.';
-  }
+  const either = v.phoneWithCard === true;
   if (!v.requireFacePunch && !v.requireLocationPunch && !v.requireQrPunch) {
     return 'Tick at least one of Face, Location or Card scan. With none, a punch would be recorded on a password alone.';
   }
+  if (either && !v.requireQrPunch) {
+    return '"Card or phone" needs Card scan ticked — it is the choice between the card and the phone.';
+  }
+  if (v.requireFacePunch && v.requireQrPunch && !either) {
+    return 'Face and Card scan cannot both be required. Choose "Card or phone" to let people use either one.';
+  }
+  if (either && !v.requireFacePunch && !v.requireLocationPunch) {
+    return 'With "Card or phone", tick Face or Location too — that is what checks a punch made from a phone.';
+  }
   return null;
+}
+
+/**
+ * Whether the employee's OWN Check In is allowed under these ticks (0044): always
+ * without Card scan, and with it only when the card is one of two ways rather than the
+ * only one.
+ */
+export function phonePunchAllowed(v: { requireQrPunch: boolean; phoneWithCard?: boolean }): boolean {
+  return !v.requireQrPunch || v.phoneWithCard === true;
 }
 
 /**
@@ -314,6 +337,8 @@ export const RulesUpdateRequest = z
     requireFacePunch: z.boolean(),
     requireLocationPunch: z.boolean(),
     requireQrPunch: z.boolean(),
+    /** 0044 — with Card scan, whether the employee's own Check In works too. */
+    phoneWithCard: z.boolean(),
     empIdPrefix: EmployeeIdScheme.shape.empIdPrefix,
     empIdStart: EmployeeIdScheme.shape.empIdStart,
     defaultPfPercent: Percent,

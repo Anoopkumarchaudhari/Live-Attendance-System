@@ -5,13 +5,16 @@ import {
   cardFieldsDirty,
   cardSummary,
   cardsPayload,
+  checkExplanation,
   checkLabel,
+  setCardOrPhone,
   toggleCheck,
   changedFields,
   dropCards,
   groupSummary,
   type Rules,
 } from '../lib/ruleCards';
+import { checkMethodProblem, phonePunchAllowed } from '@liveattendance/shared';
 
 /**
  * The per-card half of the Rules screen.
@@ -33,6 +36,7 @@ function rules(patch: Partial<Rules> = {}): Rules {
     requireFacePunch: true,
     requireLocationPunch: true,
     requireQrPunch: false,
+    phoneWithCard: false,
     empIdPrefix: 'EMP',
     empIdStart: 1000,
     empIdNext: 1004,
@@ -141,12 +145,14 @@ describe('cardsPayload', () => {
       'check',
       'week',
     ]);
-    // The check card sends all three of its ticks, as every card sends all of its fields.
+    // The check card sends all three of its ticks and the card-or-phone choice, as
+    // every card sends all of its fields.
     expect(body).toEqual({
       paidLeavePerMonth: 2,
       requireFacePunch: false,
       requireLocationPunch: true,
       requireQrPunch: false,
+      phoneWithCard: false,
     });
   });
 });
@@ -289,5 +295,103 @@ describe('the three ticks', () => {
     const faceOnly = { requireFacePunch: true, requireLocationPunch: false, requireQrPunch: false };
     expect(toggleCheck(faceOnly, 'requireFacePunch')).toEqual(faceOnly);
     expect(toggleCheck(faceAndArea, 'requireLocationPunch')).toEqual(faceOnly);
+  });
+});
+
+describe('card or phone (0044)', () => {
+  const cardOnly = { requireFacePunch: false, requireLocationPunch: true, requireQrPunch: true };
+  const either = { ...cardOnly, phoneWithCard: true };
+
+  it('names it with what checks the phone', () => {
+    expect(checkLabel(either)).toBe('Card or phone (location)');
+    expect(checkLabel({ ...either, requireFacePunch: true })).toBe('Card or phone (face + location)');
+    // Without Card scan the flag means nothing, and is not mentioned.
+    expect(checkLabel({ ...either, requireQrPunch: false })).toBe('Location only');
+  });
+
+  it('lets Face sit beside Card scan instead of replacing it', () => {
+    const withFace = toggleCheck(either, 'requireFacePunch');
+    expect(withFace).toMatchObject({ requireFacePunch: true, requireQrPunch: true, phoneWithCard: true });
+    expect(checkMethodProblem(withFace)).toBeNull();
+  });
+
+  it('keeps one of Face and Location to check the phone', () => {
+    expect(toggleCheck(either, 'requireLocationPunch')).toEqual(either);
+  });
+
+  it('drops "card or phone" with the card', () => {
+    const noCard = toggleCheck(either, 'requireQrPunch');
+    expect(noCard.requireQrPunch).toBe(false);
+    expect(noCard.phoneWithCard).toBe(false);
+    expect(checkMethodProblem(noCard)).toBeNull();
+  });
+
+  it('choosing the phone with nothing to check it ticks Location', () => {
+    const bare = { requireFacePunch: false, requireLocationPunch: false, requireQrPunch: true };
+    const chosen = setCardOrPhone(bare, true);
+    expect(chosen).toMatchObject({ phoneWithCard: true, requireLocationPunch: true });
+    expect(checkMethodProblem(chosen)).toBeNull();
+  });
+
+  it('going back to card only drops Face, which the gate never uses', () => {
+    const back = setCardOrPhone({ ...either, requireFacePunch: true }, false);
+    expect(back).toMatchObject({ phoneWithCard: false, requireFacePunch: false, requireQrPunch: true });
+    expect(checkMethodProblem(back)).toBeNull();
+  });
+
+  it('every reachable setting is one the server accepts', () => {
+    const keys = ['requireFacePunch', 'requireLocationPunch', 'requireQrPunch'] as const;
+    let states = [cardOnly as typeof either | typeof cardOnly];
+    const seen = new Set<string>();
+    for (let round = 0; round < 4; round++) {
+      const next: typeof states = [];
+      for (const state of states) {
+        const moves = [
+          ...keys.map((k) => toggleCheck(state, k)),
+          setCardOrPhone(state, true),
+          setCardOrPhone(state, false),
+        ];
+        for (const m of moves) {
+          const id = JSON.stringify({ ...m, phoneWithCard: m.phoneWithCard === true });
+          if (seen.has(id)) continue;
+          seen.add(id);
+          expect(checkMethodProblem(m), id).toBeNull();
+          next.push(m);
+        }
+      }
+      states = next;
+    }
+    expect(seen.size).toBeGreaterThan(5);
+  });
+
+  it('keeps the employee\'s own Check In only when the card is one of two ways', () => {
+    expect(phonePunchAllowed({ requireQrPunch: false })).toBe(true);
+    expect(phonePunchAllowed({ requireQrPunch: true })).toBe(false);
+    expect(phonePunchAllowed({ requireQrPunch: true, phoneWithCard: true })).toBe(true);
+  });
+
+  it('tells the employee both ways', () => {
+    const text = checkExplanation(either, 'employee').long;
+    expect(text).toContain('ID card');
+    expect(text).toContain('Check In');
+    expect(text).toContain('you are inside the office area');
+  });
+});
+
+describe('the server refuses what the screen cannot produce', () => {
+  it('refuses Face with Card scan unless it is card OR phone', () => {
+    expect(checkMethodProblem({ requireFacePunch: true, requireLocationPunch: false, requireQrPunch: true })).not.toBeNull();
+    expect(
+      checkMethodProblem({ requireFacePunch: true, requireLocationPunch: false, requireQrPunch: true, phoneWithCard: true }),
+    ).toBeNull();
+  });
+
+  it('refuses "card or phone" with no card, or with nothing to check the phone', () => {
+    expect(
+      checkMethodProblem({ requireFacePunch: false, requireLocationPunch: true, requireQrPunch: false, phoneWithCard: true }),
+    ).not.toBeNull();
+    expect(
+      checkMethodProblem({ requireFacePunch: false, requireLocationPunch: false, requireQrPunch: true, phoneWithCard: true }),
+    ).not.toBeNull();
   });
 });

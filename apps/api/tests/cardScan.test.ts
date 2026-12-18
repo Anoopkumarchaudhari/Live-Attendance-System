@@ -332,3 +332,116 @@ describe('the gate', () => {
     expect(res.statusCode, res.body).toBe(403);
   });
 });
+
+describe('card or phone, for the same person (0044)', () => {
+  const meera = { id: '', token: '' };
+
+  const phonePunch = (kind: 'check-in' | 'check-out', coords = INSIDE) =>
+    h.inject({
+      method: 'POST',
+      url: `/api/attendance/${kind}`,
+      headers: { authorization: `Bearer ${meera.token}` },
+      payload: {
+        photoKey: null,
+        coords,
+        clientEventId: crypto.randomUUID(),
+        punchedAt: new Date().toISOString(),
+        // Whatever the clock says when the suite runs — see attendanceIntegration.test.ts.
+        lateReason: 'Fixture punch, whatever the clock says when this suite runs.',
+      },
+    });
+
+  beforeAll(async () => {
+    const { rows: owner } = await h.superuser.query(
+      `SELECT password_hash FROM users WHERE company_id = $1 AND role = 'owner'`,
+      [companyId],
+    );
+    const { rows } = await h.superuser.query(
+      `INSERT INTO users (company_id, role, status, name, email, password_hash)
+       VALUES ($1, 'employee', 'pending', 'Meera Nair', 'meera@gatescan.test', $2) RETURNING id`,
+      [companyId, owner[0].password_hash],
+    );
+    meera.id = rows[0].id;
+    const approved = await h.inject({
+      method: 'POST',
+      url: `/api/owner/employees/${meera.id}/approve`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+      payload: { joiningDate: '2026-01-01' },
+    });
+    expect(approved.statusCode, approved.body).toBe(200);
+    const login = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: { email: 'meera@gatescan.test', password: PASSWORD, companyCode },
+    });
+    expect(login.statusCode, login.body).toBe(200);
+    meera.token = login.json().accessToken;
+  });
+
+  it('refuses "card or phone" with nothing to check the phone, with a sentence', async () => {
+    const res = await setCheck({
+      requireFacePunch: false,
+      requireLocationPunch: false,
+      requireQrPunch: true,
+      phoneWithCard: true,
+    });
+    expect(res.statusCode, res.body).toBe(400);
+    expect(res.json().error.code).toBe('CHECK_METHOD_INVALID');
+  });
+
+  it('turns it on, and tells the employee', async () => {
+    const res = await setCheck({
+      requireFacePunch: false,
+      requireLocationPunch: true,
+      requireQrPunch: true,
+      phoneWithCard: true,
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const mine = await h.inject({
+      method: 'GET',
+      url: '/api/me/rules',
+      headers: { authorization: `Bearer ${meera.token}` },
+    });
+    expect(mine.json()).toMatchObject({ requireQrPunch: true, phoneWithCard: true });
+  });
+
+  it('still fences the phone', async () => {
+    const res = await phonePunch('check-in', FAR_AWAY);
+    expect(res.statusCode, res.body).toBe(422);
+  });
+
+  it('checks in on the phone, and the card at the gate checks the same day out', async () => {
+    const phone = await phonePunch('check-in');
+    expect(phone.statusCode, phone.body).toBeLessThan(300);
+
+    await drainOnce({ db: h.outbox, pool: h.pool });
+    await h.superuser.query(
+      `UPDATE punches SET punched_at = punched_at - interval '10 minutes' WHERE user_id = $1`,
+      [meera.id],
+    );
+    h.outbox.prepare(`DELETE FROM attendance_mirror WHERE user_id = ?`).run(meera.id);
+
+    const gate = await scan(meera.id);
+    expect(gate.statusCode, gate.body).toBe(201);
+    expect(gate.json().punchType).toBe('out');
+
+    await drainOnce({ db: h.outbox, pool: h.pool });
+    const { rows } = await h.superuser.query<{ punch_type: string; source: string }>(
+      `SELECT punch_type, source FROM punches WHERE user_id = $1 ORDER BY punched_at`,
+      [meera.id],
+    );
+    expect(rows.map((r) => r.punch_type)).toEqual(['in', 'out']);
+    expect(rows[1]?.source).toBe('scan');
+    expect(rows[0]?.source).not.toBe('scan');
+  });
+
+  it('takes "card or phone" away with the card', async () => {
+    const res = await setCheck({ requireQrPunch: false });
+    expect(res.statusCode, res.body).toBe(200);
+    const { rows } = await h.superuser.query<{ phone_with_card: boolean }>(
+      `SELECT phone_with_card FROM attendance_rules WHERE company_id = $1`,
+      [companyId],
+    );
+    expect(rows[0]?.phone_with_card).toBe(false);
+  });
+});

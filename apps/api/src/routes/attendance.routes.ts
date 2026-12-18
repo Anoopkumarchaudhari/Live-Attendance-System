@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { randomUUID } from 'node:crypto';
-import { PunchRequest, UploadUrlRequest } from '@liveattendance/shared';
+import { PunchRequest, UploadUrlRequest, phonePunchAllowed } from '@liveattendance/shared';
 
 import { AppError } from '../plugins/errorHandler.plugin.js';
 import { byUser } from '../plugins/rateLimit.plugin.js';
@@ -207,12 +207,15 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
     const rules = rulesForUser(companyRules, tenant.userId);
 
     /*
-     * CARD SCAN MEANS THE GATE RECORDS IT, NOT THE PHONE (0040). The person's own
+     * CARD SCAN ONLY MEANS THE GATE RECORDS IT, NOT THE PHONE (0040). The person's own
      * Check In button is gone from their screen; this is what makes that a rule rather
      * than a hidden control. Decided from the cached rules, so it holds during an
      * outage exactly as the rest of the punch path does.
+     *
+     * "Card or phone" (0044) lets this punch through, and everything below — the face
+     * check, the fence — judges it exactly as it judges any phone punch.
      */
-    if (rules.requireQrPunch) {
+    if (!phonePunchAllowed(rules)) {
       throw new AppError(
         403,
         'SCAN_ONLY',

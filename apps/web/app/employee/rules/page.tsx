@@ -30,6 +30,8 @@ interface Rules {
   requireFacePunch: boolean;
   requireLocationPunch: boolean;
   requireQrPunch: boolean;
+  /** 0044 — with Card scan, their own Check In works too. */
+  phoneWithCard?: boolean;
   paidLeavePerMonth: number;
   defaultPfPercent: string;
   defaultAllowance: string;

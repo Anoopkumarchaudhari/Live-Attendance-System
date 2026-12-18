@@ -4437,7 +4437,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 absent_after::text, min_full_day_minutes, min_half_day_minutes,
                 geofence_label, geofence_lat, geofence_lng, geofence_radius_m,
                 geofence_strict, require_face_punch, require_location_punch,
-                require_qr_punch, emp_id_prefix, emp_id_start,
+                require_qr_punch, phone_with_card, emp_id_prefix, emp_id_start,
                 default_pf_percent, default_allowance, paid_leave_per_month,
                 night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,
                 overtime_needs_approval, checkout_reminder_minutes
@@ -4452,20 +4452,32 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
        * The CHECK constraint would refuse the same thing, as a 23514 with no sentence;
        * this says which rule, in the owner's words, before anything is written.
        */
+      /*
+       * `phoneWithCard` (0044) is written whenever any tick is, and always as what it
+       * means AFTER this save: Card scan turned off takes "card or phone" with it, so a
+       * screen that does not know the setting cannot leave it stranded on a company
+       * with no card scan — which the CHECK would refuse.
+       */
+      let phoneWithCard: boolean | null = null;
       if (
         body.requireFacePunch !== undefined ||
         body.requireLocationPunch !== undefined ||
-        body.requireQrPunch !== undefined
+        body.requireQrPunch !== undefined ||
+        body.phoneWithCard !== undefined
       ) {
         const stored = previous as {
           require_face_punch: boolean;
           require_location_punch: boolean;
           require_qr_punch: boolean;
+          phone_with_card: boolean;
         };
+        const requireQrPunch = body.requireQrPunch ?? stored.require_qr_punch;
+        phoneWithCard = requireQrPunch && (body.phoneWithCard ?? stored.phone_with_card);
         const problem = checkMethodProblem({
           requireFacePunch: body.requireFacePunch ?? stored.require_face_punch,
           requireLocationPunch: body.requireLocationPunch ?? stored.require_location_punch,
-          requireQrPunch: body.requireQrPunch ?? stored.require_qr_punch,
+          requireQrPunch,
+          phoneWithCard,
         });
         if (problem) throw new AppError(400, 'CHECK_METHOD_INVALID', problem);
       }
@@ -4511,6 +4523,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
             require_face_punch   = COALESCE($19, require_face_punch),
             require_location_punch = COALESCE($25::boolean, require_location_punch),
             require_qr_punch       = COALESCE($26::boolean, require_qr_punch),
+            phone_with_card        = COALESCE($27::boolean, phone_with_card),
             default_pf_percent   = COALESCE($12, default_pf_percent),
             default_allowance    = COALESCE($13, default_allowance),
             paid_leave_per_month = COALESCE($14, paid_leave_per_month),
@@ -4559,6 +4572,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           body.checkoutReminderMinutes ?? null,
           body.requireLocationPunch ?? null,
           body.requireQrPunch ?? null,
+          phoneWithCard,
         ],
       );
       if ((rowCount ?? 0) === 0) throw new AppError(500, 'RULES_MISSING', 'No rules row updated.');

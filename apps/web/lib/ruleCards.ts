@@ -34,6 +34,8 @@ export interface Rules {
   /** 0040 — the other two ticks of the Attendance check card. */
   requireLocationPunch: boolean;
   requireQrPunch: boolean;
+  /** 0044 — with Card scan, the employee's own Check In works too. */
+  phoneWithCard: boolean;
   empIdPrefix: string;
   empIdStart: number;
   empIdNext: number;
@@ -89,7 +91,7 @@ export const CARD_FIELDS: { readonly [C in RuleCard]: readonly (keyof Rules)[] }
   week: ['weekOffDays'],
   cutoffs: ['workdayStart', 'halfDayAfter', 'absentAfter'],
   hours: ['minFullDayMinutes', 'minHalfDayMinutes'],
-  check: ['requireFacePunch', 'requireLocationPunch', 'requireQrPunch'],
+  check: ['requireFacePunch', 'requireLocationPunch', 'requireQrPunch', 'phoneWithCard'],
   area: ['geofence'],
   ids: ['empIdPrefix', 'empIdStart'],
   pay: ['defaultPfPercent', 'defaultAllowance'],
@@ -358,9 +360,15 @@ export interface CheckValues {
   requireFacePunch: boolean;
   requireLocationPunch: boolean;
   requireQrPunch: boolean;
+  /**
+   * 0044 — "Card or phone": with Card scan, the employee's own Check In works too,
+   * checked by Face and/or Location. Absent or false = the card is the only way.
+   */
+  phoneWithCard?: boolean;
 }
 
-export type CheckKey = keyof CheckValues;
+/** The three tick boxes. `phoneWithCard` is a choice under Card scan, not a fourth tick. */
+export type CheckKey = 'requireFacePunch' | 'requireLocationPunch' | 'requireQrPunch';
 
 export const CHECK_KEYS: readonly CheckKey[] = [
   'requireFacePunch',
@@ -374,21 +382,57 @@ export const CHECK_LABEL: Record<CheckKey, string> = {
   requireQrPunch: 'Card scan',
 };
 
+/** Card scan as one of two ways — the card or the phone (0044). */
+export function cardOrPhone(values: CheckValues): boolean {
+  return values.requireQrPunch && values.phoneWithCard === true;
+}
+
 /**
  * One tick, pressed. Face and Card scan are two answers to "is this the person", so
- * turning one on turns the other off; and the last tick standing cannot be removed,
- * because a punch proved by nothing is not a setting — the box simply stays ticked.
+ * when the card is the ONLY way, turning one on turns the other off. Under "Card or
+ * phone" they are alternatives and sit together. The last tick standing cannot be
+ * removed, because a punch proved by nothing is not a setting — and under "Card or
+ * phone" neither can the last of Face and Location, which are what check the phone.
  */
 export function toggleCheck(values: CheckValues, key: CheckKey): CheckValues {
   const next: CheckValues = { ...values, [key]: !values[key] };
-  if (key === 'requireFacePunch' && next.requireFacePunch) next.requireQrPunch = false;
-  if (key === 'requireQrPunch' && next.requireQrPunch) next.requireFacePunch = false;
+  const either = cardOrPhone(values);
+  if (!either) {
+    if (key === 'requireFacePunch' && next.requireFacePunch) next.requireQrPunch = false;
+    if (key === 'requireQrPunch' && next.requireQrPunch) next.requireFacePunch = false;
+  }
+  // No card, no "card or phone".
+  if (key === 'requireQrPunch' && !next.requireQrPunch && next.phoneWithCard) next.phoneWithCard = false;
   if (!next.requireFacePunch && !next.requireLocationPunch && !next.requireQrPunch) return values;
+  if (cardOrPhone(next) && !next.requireFacePunch && !next.requireLocationPunch) return values;
   return next;
 }
 
-/** "Face + location", "Card scan only", … — the card's one-line summary. */
+/**
+ * The choice under Card scan: the card only, or the card OR the phone.
+ *
+ * Choosing the phone with nothing to check it ticks Location — a phone punch has to be
+ * checked by something, and the office area is the one every company already has.
+ * Going back to card only drops Face, which a card at the gate never uses.
+ */
+export function setCardOrPhone(values: CheckValues, on: boolean): CheckValues {
+  if (!values.requireQrPunch) return values;
+  if (on) {
+    const next: CheckValues = { ...values, phoneWithCard: true };
+    if (!next.requireFacePunch && !next.requireLocationPunch) next.requireLocationPunch = true;
+    return next;
+  }
+  return { ...values, phoneWithCard: false, requireFacePunch: false };
+}
+
+/** "Face + location", "Card scan only", "Card or phone (location)", … — the one-line summary. */
 export function checkLabel(values: CheckValues): string {
+  if (cardOrPhone(values)) {
+    const phone = [values.requireFacePunch && 'face', values.requireLocationPunch && 'location']
+      .filter(Boolean)
+      .join(' + ');
+    return `Card or phone (${phone})`;
+  }
   const who = values.requireQrPunch ? 'Card scan' : values.requireFacePunch ? 'Face' : null;
   if (who) return values.requireLocationPunch ? `${who} + location` : `${who} only`;
   return 'Location only';
@@ -410,6 +454,43 @@ export interface CheckExplanation {
  */
 export function checkExplanation(values: CheckValues, audience: 'owner' | 'employee'): CheckExplanation {
   const area = values.requireLocationPunch;
+  if (cardOrPhone(values)) {
+    const face = values.requireFacePunch;
+    const phoneCheck =
+      face && area
+        ? 'checks their face and that they are inside the office area'
+        : face
+          ? 'checks their face against their profile photo'
+          : 'checks that they are inside the office area';
+    if (audience === 'employee') {
+      return {
+        short: 'Your ID card at the gate, or Check In on your phone.',
+        long:
+          'Card or phone — whichever you have with you. Have your ID card scanned at the gate, ' +
+          'or press Check In on your own phone. A phone check-in ' +
+          phoneCheck.replace(/\btheir\b/g, 'your').replace(/\bthey are\b/g, 'you are') +
+          '. Use one or the other for a punch, not both.',
+        caution: 'Do not lend your card — a scan records whose card it is.',
+      };
+    }
+    return {
+      short: `ID card at the gate, or the employee's own phone (${face && area ? 'face + location' : face ? 'face' : 'location'}).`,
+      long:
+        'Either way works, so staff without a smartphone are not left out. Staff with a phone ' +
+        'press Check In themselves, and the app ' +
+        phoneCheck +
+        '. Staff without one show their ID card, and whoever is scanning — you, or a delegate ' +
+        'with change access to Live — records it from Scan a card on the Live page' +
+        (area ? ', with the scanner inside the office area.' : '.') +
+        ' Check-in and check-out can each be done either way.',
+      caution:
+        'A card can be lent, so keep the scanner with somebody who knows the faces' +
+        (face
+          ? '.'
+          : '; and a phone punch without the face check records whoever is signed in, so staff should keep their passwords to themselves.') +
+        ' Cards are printed from the Employees page.',
+    };
+  }
   if (values.requireQrPunch) {
     if (audience === 'employee') {
       return {

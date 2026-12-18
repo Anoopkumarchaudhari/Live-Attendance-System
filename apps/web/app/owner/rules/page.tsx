@@ -40,6 +40,8 @@ import {
   dropCards,
   groupSummary,
   toggleCheck,
+  setCardOrPhone,
+  cardOrPhone,
   weekModeOf,
   type CheckValues,
   type Geofence,
@@ -161,14 +163,18 @@ const WEEK_OPTIONS = [
  *
  * Tick boxes rather than the segmented control this was, because the choices are no
  * longer two alternatives: Location goes with either of the other two or stands alone.
- * The two rules — Face and Card scan never together, at least one of the three — are
+ * The rules — Face and Card scan never both REQUIRED, at least one of the three — are
  * applied by `toggleCheck` as the boxes are pressed, so the screen can never hold a
  * setting the server would refuse. The hint under the boxes says what pressing one does
  * to another, so a box that unticks itself is not a surprise.
+ *
+ * Under Card scan sits one more choice (0044): the card ONLY, or the card OR the phone —
+ * for a workforce where some people carry a smartphone and some only an ID card.
  */
 const CHECK_HINT =
-  'Face and Card scan are two ways of proving who is punching, so one replaces the other. ' +
-  'Location goes with either, or stands alone.';
+  'Face and Card scan are two ways of proving who is punching. With "Card only" one ' +
+  'replaces the other; with "Card or phone" staff use whichever they have. Location goes ' +
+  'with any of them, or stands alone.';
 
 const field = CONTROL;
 const labelText = 'block text-label font-medium text-ink2';
@@ -508,6 +514,7 @@ export default function RulesPage() {
             requireFacePunch: current.requireFacePunch,
             requireLocationPunch: current.requireLocationPunch,
             requireQrPunch: current.requireQrPunch,
+            phoneWithCard: current.phoneWithCard,
           }}
           onChange={(v) => setDraft((d) => ({ ...d, ...v }))}
         />
@@ -519,6 +526,7 @@ export default function RulesPage() {
             requireFacePunch: current.requireFacePunch,
             requireLocationPunch: current.requireLocationPunch,
             requireQrPunch: current.requireQrPunch,
+            phoneWithCard: current.phoneWithCard,
           }}
           hint="Face check for the floor, card scan at the gate, one tap for the field team — or any other way round."
           {...groupProps}
@@ -1205,8 +1213,9 @@ function CheckFields({
           {CHECK_KEYS.map((key) => {
             const on = value[key];
             // The box that would untick this one, named on it.
-            const replaces =
-              key === 'requireFacePunch' && value.requireQrPunch
+            const replaces = cardOrPhone(value)
+              ? null
+              : key === 'requireFacePunch' && value.requireQrPunch
                 ? 'Card scan'
                 : key === 'requireQrPunch' && value.requireFacePunch
                   ? 'Face'
@@ -1232,6 +1241,46 @@ function CheckFields({
           })}
         </div>
       </fieldset>
+      {/*
+        THE CARD, ONLY OR AS ONE OF TWO WAYS (0044). Shown only with Card scan ticked —
+        without it there is no card to choose between.
+      */}
+      {value.requireQrPunch && (
+        <fieldset className="mt-3">
+          <legend className={labelText}>Who uses the card</legend>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {(
+              [
+                [false, 'Card only', 'Everyone punches with their ID card at the gate.'],
+                [true, 'Card or phone', 'Staff with a phone press Check In; others show their card.'],
+              ] as const
+            ).map(([on, title, help]) => {
+              const chosen = cardOrPhone(value) === on;
+              return (
+                <label
+                  key={title}
+                  className={`flex min-w-[12rem] flex-1 cursor-pointer items-start gap-2 rounded-ctl border px-3 py-2 text-body transition-colors ${
+                    chosen
+                      ? 'border-brand bg-brand-wash text-brand-ink'
+                      : 'border-line bg-surface text-ink2 hover:border-brand-sub/60'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    className="mt-1"
+                    checked={chosen}
+                    onChange={() => onChange(setCardOrPhone(value, on))}
+                  />
+                  <span>
+                    <span className="block font-medium">{title}</span>
+                    <span className="block text-label text-ink3">{help}</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
       {compact ? (
         <p className="mt-2 text-label text-ink3">{explanation.short}</p>
       ) : (

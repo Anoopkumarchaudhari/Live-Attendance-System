@@ -47,6 +47,7 @@ const COMPANY: CompanyRules = {
   requireFacePunch: false,
   requireLocationPunch: true,
   requireQrPunch: false,
+  phoneWithCard: false,
   geofence: { label: 'HQ', lat: 28.6, lng: 77.2, radiusM: 50, strict: false },
   empIdPrefix: 'EMP',
   empIdStart: 1000,

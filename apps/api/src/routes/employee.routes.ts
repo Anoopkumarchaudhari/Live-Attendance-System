@@ -1901,6 +1901,8 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       // Live page swaps its punch button for a status card on the latter.
       requireLocationPunch: rules.requireLocationPunch,
       requireQrPunch: rules.requireQrPunch,
+      // 0044 — with Card scan, whether their own Check In stays on the Live page too.
+      phoneWithCard: rules.phoneWithCard,
       paidLeavePerMonth: rules.paidLeavePerMonth,
       defaultPfPercent: rules.defaultPfPercent,
       defaultAllowance: rules.defaultAllowance,

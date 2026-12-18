@@ -115,6 +115,8 @@ export default function LivePage() {
     timezone?: string;
     /** 0040 — the owner's own punch card, and whether anybody here is on card scan. */
     requireQrPunch?: boolean;
+    /** 0044 — "Card or phone": the owner's own Check In stays too. */
+    phoneWithCard?: boolean;
     cardScanning?: boolean;
   }>("/owner/rules");
   const face = useFaceGate({
@@ -301,7 +303,7 @@ export default function LivePage() {
         </p>
       )}
 
-      {rules.data?.requireQrPunch ? (
+      {rules.data?.requireQrPunch && !rules.data.phoneWithCard ? (
         <ScanOnlyCard
           liveStatus={overnight ? "live" : asLiveStatus(mine?.liveStatus)}
           firstIn={

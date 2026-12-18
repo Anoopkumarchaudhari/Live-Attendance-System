@@ -91,6 +91,7 @@ const VALUE_COLUMNS = [
   'require_face_punch',
   'require_location_punch',
   'require_qr_punch',
+  'phone_with_card',
   'geofence_label',
   'geofence_lat',
   'geofence_lng',
@@ -136,6 +137,9 @@ function columnValues(variant: RuleVariant): Record<ValueColumn, unknown> {
       columns.require_face_punch = variant.values.requireFacePunch;
       columns.require_location_punch = variant.values.requireLocationPunch;
       columns.require_qr_punch = variant.values.requireQrPunch;
+      // Only with Card scan (0044) — the CHECK refuses it on its own.
+      columns.phone_with_card =
+        variant.values.requireQrPunch && variant.values.phoneWithCard === true;
       break;
     case 'area':
       columns.geofence_label = variant.values.geofence.label;

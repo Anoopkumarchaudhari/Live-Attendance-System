@@ -76,6 +76,8 @@ interface Rules {
   /** 0040 — whether the fence applies, and whether the gate records this person. */
   requireLocationPunch?: boolean;
   requireQrPunch?: boolean;
+  /** 0044 — with Card scan, their own Check In works too ("Card or phone"). */
+  phoneWithCard?: boolean;
   /** The half-day cutoff and the company's zone — what makes an arrival "late". */
   halfDayAfter?: string;
   timezone?: string;
@@ -172,8 +174,13 @@ export default function EmployeeLivePage() {
    */
   const [storedRules] = useState(() => recall<Rules>("me.rules"));
   const rulesData = live.data ?? storedRules;
-  /** Recorded at the gate (0040): no button here, and no fence or camera either. */
-  const scanOnly = rulesData?.requireQrPunch === true;
+  /**
+   * Recorded at the gate (0040): no button here, and no fence or camera either — unless
+   * the company lets them use the card OR the phone (0044), when this page works as for
+   * anyone else and only adds a line saying the card is there too.
+   */
+  const cardToo = rulesData?.requireQrPunch === true && rulesData.phoneWithCard === true;
+  const scanOnly = rulesData?.requireQrPunch === true && !cardToo;
   useEffect(() => {
     if (live.data) remember("me.rules", live.data);
   }, [live.data]);
@@ -705,6 +712,12 @@ export default function EmployeeLivePage() {
           {rulesData.requireLocationPunch === false
             ? "One tap records your attendance — no camera, and no location check."
             : "One tap records your attendance — no camera. Your location is still checked against the office area."}
+        </p>
+      )}
+
+      {cardToo && (
+        <p className="text-label text-ink3">
+          No phone with you? Your ID card works too — have it scanned at the gate instead.
         </p>
       )}
 
