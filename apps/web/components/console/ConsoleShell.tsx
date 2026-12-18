@@ -2,7 +2,14 @@
 
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { authedFetch, restoreSession, setSessionUserId } from "../../lib/useApi";
+import {
+  authedFetch,
+  rememberSession,
+  restoreSession,
+  resumeSession,
+  setSessionUserId,
+  takeRestoredMe,
+} from "../../lib/useApi";
 import { syncPushSubscription } from "../../lib/push";
 import { rememberConsoleHome } from "../../lib/consoleHome";
 import { isLiveConnected, startLive, useLiveReload } from "../../lib/live";
@@ -166,49 +173,67 @@ export function ConsoleShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
+    type Me = {
+      user: {
+        /** Stamped onto queued punches — an owner punches like everybody else. */
+        id: string;
+        name: string;
+        role: string;
+        employeeCode: string | null;
+        companyName: string;
+        companyCode: string;
+        companyLogoUrl: string | null;
+        timezone: string;
+        /** Delegate only — see the note on Session.user.permissions. */
+        permissions?: readonly string[];
+        writePermissions?: readonly string[];
+      };
+    };
+    const show = (me: Me) => {
+      // Before `ready`, so Live cannot mount and read an empty queue in between.
+      setSessionUserId(me.user.id);
+      setSession({
+        user: me.user,
+        company: {
+          name: me.user.companyName,
+          companyCode: me.user.companyCode,
+          timezone: me.user.timezone,
+          logoUrl: me.user.companyLogoUrl,
+        },
+      });
+      setState("ready");
+    };
+
+    /*
+     * PAINT FIRST, CHECK BEHIND IT. A reload paints from the session kept in storage and
+     * the refresh below confirms it — so the console appears at once instead of after a
+     * round trip. Only on the first load: Try again means the last check failed, and the
+     * person is looking at the reason why.
+     */
+    const resumed = attempt === 0 ? resumeSession<Me>() : null;
+    if (resumed) show(resumed);
+
     void (async () => {
-      // The access token lives in memory, so a refresh loses it. The httpOnly
-      // refresh cookie is what restores the session — that is the whole reason it is
-      // a cookie and not something JavaScript can read.
-      const restored = await restoreSession();
+      // The refresh cookie is what actually vouches for the session. With the session
+      // payload attached, so the console needs no /auth/me round trip — see restoreSession.
+      const restored = await restoreSession({ withMe: true });
       if (restored !== "ok") {
-        if (!cancelled) setState(restored);
+        // Offline after a resume keeps the painted console: the session was never refused,
+        // and every screen already copes with a dropped connection.
+        if (!cancelled && (restored === "signed-out" || !resumed)) setState(restored);
         return;
       }
       try {
-        const me = await authedFetch<{
-          user: {
-            /** Stamped onto queued punches — an owner punches like everybody else. */
-            id: string;
-            name: string;
-            role: string;
-            employeeCode: string | null;
-            companyName: string;
-            companyCode: string;
-            companyLogoUrl: string | null;
-            timezone: string;
-            /** Delegate only — see the note on Session.user.permissions. */
-            permissions?: readonly string[];
-            writePermissions?: readonly string[];
-          };
-        }>("/auth/me");
+        const me = takeRestoredMe<Me>() ?? (await authedFetch<Me>("/auth/me"));
         if (cancelled) return;
-        // Before `ready`, so Live cannot mount and read an empty queue in between.
-        setSessionUserId(me.user.id);
-        setSession({
-          user: me.user,
-          company: {
-            name: me.user.companyName,
-            companyCode: me.user.companyCode,
-            timezone: me.user.timezone,
-            logoUrl: me.user.companyLogoUrl,
-          },
-        });
-        setState("ready");
+        rememberSession(me);
+        show(me);
       } catch (err) {
         // The refresh already succeeded, so this is /auth/me failing on the way. A dead
         // connection is not a revoked session.
-        if (!cancelled) setState(isOfflineError(err) ? "offline" : "signed-out");
+        if (!cancelled && !(resumed && isOfflineError(err))) {
+          setState(isOfflineError(err) ? "offline" : "signed-out");
+        }
       }
     })();
     return () => {

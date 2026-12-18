@@ -133,7 +133,10 @@ function asDayStatus(v: string | undefined): DayStatusish {
 }
 
 export default function EmployeeLivePage() {
-  const { data, error, loading, reload } = useApi<Attendance>("/me/attendance");
+  const { data, error, loading, reload } = useApi<Attendance>("/me/attendance", {
+    // The punch card must never paint yesterday's state under a live button — see useApi.
+    allowStale: false,
+  });
   const live = useApi<Rules>("/me/rules");
 
   // A leave decision lands here, which is where its notification says to look.
@@ -271,6 +274,15 @@ export default function EmployeeLivePage() {
    * and learned the real reason only by pressing CHECK IN.
    */
   const [fixProblem, setFixProblem] = useState<string | null>(null);
+  /**
+   * The watch's latest fix, kept for the punch itself.
+   *
+   * The watch below already holds a high-accuracy position from moments ago. Asking the
+   * browser for a fresh one at the tap repeats that work — and on some phones (Safari in
+   * particular) `maximumAge` is not honoured, so the punch waited seconds for a fix the page
+   * had the whole time. A ref, because the punch reads it once and nothing renders from it.
+   */
+  const lastFix = useRef<GeolocationPosition | null>(null);
   useEffect(() => {
     if (!fence) return;
     if (!("geolocation" in navigator)) {
@@ -279,6 +291,7 @@ export default function EmployeeLivePage() {
     }
     const id = navigator.geolocation.watchPosition(
       (position) => {
+        lastFix.current = position;
         setFixProblem(null);
         setFix({
           accuracy: position.coords.accuracy,
@@ -346,7 +359,17 @@ export default function EmployeeLivePage() {
      * arrive, shows the way to the switch, and re-runs this line — not the whole punch —
      * the instant the permission is granted.
      */
-    const position = await permission.guard("location", () => currentPosition());
+    /*
+     * THE WATCH'S FIX WHEN IT IS FRESH — the same 30-second window `currentPosition`
+     * already accepts, read from the page instead of asked of the browser again. A
+     * position the watch produced proves the permission is granted, so the guard has
+     * nothing to add; without a fresh one, everything below runs exactly as before.
+     */
+    const watched = lastFix.current;
+    const position =
+      watched && Date.now() - watched.timestamp < 30_000
+        ? watched
+        : await permission.guard("location", () => currentPosition());
 
     /**
      * The face check sits BETWEEN the location fix and the punch.
@@ -428,6 +451,13 @@ export default function EmployeeLivePage() {
             ...(faceVerdict ? { face: faceVerdict } : {}),
           },
         });
+        /*
+         * RE-READ THE DAY NOW, not after the result screen closes. The scanner holds its
+         * outcome for five seconds, and the card underneath used to stay on the old state
+         * for all of them; started here, the new day has usually arrived by the time the
+         * person looks at the card again.
+         */
+        reload();
       } catch (err) {
         /*
          * THE PUNCH NEVER REACHED THE SERVER — so it is kept, not lost.
@@ -506,9 +536,8 @@ export default function EmployeeLivePage() {
           : null,
     );
 
-    // Nothing new to read back when it never reached the server, and the request would
-    // fail anyway — the connection that just refused the punch is still down.
-    if (!queuedOffline) reload();
+    // The day was already re-read the moment the server accepted the punch (above). A
+    // queued punch has nothing new to read back — the connection is still down.
   }
 
   /*

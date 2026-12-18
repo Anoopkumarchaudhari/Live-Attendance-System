@@ -2,21 +2,70 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, apiFetch, isOfflineError } from './api';
-import { createLru } from './lru';
+import { createReadCache } from './readCache';
+import {
+  forgetStoredSession,
+  jwtExpiryMs,
+  readStoredSession,
+  updateStoredToken,
+  writeStoredSession,
+} from './storedSession';
 import { useOptionalAlert } from '../components/ui/AlertDialog';
 
 /**
  * Minimal data fetching for the console.
  *
- * The access token is a 15-minute JWT held in memory only — never localStorage,
- * which any injected script can read. It is lost on refresh by design, and the
- * httpOnly refresh cookie is what restores it.
+ * The access token is a 15-minute JWT. It is held in memory and ALSO kept in storage
+ * beside the signed-in person's /auth/me body (see storedSession), so a reload paints the
+ * console at once instead of waiting on /auth/refresh. The refresh token stays in its
+ * httpOnly cookie: what storage holds expires within fifteen minutes and cannot be renewed
+ * from JavaScript.
  */
 
 let accessToken: string | null = null;
+/** When `accessToken` stops working, in ms — 0 when there is none. */
+let accessTokenExpiresAt = 0;
 
-export function setAccessToken(token: string | null): void {
+function holdToken(token: string | null): void {
   accessToken = token;
+  accessTokenExpiresAt = token ? (jwtExpiryMs(token) ?? 0) : 0;
+}
+
+/** A token that will still be accepted for the next half minute. */
+function hasFreshToken(now: number = Date.now()): boolean {
+  return accessToken !== null && accessTokenExpiresAt - now > 30_000;
+}
+
+/**
+ * For sign-in and sign-out. Either way the session kept in storage belongs to whoever was
+ * here before, so it is forgotten — on a shared handset the next person must never be
+ * painted the previous one's console, not even for the moment a check takes.
+ */
+export function setAccessToken(token: string | null): void {
+  holdToken(token);
+  forgetStoredSession();
+}
+
+/**
+ * The kept session, picked back up on a reload: holds its token if it is still good and
+ * returns the /auth/me body to paint from — or null when nothing is kept.
+ *
+ * The caller paints from it AND still runs `restoreSession`, which is what actually checks
+ * the session with the server; a refused one is forgotten there and the shell signs out.
+ * A token past its time is not held: requests made meanwhile wait for that restore
+ * instead (see authedFetch).
+ */
+export function resumeSession<T>(): T | null {
+  const kept = readStoredSession<T>();
+  if (!kept) return null;
+  const expiresAt = jwtExpiryMs(kept.token) ?? 0;
+  if (!hasFreshToken() && expiresAt - Date.now() > 30_000) holdToken(kept.token);
+  return kept.me;
+}
+
+/** Keeps the session for the next reload — called by the shells once /auth/me is in. */
+export function rememberSession(me: unknown): void {
+  if (accessToken) writeStoredSession(accessToken, me);
 }
 
 /**
@@ -50,6 +99,13 @@ export function currentAccessToken(): string | null {
 let sessionUserId: string | null = null;
 
 export function setSessionUserId(id: string | null): void {
+  /*
+   * A DIFFERENT PERSON MEANS NOTHING CACHED IS THEIRS. Sign-out reloads the page, which
+   * empties memory anyway — but a session that EXPIRES sends the tab to the sign-in form
+   * without a reload, and on a shared handset the next person to sign in there must not be
+   * shown the previous one's screens, not even for the moment a revalidation takes.
+   */
+  if (id !== sessionUserId) forgetCachedReads();
   sessionUserId = id;
 }
 
@@ -111,22 +167,56 @@ export type SessionState = 'ok' | 'signed-out' | 'offline';
  */
 let restoring: Promise<SessionState> | null = null;
 
-export function restoreSession(): Promise<SessionState> {
+/**
+ * The session payload the last restore brought back with it, if it was asked for — see
+ * `takeRestoredMe`.
+ */
+let restoredMe: unknown = null;
+
+/**
+ * @param options.withMe Ask the refresh to carry the /auth/me body as well. The console
+ *   shells pass it on load: the refresh already reads the person's row, so the separate
+ *   /auth/me that followed it was a second round trip before anything could render. If a
+ *   refresh is already in flight without it, this joins that one and the shell falls back
+ *   to /auth/me — correct, just not faster.
+ */
+export function restoreSession(options?: { withMe?: boolean }): Promise<SessionState> {
   if (restoring) return restoring;
+  const withMe = options?.withMe ?? false;
   restoring = (async (): Promise<SessionState> => {
     try {
-      const result = await apiFetch<{ accessToken: string }>('/auth/refresh', { method: 'POST' });
-      accessToken = result.accessToken;
+      const result = await apiFetch<{ accessToken: string; me?: unknown }>('/auth/refresh', {
+        method: 'POST',
+        ...(withMe ? { body: { include: 'me' } } : {}),
+      });
+      holdToken(result.accessToken);
+      updateStoredToken(result.accessToken);
+      restoredMe = result.me ?? null;
       return 'ok';
     } catch (err) {
       if (isOfflineError(err)) return 'offline';
       forgetSessionHint();
+      forgetStoredSession();
       return 'signed-out';
     } finally {
       restoring = null;
     }
   })();
   return restoring;
+}
+
+/**
+ * The /auth/me body that came back with the last `restoreSession({ withMe: true })`, handed
+ * over ONCE and then forgotten — or null when there was none (not asked for, or a server
+ * that does not send it), in which case the caller asks /auth/me itself.
+ *
+ * Read-once so a later screen cannot pick up a session payload from a restore long past:
+ * it is a shortcut for the load that asked for it, not a cache.
+ */
+export function takeRestoredMe<T>(): T | null {
+  const me = restoredMe as T | null;
+  restoredMe = null;
+  return me;
 }
 
 /**
@@ -140,6 +230,10 @@ export async function authedFetch<T>(
   path: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<T> {
+  // A restore already on its way is about to hand over the token this request needs —
+  // wait for it rather than send a stale one and pay for a second round trip. It never
+  // rejects: it settles on a SessionState.
+  if (restoring && !hasFreshToken()) await restoring;
   try {
     return await apiFetch<T>(path, { ...init, token: accessToken ?? undefined });
   } catch (err) {
@@ -182,9 +276,10 @@ export interface Query<T> {
  * refetches, so a punch, a save, or the Live table's thirty-second poll always reaches
  * the network.
  *
- * Deliberately not a full cache library. There is no revalidation, no focus tracking
- * and no cross-tab sync — those need an invalidation story this app does not have, and
- * a wrong answer about attendance is worse than a slow one.
+ * Deliberately not a full cache library. There is no focus tracking and no cross-tab
+ * sync — those need an invalidation story this app does not have, and a wrong answer
+ * about attendance is worse than a slow one. The one form of revalidation it does have
+ * (the stale tier below) only ever paints an old answer WHILE a new one is fetched.
  *
  * IT IS, HOWEVER, BOUNDED — and it was not. A plain Map with a timestamp on each entry
  * is not a cache, it is a leak with an expiry date on the values: nothing sweeps, and an
@@ -202,12 +297,51 @@ const CACHE_TTL_MS = 10_000;
  */
 const CACHE_MAX_ENTRIES = 60;
 
-const cache = createLru<unknown>({ max: CACHE_MAX_ENTRIES, ttl: CACHE_TTL_MS });
 const inFlight = new Map<string, Promise<unknown>>();
+
+/**
+ * THE LAST ANSWER, kept after it stops being fresh — shown while the new one loads.
+ *
+ * Ten seconds covers a quick back-and-forth, but most navigation is slower than that: an
+ * owner reads Attendance for a minute, opens Payroll, comes back, and the screen they just
+ * left came up as a skeleton and filled in a second later. Every time, on every screen.
+ *
+ * So past the fresh window a screen paints the copy it showed last and refetches in the
+ * background (stale-while-revalidate): `loading` stays true until the new answer lands, and
+ * it replaces the old one in place. It is never served INSTEAD of a fetch — only beside one.
+ *
+ * WHAT KEEPS IT HONEST:
+ *   - `invalidate` and `reload` drop it too, so after a save or a punch nothing shows the
+ *     pre-change copy, not even briefly.
+ *   - A screen whose stale state could cause a wrong action opts out (`allowStale: false`)
+ *     — the punch card is the one that matters: an old "Not started" under a live CHECK IN
+ *     button is exactly how somebody punches twice.
+ *   - It is emptied whenever the signed-in user changes — see setSessionUserId.
+ *   - Ten minutes, bounded like the fresh cache. Older than that and a skeleton is the more
+ *     truthful thing to show.
+ */
+const STALE_TTL_MS = 10 * 60_000;
+
+/** Both tiers — see lib/readCache.ts for the rules that keep the stale one safe. */
+const reads = createReadCache({
+  max: CACHE_MAX_ENTRIES,
+  freshMs: CACHE_TTL_MS,
+  staleMs: STALE_TTL_MS,
+});
 
 /** Undefined when there is nothing fresh — distinct from a cached `null` body. */
 function readCache<T>(path: string): T | undefined {
-  return cache.get(path) as T | undefined;
+  return reads.fresh<T>(path);
+}
+
+/** The last answer for this path within the stale window, fresh or not. */
+function readStale<T>(path: string): T | undefined {
+  return reads.stale<T>(path);
+}
+
+/** Drops every cached read — for a change of user. In-flight requests are left to land. */
+function forgetCachedReads(): void {
+  reads.clear();
 }
 
 /**
@@ -218,16 +352,19 @@ function readCache<T>(path: string): T | undefined {
  * employee screen, and the saving component only knows to reload its own query.
  */
 export function invalidate(path: string): void {
-  cache.delete(path);
+  reads.invalidate(path);
 }
 
 function cachedFetch<T>(path: string): Promise<T> {
   const existing = inFlight.get(path);
   if (existing) return existing as Promise<T>;
 
+  // The user this read belongs to. If somebody else is signed in by the time it lands, the
+  // answer is still handed to whoever asked, but it is not cached for the next person.
+  const owner = sessionUserId;
   const request = authedFetch<T>(path)
     .then((result) => {
-      cache.set(path, result);
+      if (sessionUserId === owner) reads.set(path, result);
       return result;
     })
     .finally(() => {
@@ -248,8 +385,21 @@ function cachedFetch<T>(path: string): Promise<T> {
  *   every thirty seconds while somebody is reading the page is worse than the missing
  *   data it is reporting.
  */
-export function useApi<T>(path: string | null, options?: { silent?: boolean }): Query<T> {
+export function useApi<T>(
+  path: string | null,
+  options?: {
+    silent?: boolean;
+    /**
+     * Whether an expired answer may be painted while the fresh one loads. Default true.
+     *
+     * False for a screen where a moment of the old state could lead somebody into the wrong
+     * action — the punch card above all. Those keep the skeleton until the server answers.
+     */
+    allowStale?: boolean;
+  },
+): Query<T> {
   const silent = options?.silent ?? false;
+  const allowStale = options?.allowStale ?? true;
   /*
    * Seeded from the cache on the FIRST render, not on the effect that follows it.
    * Otherwise every cached screen still renders once with `loading: true, data: null` —
@@ -260,9 +410,14 @@ export function useApi<T>(path: string | null, options?: { silent?: boolean }): 
    * `path === null` keeps its old meaning: a query that has not been asked for yet is
    * loading, not empty.
    */
-  const [data, setData] = useState<T | null>(() =>
-    path ? (readCache<T>(path) ?? null) : null,
-  );
+  const [data, setData] = useState<T | null>(() => {
+    if (!path) return null;
+    const fresh = readCache<T>(path);
+    if (fresh !== undefined) return fresh;
+    // Past the fresh window: the last answer, painted now and replaced when the refetch
+    // below lands. `loading` stays true meanwhile — see `stale`.
+    return allowStale ? (readStale<T>(path) ?? null) : null;
+  });
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(() =>
     path ? readCache<T>(path) === undefined : true,
@@ -317,6 +472,12 @@ export function useApi<T>(path: string | null, options?: { silent?: boolean }): 
       alerted.current = false;
       return;
     }
+
+    // Nothing fresh: paint the last answer, if there is one, while this refetches. Covers a
+    // path change within a mounted screen too — the previous period's numbers are replaced
+    // by this period's last-known ones rather than left showing under the new heading.
+    const old = allowStale ? readStale<T>(path) : undefined;
+    if (old !== undefined) setData(old);
 
     setLoading(true);
     cachedFetch<T>(path)
@@ -400,7 +561,7 @@ export function useApi<T>(path: string | null, options?: { silent?: boolean }): 
     // `alert` is a memoised object from the provider and is stable for its lifetime;
     // including it would not change when this runs, and omitting it keeps the
     // dependency list saying what actually re-fetches.
-  }, [path, nonce, silent, alert]);
+  }, [path, nonce, silent, alert, allowStale]);
 
   return { data, error, loading, reload };
 }

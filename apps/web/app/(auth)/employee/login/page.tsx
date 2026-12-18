@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { apiFetch } from '../../../../lib/api';
+import { forgetStoredSession } from '../../../../lib/storedSession';
 import { BackButton } from '../../../../components/ui/BackButton';
 import { useAlert } from '../../../../components/ui/AlertDialog';
 import { AuthCard, Field, SubmitButton } from '../../../../components/ui/Form';
@@ -34,6 +35,8 @@ export default function EmployeeLoginPage() {
         method: 'POST',
         body: { email, password },
       });
+      // A new sign-in: whatever session this browser kept belongs to somebody else.
+      forgetStoredSession();
       // A pending employee gets a real session on purpose — they need one to see
       // their own status page. The server keeps them off everything else.
       window.location.assign(

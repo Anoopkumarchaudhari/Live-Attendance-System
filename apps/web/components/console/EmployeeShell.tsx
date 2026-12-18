@@ -11,7 +11,14 @@ import {
   type NavItem,
 } from "./AppShell";
 import { isOfflineError } from "../../lib/api";
-import { authedFetch, restoreSession, setSessionUserId } from "../../lib/useApi";
+import {
+  authedFetch,
+  rememberSession,
+  restoreSession,
+  resumeSession,
+  setSessionUserId,
+  takeRestoredMe,
+} from "../../lib/useApi";
 import { syncPushSubscription } from "../../lib/push";
 import { rememberConsoleHome } from "../../lib/consoleHome";
 import { isLiveConnected, startLive, useLiveReload } from "../../lib/live";
@@ -97,49 +104,69 @@ export function EmployeeShell({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
+    /** Routes the person, or paints their console. False when they were sent elsewhere. */
+    const show = (result: Me): boolean => {
+      /**
+       * An owner belongs in the owner console, not here.
+       *
+       * The API now refuses an owner at the staff sign-in, but a session established
+       * before that — or an owner who simply types /employee/… — would still land on
+       * a staff navigation with no Employees or Requests, reading "your own record
+       * only" on every page. Send them where their console actually is.
+       *
+       * Convenience, not a control: nothing on these pages is privileged, and the
+       * server scopes every /me/ query to the caller regardless of role.
+       */
+      if (result.user.role === "owner") {
+        router.replace("/owner/dashboard");
+        return false;
+      }
+
+      /*
+       * BEFORE the state flips to ready, so the Live screen cannot mount and read an
+       * empty queue in the frame between. See `setSessionUserId` for what this guards.
+       */
+      setSessionUserId(result.user.id);
+      setMe(result.user);
+      setState("ready");
+      if (result.user.status === "pending" && !onPendingPage) {
+        router.replace("/employee/pending");
+      }
+      return true;
+    };
+
+    /*
+     * PAINT FIRST, CHECK BEHIND IT — a reload paints from the session kept in storage and
+     * the refresh below confirms it, so staff see their Live screen at once. Not on Try
+     * again: that follows a failed check, and the reason is on screen.
+     */
+    const resumed = attempt === 0 ? resumeSession<Me>() : null;
+    if (resumed && !show(resumed)) return;
+
     void (async () => {
-      const session = await restoreSession();
+      // With the session payload attached — one round trip instead of two before the
+      // console can render. See restoreSession.
+      const session = await restoreSession({ withMe: true });
       if (session !== "ok") {
-        if (!cancelled) setState(session);
+        // Offline after a resume keeps the painted console — see ShellOffline: no signal
+        // is not a refused session, and the punch queue works without one.
+        if (!cancelled && (session === "signed-out" || !resumed)) setState(session);
         return;
       }
       try {
-        const result = await authedFetch<Me>("/auth/me");
+        const result = takeRestoredMe<Me>() ?? (await authedFetch<Me>("/auth/me"));
         if (cancelled) return;
-
-        /**
-         * An owner belongs in the owner console, not here.
-         *
-         * The API now refuses an owner at the staff sign-in, but a session established
-         * before that — or an owner who simply types /employee/… — would still land on
-         * a staff navigation with no Employees or Requests, reading "your own record
-         * only" on every page. Send them where their console actually is.
-         *
-         * Convenience, not a control: nothing on these pages is privileged, and the
-         * server scopes every /me/ query to the caller regardless of role.
-         */
-        if (result.user.role === "owner") {
-          router.replace("/owner/dashboard");
-          return;
-        }
-
-        /*
-         * BEFORE the state flips to ready, so the Live screen cannot mount and read an
-         * empty queue in the frame between. See `setSessionUserId` for what this guards.
-         */
-        setSessionUserId(result.user.id);
-        setMe(result.user);
-        setState("ready");
-        if (result.user.status === "pending" && !onPendingPage) {
-          router.replace("/employee/pending");
-        }
+        rememberSession(result);
+        show(result);
       } catch (err) {
         /*
          * The refresh succeeded, so the session is real — this is /auth/me failing. A
          * dropped connection between the two requests is not a reason to declare somebody
          * signed out, for exactly the reasons in ShellOffline.
          */
-        if (!cancelled) setState(isOfflineError(err) ? "offline" : "signed-out");
+        if (!cancelled && !(resumed && isOfflineError(err))) {
+          setState(isOfflineError(err) ? "offline" : "signed-out");
+        }
       }
     })();
     return () => {

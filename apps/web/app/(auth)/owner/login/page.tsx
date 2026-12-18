@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useState } from 'react';
 import { apiFetch } from '../../../../lib/api';
+import { forgetStoredSession } from '../../../../lib/storedSession';
 import { BackButton } from '../../../../components/ui/BackButton';
 import { useAlert } from '../../../../components/ui/AlertDialog';
 import { AuthCard, Field, SubmitButton } from '../../../../components/ui/Form';
@@ -59,6 +60,8 @@ export default function OwnerLoginPage() {
         method: 'POST',
         body: { email, code, mfaToken },
       });
+      // A new sign-in: whatever session this browser kept belongs to somebody else.
+      forgetStoredSession();
       // A full navigation rather than a client push: the console is a different
       // layout tree and this is the moment the session cookie starts mattering.
       window.location.assign('/owner/dashboard');

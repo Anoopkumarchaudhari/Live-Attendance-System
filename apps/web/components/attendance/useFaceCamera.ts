@@ -177,6 +177,26 @@ export function useFaceCamera(options: {
       }
     }
 
+    /*
+     * THE ENGINE AND THE CAMERA START TOGETHER.
+     *
+     * They used to run one after the other: download and warm the models, and only then ask
+     * for the camera. Neither needs the other — and both are slow. Opening a phone's front
+     * camera takes most of a second, and on a cold engine the warm-up takes several. Started
+     * side by side, the scan waits for the slower of the two instead of their sum.
+     *
+     * The camera promise is kept so that whichever way this attempt ends — the engine
+     * failing, the component unmounting — a stream that opened in the meantime is released.
+     */
+    let camera: Promise<MediaStream> | null = null;
+    const releaseCamera = () => {
+      void camera
+        ?.then((media) => {
+          for (const track of media.getTracks()) track.stop();
+        })
+        .catch(() => {});
+    };
+
     void (async () => {
       try {
         // Reset on a retry: the previous attempt's refusal must not still be on screen
@@ -185,15 +205,30 @@ export function useFaceCamera(options: {
         setError(null);
         setDenied(false);
 
-        human.current = await loadFaceEngine();
-        if (cancelled) return;
+        let opened = false;
+        camera = navigator.mediaDevices
+          .getUserMedia({
+            video: { facingMode: "user", width: { ideal: 640 } },
+            audio: false,
+          })
+          .then((media) => {
+            opened = true;
+            return media;
+          });
+        // A refusal that lands while the engine is still loading is still reported — through
+        // Promise.all below — but must not also surface as an unhandled rejection.
+        camera.catch(() => {});
 
-        setPhase("permission");
-
-        const media = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: "user", width: { ideal: 640 } },
-          audio: false,
+        const engine = loadFaceEngine().then((loaded) => {
+          // The models are ready and the camera is not: whatever is left is the browser's
+          // permission prompt, so say that instead of "Loading the face models…".
+          if (!cancelled && !opened) setPhase("permission");
+          return loaded;
         });
+
+        // Promise.all settles on the FIRST failure, so a refused camera is reported at once
+        // rather than after the models have finished downloading for nothing.
+        const [loaded, media] = await Promise.all([engine, camera]);
         // The await above can outlive the component. Without this the tracks leak and
         // the recording light stays on over a screen that is already gone.
         if (cancelled) {
@@ -201,6 +236,7 @@ export function useFaceCamera(options: {
           return;
         }
 
+        human.current = loaded;
         stream.current = media;
         if (video.current) {
           video.current.srcObject = media;
@@ -211,6 +247,9 @@ export function useFaceCamera(options: {
         running.current = true;
         void loop();
       } catch (err) {
+        // Either half may have failed while the other succeeded: a camera that opened
+        // beside an engine that did not is released here, not left recording.
+        releaseCamera();
         if (cancelled) return;
         stop();
         setPhase("error");
@@ -233,6 +272,10 @@ export function useFaceCamera(options: {
     return () => {
       cancelled = true;
       stop();
+      // Unmounted while the camera was still opening: `stop` cannot see a stream that has
+      // not arrived yet, so the pending one is released when it does. Stopping a track that
+      // `stop` already stopped is a no-op, so this is safe on the normal path too.
+      releaseCamera();
     };
     // `stop` and `snapshot` are useCallback([]) — stable for the life of the component — so
     // the only thing that re-runs this is `retry` bumping the attempt. Anything else that

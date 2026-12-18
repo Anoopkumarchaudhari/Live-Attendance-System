@@ -42,6 +42,11 @@ describe('parseEvent', () => {
       kind: 'rules',
       companyId: 'abc',
     });
+    expect(parseEvent('{"kind":"user","companyId":"abc","userId":"u1"}')).toEqual({
+      kind: 'user',
+      companyId: 'abc',
+      userId: 'u1',
+    });
   });
 
   it('refuses anything else rather than throwing', () => {
@@ -59,6 +64,9 @@ describe('parseEvent', () => {
       '{"kind":"everything","companyId":"abc"}',
       '{"kind":"rules","companyId":""}',
       '{"kind":"rules","companyId":42}',
+      '{"kind":"user","companyId":"abc"}',
+      '{"kind":"user","companyId":"abc","userId":""}',
+      '{"kind":"user","companyId":"","userId":"u1"}',
     ]) {
       expect(parseEvent(bad), bad).toBeNull();
     }

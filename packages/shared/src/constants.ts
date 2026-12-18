@@ -132,7 +132,14 @@ export const OTP_MAX_ISSUANCES_PER_WINDOW = 3;
 export const OTP_ISSUANCE_WINDOW_SECONDS = 900;
 
 export const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
-export const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+/**
+ * How long a session may sit UNUSED before it ends. Sliding, not absolute: every
+ * `/auth/refresh` pushes the expiry this far forward again (renewRefreshToken), so
+ * somebody who opens the app at least once in this window stays signed in until they
+ * sign out. Sign-out, a password change and deactivation still end it at once — they
+ * revoke the session row, which the refresh checks before it renews anything.
+ */
+export const REFRESH_TOKEN_TTL_SECONDS = 90 * 24 * 60 * 60;
 export const ONBOARDING_TOKEN_TTL_SECONDS = 30 * 60;
 
 /**

@@ -92,7 +92,11 @@ function asLiveStatus(v: string | undefined): LiveStatus | null {
 }
 
 export default function LivePage() {
-  const { data, error, loading, reload } = useApi<Payload>("/owner/attendance");
+  const { data, error, loading, reload } = useApi<Payload>("/owner/attendance", {
+    // This roster also drives the owner's own punch card, which must never paint an old
+    // "Not started" under a live CHECK IN — see useApi.
+    allowStale: false,
+  });
   /**
    * The owner's own id, so their punch card shows THEIR day out of a roster that
    * contains everyone's. Without it the card would reset to "Not started" on every
@@ -157,8 +161,6 @@ export default function LivePage() {
     // for their staff, and they are the person who has to explain it to everybody else.
     const position = await permission.guard("location", () => currentPosition());
 
-    let queuedOffline = false;
-
     await face.guard(direction, async ({ face: verdict, photo }) => {
       // Fixed at the tap and carried unchanged however long delivery takes — the id is
       // what makes a replay safe, the timestamp is what keeps a late delivery on the
@@ -203,6 +205,9 @@ export default function LivePage() {
             ...(faceVerdict ? { face: faceVerdict } : {}),
           },
         });
+        // Re-read now, while the scanner holds its result on screen, rather than after it
+        // closes — the same reasoning as the employee Live page.
+        reload();
       } catch (err) {
         /*
          * The owner's punch is held on the device exactly as everyone else's is — the
@@ -225,7 +230,6 @@ export default function LivePage() {
           photo: photoKey ? null : (photo ?? null),
         });
 
-        queuedOffline = true;
         result = { identified: null };
       }
 
@@ -234,9 +238,9 @@ export default function LivePage() {
       return { identified: result.identified };
     });
 
-    // The connection that just refused the punch is still down, so there is nothing new
-    // to read back — and the roster below keeps whatever it last showed.
-    if (!queuedOffline) reload();
+    // Already re-read the moment the server accepted the punch (above). A queued punch has
+    // nothing new to read back — the connection that refused it is still down — and the
+    // roster below keeps whatever it last showed.
   }
 
   const todayRows = (data?.rows ?? []).filter(

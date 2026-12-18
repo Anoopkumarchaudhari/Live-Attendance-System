@@ -10,8 +10,10 @@
  * anti-enumeration, lockout, and revocation actually revoking.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { latestOtpFor, startHarness, type Harness } from './helpers/harness.js';
+import { REFRESH_TOKEN_TTL_SECONDS } from '@liveattendance/shared';
+import { ACCOUNT_STATUS_FRESH_MS } from '../src/services/accountStatus.service.js';
 
 let h: Harness;
 
@@ -917,6 +919,117 @@ describe('sessions', () => {
     expect(afterLogout.statusCode).toBe(401);
     expect(afterLogout.json().error.code).toBe('SESSION_REVOKED');
   });
+
+  /*
+   * The console opens with ONE round trip instead of two: the refresh carries the session
+   * payload when asked. Pinned against /auth/me itself, so the two can never drift into
+   * describing different sessions — and pinned to be opt-in, so the silent refresh behind an
+   * expired token does not grow.
+   */
+  it('returns the /auth/me body with the token when asked, and only then', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    const login = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: rows[0].company_code,
+      },
+    });
+    const cookie = login.cookies.find((c) => c.name === 'la_refresh');
+    if (!cookie) throw new Error('Login did not set a refresh cookie');
+
+    const plain = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: cookie.value },
+    });
+    expect(plain.statusCode, plain.body).toBe(200);
+    expect(plain.json().me).toBeUndefined();
+
+    const withMe = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: cookie.value },
+      payload: { include: 'me' },
+    });
+    expect(withMe.statusCode, withMe.body).toBe(200);
+    const body = withMe.json();
+    expect(body.accessToken).toBeTruthy();
+
+    const me = await h.inject({
+      method: 'GET',
+      url: '/api/auth/me',
+      headers: { authorization: `Bearer ${body.accessToken}` },
+    });
+    expect(me.statusCode, me.body).toBe(200);
+    expect(body.me).toEqual(me.json());
+  });
+
+  /*
+   * "Signed in until I sign out": every refresh pushes the session's expiry forward and
+   * re-issues the cookie for the SAME session — so sign-out still ends it.
+   */
+  it('slides the session expiry forward on each refresh, and logout still ends it', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    const login = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: rows[0].company_code,
+      },
+    });
+    const cookie = login.cookies.find((c) => c.name === 'la_refresh');
+    if (!cookie) throw new Error('Login did not set a refresh cookie');
+    const jtiOf = (token: string) =>
+      (JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString()) as { jti: string })
+        .jti;
+    const jti = jtiOf(cookie.value);
+
+    // Pretend the session is about to run out.
+    await h.superuser.query(
+      `UPDATE refresh_sessions SET expires_at = now() + interval '1 hour' WHERE jti = $1`,
+      [jti],
+    );
+
+    const refreshed = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: cookie.value },
+    });
+    expect(refreshed.statusCode, refreshed.body).toBe(200);
+
+    const { rows: after } = await h.superuser.query<{ days: number }>(
+      `SELECT extract(epoch FROM expires_at - now()) / 86400 AS days
+         FROM refresh_sessions WHERE jti = $1`,
+      [jti],
+    );
+    expect(Number(after[0]?.days)).toBeGreaterThan(REFRESH_TOKEN_TTL_SECONDS / 86400 - 1);
+
+    const renewed = refreshed.cookies.find((c) => c.name === 'la_refresh');
+    if (!renewed) throw new Error('Refresh did not renew the cookie');
+    expect(renewed.maxAge).toBe(REFRESH_TOKEN_TTL_SECONDS);
+    expect(jtiOf(renewed.value)).toBe(jti);
+
+    await h.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      cookies: { la_refresh: renewed.value },
+    });
+    const afterLogout = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      cookies: { la_refresh: renewed.value },
+    });
+    expect(afterLogout.statusCode).toBe(401);
+  });
 });
 
 /**
@@ -1098,8 +1211,14 @@ describe('the session hint cookie', () => {
   });
 });
 
-describe('a deactivated company stops working within one request', () => {
-  it('rejects an existing token as soon as status flips', async () => {
+/*
+ * Switching a company off THROUGH THE APP still breaks its sessions at the next request —
+ * the route evicts the cached row (pinned in devConsole.test.ts). A change made straight in
+ * the database is trusted-stale for up to the thirty-second window, which is what saves a
+ * company-status query on every request (accountStatus.service).
+ */
+describe('a company switched off in the database stops working within the window', () => {
+  it('rejects an existing token once thirty seconds have passed', async () => {
     const gamma = await signUpOwner('owner@gamma.test', 'Gamma Works');
 
     const before = await h.inject({
@@ -1114,15 +1233,19 @@ describe('a deactivated company stops working within one request', () => {
       [gamma.companyCode],
     );
 
-    // No waiting for a cache TTL: auth reads company status with skipCache for
-    // exactly this reason.
-    const after = await h.inject({
-      method: 'GET',
-      url: '/api/auth/me',
-      headers: { authorization: `Bearer ${gamma.accessToken}` },
-    });
-    expect(after.statusCode).toBe(403);
-    expect(after.json().error.code).toBe('COMPANY_INACTIVE');
+    const later = Date.now() + ACCOUNT_STATUS_FRESH_MS + 1_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(later);
+    try {
+      const after = await h.inject({
+        method: 'GET',
+        url: '/api/auth/me',
+        headers: { authorization: `Bearer ${gamma.accessToken}` },
+      });
+      expect(after.statusCode).toBe(403);
+      expect(after.json().error.code).toBe('COMPANY_INACTIVE');
+    } finally {
+      clock.mockRestore();
+    }
   });
 });
 

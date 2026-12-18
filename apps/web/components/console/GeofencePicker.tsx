@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { preconnect } from "react-dom";
 import {
   APIProvider,
   Map,
@@ -31,6 +32,29 @@ export interface GeofenceValue {
   lat: number | null;
   lng: number | null;
   radiusM: number;
+}
+
+/**
+ * STARTS THE MAP DOWNLOADING BEFORE ANYBODY OPENS IT. Renders nothing.
+ *
+ * The map lives inside a collapsed card, and the Google Maps script — a few hundred KB,
+ * from a third-party origin — used to be requested only when that card was opened, so the
+ * owner clicked and then watched an empty grey box. Mounted on the Rules page once its own
+ * data has loaded, this fetches the script while the owner is still reading the page.
+ *
+ * It costs no map load on the bill: Google charges per map CREATED, and this creates none.
+ * The provider's loader is a page-wide singleton, so when the picker's own provider mounts
+ * with the same key it finds the script already loaded and draws at once.
+ */
+export function MapsPreload() {
+  const key = env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY;
+  // No key, no map — and nothing worth connecting to.
+  if (key.length === 0) return null;
+  // The script host, then the tiles and fonts host. Opening both connections now takes the
+  // DNS and TLS round trips off the moment the map is shown.
+  preconnect("https://maps.googleapis.com");
+  preconnect("https://maps.gstatic.com", { crossOrigin: "anonymous" });
+  return <APIProvider apiKey={key}>{null}</APIProvider>;
 }
 
 /** Somewhere to look when nothing is set yet. Not saved — only the view starts here. */

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { WEEKDAY_LABELS } from '@liveattendance/shared';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
@@ -8,7 +9,6 @@ import { formatWorkedHours, parseWorkedHours } from '../../../lib/dates';
 import { Chevron, RuleCard } from '../../../components/console/RuleCard';
 import { Collapse } from '../../../components/motion/FormStep';
 import { Segmented } from '../../../components/ui/Segmented';
-import { GeofencePicker } from '../../../components/console/GeofencePicker';
 import { EmployeePicker } from '../../../components/console/EmployeePicker';
 import type { FilterableEmployee } from '../../../components/console/EmployeeFilter';
 import {
@@ -48,6 +48,27 @@ import {
 } from '../../../lib/ruleCards';
 import { ListSkeleton, ErrorNote } from '../../../components/ui/primitives';
 import { CONTROL } from '../../../components/ui/Form';
+
+/**
+ * THE MAP IS ITS OWN CHUNK. It sits inside the collapsed Area card, and the map library came
+ * with every load of this page whether or not the card was ever opened. Loaded on demand,
+ * with a placeholder of the picker's height so opening the card does not jump.
+ *
+ * `MapsPreload` comes from the same module, mounted once the rules have loaded — so the chunk
+ * and Google's script are both downloading while the owner reads, and the map is ready by
+ * the time the card is opened.
+ */
+const GeofencePicker = dynamic(
+  () => import('../../../components/console/GeofencePicker').then((m) => m.GeofencePicker),
+  {
+    ssr: false,
+    loading: () => <div aria-hidden="true" className="skeleton h-[520px] w-full rounded-ctl bg-line/25" />,
+  },
+);
+const MapsPreload = dynamic(
+  () => import('../../../components/console/GeofencePicker').then((m) => m.MapsPreload),
+  { ssr: false },
+);
 
 /**
  * §8.7 — the rules screen.
@@ -378,6 +399,8 @@ export default function RulesPage() {
 
   return (
     <div className="space-y-6">
+      {/* Renders nothing: warms the map before the Area card is opened — see MapsPreload. */}
+      <MapsPreload />
       {/* Saving reports through the alert dialog, which can show WHICH field the
           server rejected — this form has a dozen of them. */}
 

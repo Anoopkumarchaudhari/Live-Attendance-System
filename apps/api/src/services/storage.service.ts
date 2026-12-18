@@ -2,6 +2,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
@@ -59,6 +60,11 @@ export interface Storage {
    * forever) and leave a deleted object's key pointing at nothing.
    */
   deleteObjects(photoKeys: string[]): Promise<string[]>;
+  /**
+   * Every key under `prefix`, for the orphan sweep. Paged internally; the sweep asks for
+   * one company-day at a time, so the answer is bounded by a day's punches.
+   */
+  listKeys(prefix: string): Promise<string[]>;
 }
 
 /**
@@ -275,6 +281,23 @@ export function createStorage(env: Env): Storage {
         }
       }
       return deleted;
+    },
+
+    async listKeys(prefix) {
+      const keys: string[] = [];
+      let token: string | undefined;
+      do {
+        const page = await client.send(
+          new ListObjectsV2Command({
+            Bucket: env.S3_BUCKET,
+            Prefix: prefix,
+            ContinuationToken: token,
+          }),
+        );
+        for (const item of page.Contents ?? []) if (item.Key) keys.push(item.Key);
+        token = page.IsTruncated ? page.NextContinuationToken : undefined;
+      } while (token);
+      return keys;
     },
   };
 }

@@ -22,6 +22,7 @@ import { createMetrics } from './services/metrics.service.js';
 import { createJobRuns } from './services/jobRuns.service.js';
 import { createRulesCache } from './services/rules.service.js';
 import { createRedisBus, localBus } from './services/cacheBus.js';
+import { createAccountStatusCache, forgetAccount } from './services/accountStatus.service.js';
 import { createWebhookAlerter, silentAlerter } from './services/alert.service.js';
 import { createStorage, type Storage } from './services/storage.service.js';
 import { startScheduler } from './jobs/scheduler.js';
@@ -146,6 +147,8 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
   // §6.7: an LRU keyed by company_id, created here and passed down. A module-level
   // singleton would judge one company by another's cutoffs, silently.
   const rulesCache = createRulesCache();
+  // Who is still allowed in, remembered for thirty seconds — see accountStatus.service.
+  const accountStatus = createAccountStatusCache();
 
   /**
    * REDIS, AND ONLY WHEN THERE IS MORE THAN ONE OF THIS PROCESS.
@@ -166,6 +169,7 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
   const redis = env.REDIS_URL
     ? createRedisBus(env.REDIS_URL, app.log, (event) => {
         if (event.kind === 'rules') rulesCache.delete(event.companyId);
+        else if (event.kind === 'user') forgetAccount(accountStatus, event.companyId, event.userId);
         else companyCache.delete(event.companyId);
       })
     : null;
@@ -221,7 +225,12 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
     live,
   );
 
-  await app.register(authPlugin, { pool, companyCache, jwtSecret: env.JWT_SECRET });
+  await app.register(authPlugin, {
+    pool,
+    companyCache,
+    accountStatus,
+    jwtSecret: env.JWT_SECRET,
+  });
 
   // The API's own SQLite handle. The sync worker opens its own, in its own process —
   // WAL is what lets both hold the file at once without the reader blocking the
@@ -262,6 +271,7 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
       await ownerRoutes(instance, {
         rulesCache,
         companyCache,
+        accountStatus,
         storage,
         push,
         env,

@@ -5,6 +5,7 @@ import { runActivityRollup } from './activityRollup.job.js';
 import { runCloseOpenShifts } from './closeOpenShifts.job.js';
 import { runMarkAbsent } from './markAbsent.job.js';
 import { runPurgePhotos } from './purgePhotos.job.js';
+import { runSweepOrphanPhotos } from './sweepOrphanPhotos.job.js';
 import { previousPeriod, runPayrollSnapshot } from './payrollSnapshot.job.js';
 import { purgeOtpChallenges } from '../services/otp.service.js';
 import { loadRules, type RulesCache } from '../services/rules.service.js';
@@ -63,6 +64,7 @@ export interface Scheduler {
       | 'markAbsent'
       | 'closeOpenShifts'
       | 'purgePhotos'
+      | 'sweepOrphanPhotos'
       | 'payrollSnapshot'
       | 'cleanOtp'
       | 'activityRollup',
@@ -81,6 +83,8 @@ export interface Scheduler {
 const SCHEDULES = {
   markAbsent: '45 18 * * *',
   purgePhotos: '30 19 * * *',
+  /** After the purge, so a photo it just deleted is not listed a second time. */
+  sweepOrphanPhotos: '50 19 * * *',
   cleanOtp: '15 20 * * *',
   /** 1st of the month, freezing the month before (§5.6). */
   payrollSnapshot: '0 21 1 * *',
@@ -160,6 +164,15 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
       return results;
     },
 
+    async sweepOrphanPhotos() {
+      const results = await runSweepOrphanPhotos(pool, storage, now(), log);
+      const deleted = results.reduce((sum, r) => sum + r.deleted, 0);
+      const failed = results.reduce((sum, r) => sum + r.failed, 0);
+      log('sweepOrphanPhotos complete', { deleted, failed });
+      if (failed > 0) log('ALERT: orphan photo sweep left objects behind', { failed });
+      return results;
+    },
+
     async payrollSnapshot() {
       const result = await runPayrollSnapshot(pool, previousPeriod(now()), log);
       log('payrollSnapshot complete', {
@@ -211,6 +224,11 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
       reminded: r.reduce((sum, x) => sum + x.reminded, 0),
     }),
     purgePhotos: (r: { deleted: number; failed: number }[]) => ({
+      deleted: r.reduce((sum, x) => sum + x.deleted, 0),
+      failed: r.reduce((sum, x) => sum + x.failed, 0),
+    }),
+    sweepOrphanPhotos: (r: { listed: number; deleted: number; failed: number }[]) => ({
+      listed: r.reduce((sum, x) => sum + x.listed, 0),
       deleted: r.reduce((sum, x) => sum + x.deleted, 0),
       failed: r.reduce((sum, x) => sum + x.failed, 0),
     }),

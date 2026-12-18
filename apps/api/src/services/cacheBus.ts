@@ -28,10 +28,12 @@ import type { FastifyBaseLogger } from 'fastify';
  * five-minute TTL. Publishing never throws and never blocks the write that triggered it.
  */
 
-/** What one instance tells the others to drop. Both are keyed by company (invariant 10). */
+/** What one instance tells the others to drop. All are keyed by company (invariant 10). */
 export type CacheEvent =
   | { kind: 'rules'; companyId: string }
-  | { kind: 'company'; companyId: string };
+  | { kind: 'company'; companyId: string }
+  /** One person's account status changed — see accountStatus.service. */
+  | { kind: 'user'; companyId: string; userId: string };
 
 export interface CacheBus {
   /**
@@ -154,9 +156,17 @@ export function parseEvent(payload: string): CacheEvent | null {
   try {
     const parsed: unknown = JSON.parse(payload);
     if (typeof parsed !== 'object' || parsed === null) return null;
-    const { kind, companyId } = parsed as { kind?: unknown; companyId?: unknown };
-    if (kind !== 'rules' && kind !== 'company') return null;
+    const { kind, companyId, userId } = parsed as {
+      kind?: unknown;
+      companyId?: unknown;
+      userId?: unknown;
+    };
     if (typeof companyId !== 'string' || companyId.length === 0) return null;
+    if (kind === 'user') {
+      if (typeof userId !== 'string' || userId.length === 0) return null;
+      return { kind, companyId, userId };
+    }
+    if (kind !== 'rules' && kind !== 'company') return null;
     return { kind, companyId };
   } catch {
     return null;

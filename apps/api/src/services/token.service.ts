@@ -16,7 +16,7 @@ import {
  * unnecessary here because the companyId claim is only trusted after verification
  * and RLS derives its predicate from the verified value.
  *
- * `typ` is checked on every verify. Without it, a 7-day refresh token would be
+ * `typ` is checked on every verify. Without it, a long-lived refresh token would be
  * accepted as a 15-minute access token — same signature, same secret, and the whole
  * point of the short access TTL evaporates.
  */
@@ -85,6 +85,26 @@ export function signRefreshToken(
     expiresIn: REFRESH_TOKEN_TTL_SECONDS,
   });
   return { token, jti, expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000) };
+}
+
+/**
+ * The SAME session, with its expiry pushed forward — what makes a session last until
+ * sign-out rather than a fixed span after sign-in.
+ *
+ * Same `jti`, so everything that ends a session by revoking its row (logout, password
+ * change, deactivation) still ends this one: the renewed cookie is worthless the moment
+ * the row is revoked, exactly like the one it replaces.
+ */
+export function renewRefreshToken(
+  secret: string,
+  payload: RefreshPayload,
+): { token: string; expiresAt: Date } {
+  const token = jwt.sign({ ...payload, typ: 'refresh' }, secret, {
+    algorithm: ALGORITHM,
+    issuer: ISSUER,
+    expiresIn: REFRESH_TOKEN_TTL_SECONDS,
+  });
+  return { token, expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_SECONDS * 1000) };
 }
 
 /**

@@ -1,5 +1,4 @@
 import fp from 'fastify-plugin';
-import { LRUCache } from 'lru-cache';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { AppError } from './errorHandler.plugin.js';
@@ -12,6 +11,12 @@ import {
   type CompanyCache,
   type CompanyContext,
 } from '../services/company.service.js';
+import {
+  companyCheckedRecently,
+  isTrustedApproval,
+  userKey,
+  type AccountStatusCache,
+} from '../services/accountStatus.service.js';
 
 /**
  * Turns a verified bearer token into req.tenant.
@@ -35,27 +40,24 @@ declare module 'fastify' {
 interface Options {
   pool: Pool;
   companyCache: CompanyCache;
+  /** Created by the server so the cache bus can evict it — see accountStatus.service. */
+  accountStatus: AccountStatusCache;
   jwtSecret: string;
 }
 
 async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { pool, companyCache, jwtSecret } = opts;
+  const { pool, companyCache, accountStatus, jwtSecret } = opts;
 
   /**
    * Last-known user status, keyed by `${companyId}:${userId}` — per-user, never a
    * singleton, for the same reason the company cache is (invariant 10).
    *
-   * Exists only so authenticated requests survive a database outage. requireApproved
-   * reads `users` on every call, so without this the offline outbox is unreachable:
-   * the request that would queue a punch fails before it gets there.
-   *
-   * A short TTL keeps approval latency low when the database is healthy, which is
-   * the case that matters — approvals do not happen during outages.
+   * Two jobs. A fresh 'approved' answer is trusted for thirty seconds, so the hot path
+   * does not ask the database on every request (see accountStatus.service for why that
+   * stays safe). And during a database outage the last answer is served, so the offline
+   * outbox stays reachable: the request that would queue a punch must not fail first.
    */
-  const userStatusCache = new LRUCache<string, { status: string; role: string }>({
-    max: 5_000,
-    ttl: 60_000,
-  });
+  const userStatusCache = accountStatus.users;
 
   async function requireAuth(req: FastifyRequest): Promise<void> {
     const header = req.headers.authorization;
@@ -76,22 +78,27 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
       throw new AppError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
     }
 
-    // skipCache: a deactivated company must break its sessions at the NEXT request
-    // (Phase 10 DoD). A cached status would keep it alive for up to the cache TTL,
-    // which is exactly the window the control exists to close.
+    // Read live unless it was read live in the last thirty seconds. Switching a company
+    // off through the app evicts its cached row (invalidateCompany, on every instance),
+    // so that still breaks its sessions at the NEXT request (Phase 10 DoD); only a change
+    // made straight in the database waits out the window. See accountStatus.service.
     //
     // onStale is the offline path: if PostgreSQL is unreachable, loadCompany serves
     // the cached row rather than throwing, so authenticated requests keep working and
     // punches can still reach the outbox. See the comment in company.service.ts for
     // why that trade is the right way round.
+    const checkedRecently = companyCheckedRecently(accountStatus, claims.companyId);
     const company = await loadCompany(pool, companyCache, claims.companyId, {
-      skipCache: true,
+      skipCache: !checkedRecently,
       onStale: (err) =>
         req.log.warn(
           { err, companyId: claims.companyId },
           'serving cached company status; database unreachable',
         ),
     });
+    if (!checkedRecently && company?.status === 'active') {
+      accountStatus.companyCheckedAt.set(claims.companyId, Date.now());
+    }
     if (!company || company.status !== 'active') {
       throw new AppError(
         403,
@@ -117,7 +124,8 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
    * that must be enforced server-side rather than by hiding routes in the UI.
    *
    * Status is read live rather than carried in the token, so an approval takes effect
-   * on the employee's next request instead of after their access token expires.
+   * on the employee's next request instead of after their access token expires. Only an
+   * 'approved' answer is reused, and only for thirty seconds — see accountStatus.service.
    */
   async function requireApproved(req: FastifyRequest): Promise<void> {
     // Chained rather than assumed: these are also used individually as preHandlers,
@@ -147,7 +155,8 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
       );
     }
 
-    const cacheKey = `${tenant.companyId}:${tenant.userId}`;
+    const cacheKey = userKey(tenant.companyId, tenant.userId);
+    if (isTrustedApproval(userStatusCache.get(cacheKey))) return;
 
     let status: string | null;
     try {
@@ -158,7 +167,7 @@ async function plugin(fastify: FastifyInstance, opts: Options): Promise<void> {
         );
         return rows[0]?.status ?? null;
       });
-      if (status) userStatusCache.set(cacheKey, { status, role: tenant.role });
+      if (status) userStatusCache.set(cacheKey, { status, role: tenant.role, at: Date.now() });
     } catch (err) {
       // Database unreachable. Fall back to what this user was last known to be, so
       // an approved employee can still punch into the outbox during an outage.

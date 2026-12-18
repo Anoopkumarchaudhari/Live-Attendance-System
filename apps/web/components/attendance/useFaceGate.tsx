@@ -257,7 +257,16 @@ export function useFaceGate(options: {
        * Only for people who are enrolled: anyone else is sent to their profile to take
        * a photo and would be downloading an engine this screen never opens.
        */
-      if (!cancelled && found?.enrolled) prefetchFaceEngine();
+      if (!cancelled && found?.enrolled) {
+        prefetchFaceEngine();
+        /*
+         * AND THE SCANNER'S OWN CODE. It is a `dynamic` import, so its chunk used to be
+         * requested only when the overlay first rendered — after the tap, on the phone's
+         * connection, with the person already waiting. Requesting the same module here puts
+         * it in the browser's module cache, and `dynamic` then resolves it at once.
+         */
+        void import("./FaceScanner").catch(() => {});
+      }
     });
 
     return () => {

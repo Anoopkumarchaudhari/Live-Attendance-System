@@ -169,6 +169,10 @@ import {
   type StatusOverride,
 } from '../services/attendance.service.js';
 import type { CacheBus } from '../services/cacheBus.js';
+import {
+  invalidateAccount,
+  type AccountStatusCache,
+} from '../services/accountStatus.service.js';
 import type { LivePublisher } from '../services/live.service.js';
 
 /**
@@ -311,6 +315,8 @@ interface Options {
    * value for up to five minutes. See services/cacheBus.ts.
    */
   cacheBus: CacheBus;
+  /** Evicted when a person is switched off, so it takes effect at once. */
+  accountStatus: AccountStatusCache;
 
   rulesCache: RulesCache;
   companyCache: CompanyCache;
@@ -350,8 +356,18 @@ interface Options {
  * authorisation layer on top of it, and both are load-bearing.
  */
 export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { rulesCache, companyCache, storage, push, env, cacheBus, live, writeRouter, devices } =
-    opts;
+  const {
+    rulesCache,
+    companyCache,
+    accountStatus,
+    storage,
+    push,
+    env,
+    cacheBus,
+    live,
+    writeRouter,
+    devices,
+  } = opts;
   const owner = { preHandler: fastify.requireOwner };
 
   /**
@@ -1123,6 +1139,9 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     }
 
     if (body.status !== 'approved') {
+      // Forgotten first, on every instance: a remembered 'approved' would otherwise let
+      // them on for up to thirty seconds — see accountStatus.service.
+      invalidateAccount(accountStatus, tenant.companyId, id, cacheBus);
       await fastify.withCompany(tenant.companyId, async (client) => {
         await client.query(
           `UPDATE refresh_sessions SET revoked_at = now()

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import {
   ACCESS_TOKEN_TTL_SECONDS,
+  REFRESH_TOKEN_TTL_SECONDS,
   ChangePasswordRequest,
   EmailChangeRequest,
   EmailChangeVerifyRequest,
@@ -53,6 +54,7 @@ import {
   sessionHintCookieOptions,
   signAccessToken,
   signMfaToken,
+  renewRefreshToken,
   signRefreshToken,
   verifyMfaToken,
   verifyRefreshToken,
@@ -354,7 +356,11 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     }
   }
 
-  async function sessionUser(req: FastifyRequest, companyId: string, user: LoginRow) {
+  async function sessionUser(
+    req: FastifyRequest,
+    companyId: string,
+    user: Pick<LoginRow, 'id' | 'name' | 'email' | 'role' | 'status' | 'employee_code'>,
+  ) {
     const company = await loadCompany(pool, companyCache, companyId);
     return {
       id: user.id,
@@ -747,6 +753,21 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
   // Refresh and logout
   // -------------------------------------------------------------------------
   fastify.post('/auth/refresh', async (req, reply) => {
+    /**
+     * `{ include: 'me' }` — ALSO RETURN WHAT /auth/me WOULD.
+     *
+     * Opening the console cost three round trips in a row before anything appeared: this
+     * refresh, then /auth/me, then the screen's own data. The refresh already reads the
+     * person's row to decide whether they may still sign in, so the session payload is the
+     * same row with three more columns — the console asks for it here and skips /auth/me.
+     *
+     * Opt-in, so the silent refresh behind an expired token stays as small as it was.
+     */
+    const includeMe =
+      typeof req.body === 'object' &&
+      req.body !== null &&
+      (req.body as { include?: unknown }).include === 'me';
+
     const cookie = req.cookies[REFRESH_COOKIE_NAME];
     if (!cookie) {
       // No session, so no hint may survive: it is what routes the browser away from the
@@ -777,9 +798,19 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
           [claims.jti],
         );
         if (rows[0] && !rows[0].revoked_at) {
-          await client.query(`UPDATE refresh_sessions SET last_seen_at = now() WHERE jti = $1`, [
-            claims.jti,
-          ]);
+          /*
+           * SLIDING EXPIRY: the row moves forward with the cookie re-issued below, so a
+           * session in use never runs out. Harmless when a check further down refuses
+           * the refresh — the old cookie keeps its old expiry, and the row is revoked
+           * by whatever made the account unusable.
+           */
+          await client.query(
+            `UPDATE refresh_sessions
+                SET last_seen_at = now(),
+                    expires_at = now() + make_interval(secs => $2)
+              WHERE jti = $1`,
+            [claims.jti, REFRESH_TOKEN_TTL_SECONDS],
+          );
         }
         return rows[0] ?? null;
       },
@@ -814,9 +845,16 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
 
       if (owned[0]?.delegate_id) {
         const { rows } = await client.query<{
+          name: string;
+          email: string;
           permissions: string[];
+          write_permissions: string[];
           is_active: boolean;
-        }>(`SELECT permissions, is_active FROM delegates WHERE id = $1`, [claims.sub]);
+        }>(
+          `SELECT name, email, permissions, write_permissions, is_active
+             FROM delegates WHERE id = $1`,
+          [claims.sub],
+        );
 
         const row = rows[0];
         return row && row.is_active
@@ -825,15 +863,16 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
               role: 'viewer' as const,
               employeeCode: null,
               permissions: row.permissions,
+              delegate: row,
             })
           : null;
       }
 
-      const { rows } = await client.query<{
-        role: 'owner' | 'employee';
-        employee_code: string | null;
-        status: string;
-      }>(`SELECT role, employee_code, status FROM users WHERE id = $1`, [claims.sub]);
+      const { rows } = await client.query<
+        Pick<LoginRow, 'id' | 'name' | 'email' | 'role' | 'status' | 'employee_code'>
+      >(`SELECT id, name, email, role, employee_code, status FROM users WHERE id = $1`, [
+        claims.sub,
+      ]);
 
       const row = rows[0];
       /*
@@ -855,6 +894,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
         role: row.role,
         employeeCode: row.employee_code,
         permissions: undefined,
+        user: row,
       };
     });
 
@@ -873,6 +913,33 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
      */
     setSessionHint(reply, subject.role === 'employee' ? 'employee' : 'owner');
 
+    // The cookie half of the sliding expiry — same jti, fresh expiry. See renewRefreshToken.
+    reply.setCookie(
+      REFRESH_COOKIE_NAME,
+      renewRefreshToken(env.JWT_SECRET, claims).token,
+      refreshCookieOptions(isProduction),
+    );
+
+    // Exactly the body /auth/me returns, built by the same two functions from the rows read
+    // above — so the console cannot see a different session depending on which answered.
+    const me = includeMe
+      ? {
+          user:
+            subject.kind === 'delegate'
+              ? await sessionDelegate(
+                  req,
+                  claims.companyId,
+                  { id: claims.sub, name: subject.delegate.name, email: subject.delegate.email },
+                  {
+                    permissions: knownAreas(subject.delegate.permissions),
+                    writePermissions: knownAreas(subject.delegate.write_permissions),
+                  },
+                )
+              : await sessionUser(req, claims.companyId, subject.user),
+          today: localDateFor(company.timezone),
+        }
+      : null;
+
     return {
       accessToken: signAccessToken(env.JWT_SECRET, {
         sub: claims.sub,
@@ -887,6 +954,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
         ...(subject.permissions ? { permissions: subject.permissions } : {}),
       }),
       expiresIn: ACCESS_TOKEN_TTL_SECONDS,
+      ...(me ? { me } : {}),
     };
   });
 
