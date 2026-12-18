@@ -7,6 +7,7 @@ import { BackButton } from '../../../../components/ui/BackButton';
 import { useAlert } from '../../../../components/ui/AlertDialog';
 import { AuthCard, Field, SubmitButton } from '../../../../components/ui/Form';
 import { OtpInput } from '../../../../components/ui/OtpInput';
+import { ResendCode } from '../../../../components/ui/ResendCode';
 
 /**
  * Owner sign-in: email + password, then a one-time code (§3.6).
@@ -89,6 +90,24 @@ export default function OwnerLoginPage() {
       >
         <form onSubmit={submitCode} className="space-y-5">
           <OtpInput value={code} onChange={setCode} />
+          {/* A fresh code without going back through the password: the same request as
+              the first step, with the same credentials, which are still in state. A
+              refusal — the resend cooldown, usually — comes through the error dialog. */}
+          <ResendCode
+            onResend={async () => {
+              try {
+                const result = await apiFetch<{ mfaToken: string }>('/auth/login/owner', {
+                  method: 'POST',
+                  body: { email, password },
+                });
+                setMfaToken(result.mfaToken);
+                setCode('');
+              } catch (err) {
+                alert.showError(err);
+                throw err;
+              }
+            }}
+          />
           <SubmitButton pending={pending}>Sign in</SubmitButton>
         </form>
         <button
@@ -96,7 +115,8 @@ export default function OwnerLoginPage() {
           onClick={() => {
             setStage('credentials');
             setCode('');
-                  }}
+            setMfaToken('');
+          }}
           className="btn btn-ghost btn-sm"
         >
           Use a different email

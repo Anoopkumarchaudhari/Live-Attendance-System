@@ -46,6 +46,8 @@ import {
   type RuleCard as RuleCardId,
   type Rules,
 } from '../../../lib/ruleCards';
+import { ListSkeleton, ErrorNote } from '../../../components/ui/primitives';
+import { CONTROL } from '../../../components/ui/Form';
 
 /**
  * §8.7 — the rules screen.
@@ -147,7 +149,7 @@ const CHECK_HINT =
   'Face and Card scan are two ways of proving who is punching, so one replaces the other. ' +
   'Location goes with either, or stands alone.';
 
-const field = 'mt-1.5 h-11 w-full border border-line bg-surface px-3 text-body text-ink';
+const field = CONTROL;
 const labelText = 'block text-label font-medium text-ink2';
 
 export default function RulesPage() {
@@ -198,8 +200,10 @@ export default function RulesPage() {
     return (id: string) => names.get(id);
   }, [employees]);
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
-  if (error) return <p className="text-body text-leave">{error}</p>;
+  if (loading && !data) return <ListSkeleton rows={4} label="Loading…" />;
+  // Only the first load has nothing to fall back on; a refetch that fails keeps what is
+  // on screen and is reported above it.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
   const current: Rules = { ...data, ...draft };

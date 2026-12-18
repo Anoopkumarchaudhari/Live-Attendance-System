@@ -166,6 +166,9 @@ export function AttendanceMixChart({ data }: { data: MixPoint[] }) {
               fill={tokens[series.varName]}
               stroke={tokens['--chart-seam']}
               strokeWidth={1}
+              // The dashboard re-reads every thirty seconds; bars that grew from zero on
+              // each poll made a quiet refresh look like the page reloading.
+              isAnimationActive={false}
             />
           ))}
         </BarChart>
@@ -191,7 +194,7 @@ function MixTooltip({ active, payload, label }: {
     point.headcount > 0 ? `${Math.round((n / point.headcount) * 100)}%` : '—';
 
   return (
-    <div className="rounded-ctl border border-line bg-surface p-3 text-label shadow-lg">
+    <div className="rounded-ctl border border-line bg-surface p-3 text-label shadow-lift">
       <p className="font-semibold text-ink">{label}</p>
       <dl className="mt-2 space-y-1">
         {[
@@ -285,6 +288,7 @@ export function PayrollCompositionChart({ data }: { data: PayrollPoint[] }) {
               fill={tokens[series.varName]}
               stroke={tokens['--chart-seam']}
               strokeWidth={1}
+              isAnimationActive={false}
             />
           ))}
         </BarChart>
@@ -305,7 +309,7 @@ function PayrollTooltip({ active, payload }: { active?: boolean; payload?: { pay
     new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(Number(value));
 
   return (
-    <div className="rounded-ctl border border-line bg-surface p-3 text-label shadow-lg">
+    <div className="rounded-ctl border border-line bg-surface p-3 text-label shadow-lift">
       <p className="font-semibold text-ink">{point.period}</p>
       <dl className="mt-2 space-y-1">
         <Row label="Salary" value={money(point.salary)} />

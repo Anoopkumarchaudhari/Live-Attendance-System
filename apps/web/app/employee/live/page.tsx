@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PunchCard } from "../../../components/attendance/PunchCard";
 import { ScanOnlyCard } from "../../../components/attendance/ScanOnlyCard";
 import { GeofenceCard } from "../../../components/attendance/GeofenceCard";
 import { LateReasonSheet } from "../../../components/attendance/LateReasonSheet";
 import { Drawer } from "../../../components/ui/Drawer";
-import { Button, Card } from "../../../components/ui/primitives";
+import { Button, Card, ErrorNote, Skeleton } from "../../../components/ui/primitives";
+import { CONTROL } from "../../../components/ui/Form";
 import { useFaceGate } from "../../../components/attendance/useFaceGate";
 import { useAlert } from "../../../components/ui/AlertDialog";
 import { usePermission } from "../../../components/ui/PermissionDialog";
@@ -132,14 +133,20 @@ function asDayStatus(v: string | undefined): DayStatusish {
 }
 
 export default function EmployeeLivePage() {
-  const { data, error, reload } = useApi<Attendance>("/me/attendance");
+  const { data, error, loading, reload } = useApi<Attendance>("/me/attendance");
   const live = useApi<Rules>("/me/rules");
 
   // A leave decision lands here, which is where its notification says to look.
   useLiveReload(reload, ["leave", "attendance"]);
 
   const [leaveOpen, setLeaveOpen] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  /**
+   * The line above the card after something happened, and HOW it happened. A punch held
+   * on the phone and a leave request sent are successes and read in the success tone;
+   * only a punch recorded outside the office area is a warning. They all used to wear
+   * the amber band, so "saved, nothing to do" looked like something had gone wrong.
+   */
+  const [notice, setNotice] = useState<{ text: string; tone: "ok" | "warn" } | null>(null);
 
   /**
    * THE RULES, WITH A FALLBACK — and the fallback is what makes an offline punch correct
@@ -199,10 +206,20 @@ export default function EmployeeLivePage() {
    * seconds ago, which is exactly the state that makes somebody punch a second time.
    */
   const queuedCount = queued.length;
+  /*
+   * NOT ON THE FIRST RUN. The queue starts empty because nothing has been read yet, not
+   * because a punch was just delivered — and `useApi` is already fetching the day. Firing
+   * here too evicted that answer and asked twice on every open of the punch screen.
+   */
+  const queueSeen = useRef(false);
   useEffect(() => {
+    if (!queueSeen.current) {
+      queueSeen.current = true;
+      return;
+    }
     if (queuedCount === 0) reload();
-    // Keyed on the COUNT alone. `reload` is a fresh callback whenever its query re-renders,
-    // so including it would turn this into a refetch on every render.
+    // Keyed on the COUNT alone: the question is "did the queue just empty", and a
+    // dependency on `reload` would re-run this whenever the page re-rendered.
   }, [queuedCount]);
 
   /**
@@ -247,20 +264,40 @@ export default function EmployeeLivePage() {
   // No fence to watch when the rules do not apply one, or when the gate records them.
   const fence =
     rulesData?.requireLocationPunch === false || scanOnly ? undefined : rulesData?.geofence;
+  /**
+   * Why there is no fix, when there is none — so the card can say "location is blocked"
+   * instead of "Locating…" forever. The watch used to swallow its errors, and somebody
+   * who had refused the permission once was shown a GPS search that could never end,
+   * and learned the real reason only by pressing CHECK IN.
+   */
+  const [fixProblem, setFixProblem] = useState<string | null>(null);
   useEffect(() => {
-    if (!("geolocation" in navigator) || !fence) return;
+    if (!fence) return;
+    if (!("geolocation" in navigator)) {
+      setFixProblem("This browser cannot report a location, so the distance cannot be shown.");
+      return;
+    }
     const id = navigator.geolocation.watchPosition(
-      (position) =>
+      (position) => {
+        setFixProblem(null);
         setFix({
           accuracy: position.coords.accuracy,
           distance: haversineMetres(
             { lat: position.coords.latitude, lng: position.coords.longitude },
             { lat: fence.lat, lng: fence.lng },
           ),
-        }),
-      // A denied or unavailable fix leaves the card in its "Locating…" state, which is
-      // honest: we do not know where they are. Punching still reports the real error.
-      () => {},
+        });
+      },
+      (failure) => {
+        // 1 is PERMISSION_DENIED; 2 and 3 are "no fix" and "timed out", which a later
+        // reading may still cure. Punching still goes through the permission guard, which
+        // is where the way to the browser's switch is shown.
+        setFixProblem(
+          failure.code === 1
+            ? "Location is blocked for this site. Allow it in your browser settings, or press CHECK IN for the steps."
+            : "Your phone cannot get a location fix right now. It keeps trying.",
+        );
+      },
       { enableHighAccuracy: true, maximumAge: 30_000 },
     );
     return () => navigator.geolocation.clearWatch(id);
@@ -320,10 +357,20 @@ export default function EmployeeLivePage() {
      *
      * When the rule is off, `guard` calls straight through and none of this runs.
      */
-    let result!: {
-      geofence: { flagged: boolean; distance: number | null };
-      identified: { name: string; similarity: number } | null;
-    };
+    /*
+     * Filled in by the callback below — and ONLY by it. Two paths resolve the guard
+     * without ever running it: a face rule with nothing enrolled yet (the gate explains
+     * and sends them to their profile), and a scan the server refused (the scanner shows
+     * the verdict and settles). Both used to fall through to the code after the guard,
+     * which read a result that did not exist and threw a second, generic error dialog on
+     * top of the one that had already explained everything.
+     */
+    const outcome: {
+      result: {
+        geofence: { flagged: boolean; distance: number | null };
+        identified: { name: string; similarity: number } | null;
+      } | null;
+    } = { result: null };
 
     /** True when the punch went to the device's queue instead of to the server. */
     let queuedOffline = false;
@@ -362,7 +409,7 @@ export default function EmployeeLivePage() {
       const photoKey = photo ? await uploadPunchPhoto(photo) : null;
 
       try {
-        result = await authedFetch<{
+        outcome.result = await authedFetch<{
           geofence: { flagged: boolean; distance: number | null };
           identified: { name: string; similarity: number } | null;
         }>(`/attendance/check-${direction}`, {
@@ -415,13 +462,18 @@ export default function EmployeeLivePage() {
         queuedOffline = true;
         // Nothing was measured server-side, so nothing is claimed. The card reads this
         // for its banner and shows the queued message below instead of a distance.
-        result = { geofence: { flagged: false, distance: null }, identified: null };
+        outcome.result = { geofence: { flagged: false, distance: null }, identified: null };
       }
 
       // Handed back so the scanner's result can name the person attendance was
       // actually recorded against, rather than assuming it was whoever is signed in.
-      return { identified: result.identified };
+      return { identified: outcome.result.identified };
     });
+
+    // The guard resolved without a punch — see `outcome`. Whatever happened has been
+    // shown already; there is nothing here to add to it.
+    const result = outcome.result;
+    if (!result) return;
 
     setFix({
       distance: result.geofence.distance,
@@ -439,12 +491,18 @@ export default function EmployeeLivePage() {
      */
     setNotice(
       queuedOffline
-        ? "Saved on this phone — no connection right now. It will be sent automatically when you are back online. You do not need to punch again."
+        ? {
+            tone: "ok",
+            text: "Saved on this phone — no connection right now. It will be sent automatically when you are back online. You do not need to punch again.",
+          }
         : // Recorded-but-flagged is NOT an error and must not read as one: the punch is
           // saved. Saying so plainly beats letting someone punch again because they think
           // it failed.
           result.geofence.flagged
-          ? `Recorded, but you were about ${result.geofence.distance} m from the office. Your employer will see that.`
+          ? {
+              tone: "warn",
+              text: `Recorded, but you were about ${result.geofence.distance} m from the office. Your employer will see that.`,
+            }
           : null,
     );
 
@@ -453,20 +511,38 @@ export default function EmployeeLivePage() {
     if (!queuedOffline) reload();
   }
 
+  /*
+   * NOTHING IS CLAIMED BEFORE THE DAY IS KNOWN. Without this the card rendered "Not
+   * started" with CHECK IN live for as long as the first request took — on a slow
+   * connection, long enough for somebody who checked in at nine to press it again. The
+   * skeleton is the card's own height, so the page does not reshape when the answer lands.
+   */
+  if (loading && !data) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-64 w-full rounded-card" />
+        <Skeleton className="h-40 w-full rounded-card" />
+        <span role="status" className="sr-only">
+          Loading your day…
+        </span>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      {error && (
-        <p role="alert" className="text-body text-leave">
-          {error}
-        </p>
-      )}
+      {error && <ErrorNote message={error} onRetry={reload} retrying={loading} />}
 
       {notice && (
         <p
           role="status"
-          className="border-l-4 border-warn bg-warn-soft/18 px-4 py-3 text-body text-warn"
+          className={`border-l-4 px-4 py-3 text-body ${
+            notice.tone === "ok"
+              ? "border-present bg-present-soft/18 text-present"
+              : "border-warn bg-warn-soft/18 text-warn"
+          }`}
         >
-          {notice}
+          {notice.text}
         </p>
       )}
 
@@ -611,6 +687,8 @@ export default function EmployeeLivePage() {
           radiusMetres={fence.radiusM}
           distanceMetres={fix.distance}
           accuracyMetres={fix.accuracy}
+          strict={fence.strict}
+          unavailable={fixProblem}
         />
       )}
 
@@ -629,10 +707,13 @@ export default function EmployeeLivePage() {
 
       <LeaveDrawer
         open={leaveOpen}
+        // The company's today, not this phone's: between midnight and 05:30 IST a
+        // browser's UTC date is still yesterday.
+        today={data?.today ?? new Date().toISOString().slice(0, 10)}
         onClose={() => setLeaveOpen(false)}
         onSent={() => {
           setLeaveOpen(false);
-          setNotice("Leave requested. Your employer will decide.");
+          setNotice({ tone: "ok", text: "Leave requested. Your employer will decide." });
         }}
       />
     </div>
@@ -709,14 +790,16 @@ function TodayReason({
 
 function LeaveDrawer({
   open,
+  today,
   onClose,
   onSent,
 }: {
   open: boolean;
+  /** The company's local date, from the server. */
+  today: string;
   onClose: () => void;
   onSent: () => void;
 }) {
-  const today = new Date().toISOString().slice(0, 10);
   const [fromDate, setFromDate] = useState(today);
   const [toDate, setToDate] = useState(today);
   const [leaveType, setLeaveType] = useState<"paid" | "unpaid" | "sick">(
@@ -741,8 +824,8 @@ function LeaveDrawer({
     setSending(false);
   };
 
-  const field =
-    "h-11 w-full border border-line bg-raised px-3 text-body text-ink";
+  // The product's one field skin, hover and focus ring included.
+  const field = CONTROL;
 
   return (
     <Drawer

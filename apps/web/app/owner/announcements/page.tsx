@@ -4,12 +4,13 @@ import { useCallback, useEffect, useState } from 'react';
 import type { AnnouncementAudience } from '@liveattendance/shared';
 import { Drawer } from '../../../components/ui/Drawer';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
-import { Button } from '../../../components/ui/primitives';
+import { Button, ListSkeleton, ErrorNote } from '../../../components/ui/primitives';
 import { DeviceAlerts } from '../../../components/console/DeviceAlerts';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, useApi } from '../../../lib/useApi';
 import { useLiveReload } from '../../../lib/live';
 import { formatDate, formatDateTime } from '../../../lib/dates';
+import { CONTROL_BARE, CONTROL_AREA } from '../../../components/ui/Form';
 
 /**
  * §8 Announcements — the noticeboard, and who has read what.
@@ -73,19 +74,22 @@ export default function AnnouncementsPage() {
   /** Which notice's readers are open. Separate state from the list — see ReadersDrawer. */
   const [inspecting, setInspecting] = useState<Announcement | null>(null);
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
-  if (error)
-    return (
-      <p role="alert" className="text-body text-leave">
-        {error}
-      </p>
-    );
+  if (loading && !data) return <ListSkeleton rows={4} label="Loading…" />;
+  // Only the first load has nothing to fall back on; a refetch that fails keeps what is
+  // on screen and is reported above it.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
 
   const announcements = data?.announcements ?? [];
 
   return (
     <div className="space-y-6">
-      <header className="flex justify-end">
+      {/* A line about what this screen is, beside the one action — the header used to be
+          an empty strip with a button at its far end. */}
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-body text-ink3">
+          Notices to your staff. An urgent one takes the strip across the top of every
+          screen until each person marks it read.
+        </p>
         <Button onClick={() => setEditing('new')}>Write a notification</Button>
       </header>
 
@@ -311,6 +315,16 @@ function NoticeDrawer({
   const [startsOn, setStartsOn] = useState(existing?.startsOn ?? '');
   const [endsOn, setEndsOn] = useState(existing?.endsOn ?? '');
   const [saving, setSaving] = useState(false);
+  /**
+   * Whether the names on an existing "chosen" notice have been read back yet.
+   *
+   * Save is held until they have. The read is asynchronous, and a quick Save before it
+   * landed sent `recipientIds: []` — which silently emptied the audience of the notice
+   * being edited, with nothing on screen to say so.
+   */
+  const [audienceReady, setAudienceReady] = useState(
+    !existing || existing.audience !== 'chosen',
+  );
   const alert = useAlert();
 
   /*
@@ -323,15 +337,19 @@ function NoticeDrawer({
     let cancelled = false;
     void authedFetch<{ readers: Reader[] }>(`/owner/announcements/${existing.id}/readers`)
       .then((found) => {
-        if (!cancelled) setChosen(new Set(found.readers.map((r) => r.id)));
+        if (cancelled) return;
+        setChosen(new Set(found.readers.map((r) => r.id)));
+        setAudienceReady(true);
       })
-      .catch(() => {
-        /* The picker opens empty and the owner re-chooses; the save is all-or-nothing. */
+      .catch((err: unknown) => {
+        // Said, not swallowed: the picker opens empty and Save stays held, so the owner
+        // knows to re-choose rather than discovering an emptied audience later.
+        if (!cancelled) alert.showError(err);
       });
     return () => {
       cancelled = true;
     };
-  }, [existing]);
+  }, [existing, alert]);
 
   const toggle = (id: string) =>
     setChosen((current) => {
@@ -403,7 +421,7 @@ function NoticeDrawer({
     setSaving(false);
   }, [alert, existing, onSaved]);
 
-  const field = 'h-11 w-full border border-line bg-raised px-3 text-body text-ink';
+  const field = CONTROL_BARE;
 
   return (
     <Drawer
@@ -430,8 +448,16 @@ function NoticeDrawer({
             type="submit"
             form="notice-form"
             className="flex-1"
-            disabled={saving || title.trim().length < 3 || body.trim().length < 3}
-            disabledReason={saving ? 'Saving…' : 'A notification needs a title and a message.'}
+            disabled={
+              saving || !audienceReady || title.trim().length < 3 || body.trim().length < 3
+            }
+            disabledReason={
+              saving
+                ? 'Saving…'
+                : !audienceReady
+                  ? 'Reading who this notice was sent to, so the list is not emptied by mistake.'
+                  : 'A notification needs a title and a message.'
+            }
           >
             {saving ? 'Saving…' : existing ? 'Save' : 'Post it'}
           </Button>
@@ -463,7 +489,7 @@ function NoticeDrawer({
               value={body}
               onChange={(event) => setBody(event.target.value)}
               placeholder="The building has a power shutdown all day. Work from home and mark your attendance as usual."
-              className="w-full border border-line bg-raised px-3 py-2 text-body text-ink"
+              className={CONTROL_AREA}
             />
           </label>
 

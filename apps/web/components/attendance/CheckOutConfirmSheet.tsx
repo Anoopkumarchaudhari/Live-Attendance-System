@@ -16,17 +16,30 @@ export function CheckOutConfirmSheet({
   open,
   workedMinutes,
   firstIn,
+  timezone = null,
   onConfirm,
   onCancel,
 }: {
   open: boolean;
   workedMinutes: number;
   firstIn: Date | null;
+  /**
+   * The company's zone. The check-in time was formatted in the DEVICE's zone, so a
+   * phone set to another country showed a different time here than on the attendance
+   * table a tap away — the one pair of numbers somebody checks against each other.
+   */
+  timezone?: string | null | undefined;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
   const h = Math.floor(Math.max(0, workedMinutes) / 60);
   const m = Math.max(0, workedMinutes) % 60;
+  const clock = new Intl.DateTimeFormat("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+    ...(timezone ? { timeZone: timezone } : {}),
+  });
 
   return (
     <Drawer
@@ -58,14 +71,7 @@ export function CheckOutConfirmSheet({
         {firstIn ? (
           <>
             You checked in at{" "}
-            <span className="tnum font-medium text-ink">
-              {new Intl.DateTimeFormat("en-US", {
-                hour: "2-digit",
-                minute: "2-digit",
-                hour12: true,
-              }).format(firstIn)}
-            </span>
-            .{" "}
+            <span className="tnum font-medium text-ink">{clock.format(firstIn)}</span>.{" "}
           </>
         ) : null}
         Checking out records{" "}
@@ -74,9 +80,15 @@ export function CheckOutConfirmSheet({
         </span>{" "}
         of work for today.
       </p>
+      {/*
+       * THE SAME RULE THE CARD ENFORCES, said before the tap rather than after it. This
+       * line used to promise "you can check in again afterwards", which the state machine
+       * has never allowed — one check in and one check out per day — so the person who
+       * believed it found both buttons dead when they came back from lunch.
+       */}
       <p className="mt-3 text-label text-ink3">
-        You can check in again afterwards if you come back — the day adds up
-        across all your punches.
+        This ends your day. Attendance is one check in and one check out per day, so there
+        is no checking back in afterwards — if you are only stepping out, keep working.
       </p>
     </Drawer>
   );

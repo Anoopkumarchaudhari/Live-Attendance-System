@@ -1,6 +1,7 @@
 "use client";
 
 import { Dropdown } from "../ui/Dropdown";
+import { CONTROL } from "../ui/Form";
 
 /**
  * §8.3 — the period control that governs the whole dashboard.
@@ -138,9 +139,31 @@ const MODES = [
   { value: "custom" as const, label: "Custom", hint: "Any two dates, from and to." },
 ];
 
-const field =
-  "mt-1 block h-11 w-full border border-line bg-surface px-3 text-body text-ink";
+/*
+ * The same skin every other field in the product wears, hover and focus ring included.
+ * This file carried its own copy without either, so the one toolbar that holds a
+ * Dropdown beside a date box had two different ideas of what a field looks like.
+ */
+const field = `${CONTROL} block`;
 const labelText = "block font-mono text-label uppercase tracking-[0.08em] text-ink3";
+
+/**
+ * WHAT THE NATIVE CONTROLS PROMISE AND DO NOT ALWAYS KEEP.
+ *
+ * `<input type="month">` is a free text box on desktop Firefox and Safari, so "2026-13"
+ * and "Nov" are both expressible there, and `monthPeriod("Nov")` would send
+ * `from=Nov-01` to a server that can only refuse it. Each value is checked against the
+ * shape the control is supposed to guarantee before it becomes a period; anything else
+ * is ignored until it is finished being typed.
+ */
+const MONTH_VALUE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const DATE_VALUE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+export function isMonthValue(value: string): boolean {
+  return MONTH_VALUE.test(value);
+}
+export function isDateValue(value: string): boolean {
+  return DATE_VALUE.test(value);
+}
 
 export function PeriodFilter({
   period,
@@ -204,7 +227,7 @@ export function PeriodFilter({
             type="date"
             value={period.from}
             onChange={(event) => {
-              if (event.target.value) onChange(dayPeriod(event.target.value));
+              if (isDateValue(event.target.value)) onChange(dayPeriod(event.target.value));
             }}
             className={field}
           />
@@ -219,7 +242,7 @@ export function PeriodFilter({
             value={period.from.slice(0, 7)}
             max={today.slice(0, 7)}
             onChange={(event) => {
-              if (event.target.value) onChange(monthPeriod(event.target.value));
+              if (isMonthValue(event.target.value)) onChange(monthPeriod(event.target.value));
             }}
             className={field}
           />
@@ -264,7 +287,7 @@ export function PeriodFilter({
               value={period.from}
               max={period.to}
               onChange={(event) => {
-                if (event.target.value) {
+                if (isDateValue(event.target.value)) {
                   onChange({ ...period, from: event.target.value });
                 }
               }}
@@ -278,7 +301,7 @@ export function PeriodFilter({
               value={period.to}
               min={period.from}
               onChange={(event) => {
-                if (event.target.value) {
+                if (isDateValue(event.target.value)) {
                   onChange({ ...period, to: event.target.value });
                 }
               }}

@@ -9,6 +9,7 @@ import { BackButton } from '../../../../components/ui/BackButton';
 import { useAlert } from '../../../../components/ui/AlertDialog';
 import { AuthCard, Field, SubmitButton } from '../../../../components/ui/Form';
 import { OtpInput } from '../../../../components/ui/OtpInput';
+import { ResendCode } from '../../../../components/ui/ResendCode';
 
 /**
  * Sign-in for a delegate — an account that can read the owner console and change
@@ -92,6 +93,21 @@ export default function DelegateLoginPage() {
       >
         <form onSubmit={submitCode} className="space-y-5">
           <OtpInput value={code} onChange={setCode} />
+          <ResendCode
+            onResend={async () => {
+              try {
+                const result = await apiFetch<{ mfaToken: string }>('/auth/login/delegate', {
+                  method: 'POST',
+                  body: { email, password },
+                });
+                setMfaToken(result.mfaToken);
+                setCode('');
+              } catch (err) {
+                alert.showError(err);
+                throw err;
+              }
+            }}
+          />
           <SubmitButton pending={pending}>Sign in</SubmitButton>
         </form>
         <p className="text-label text-ink3">

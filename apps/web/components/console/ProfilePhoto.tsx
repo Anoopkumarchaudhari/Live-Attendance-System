@@ -6,6 +6,7 @@ import { authedFetch } from "../../lib/useApi";
 import { useLiveReload } from "../../lib/live";
 import { useAlert } from "../ui/AlertDialog";
 import type { CapturedFace } from "./FaceCaptureDialog";
+import { CONTROL_BARE } from "../ui/Form";
 
 /**
  * The profile photo — the face attendance is matched against.
@@ -271,7 +272,7 @@ export function ProfilePhoto({
               onChange={(event) => setReason(event.target.value)}
               maxLength={500}
               placeholder="New glasses, beard, the photo no longer matches…"
-              className="h-11 w-full border border-line bg-surface px-3 text-body text-ink placeholder:text-ink3"
+              className={CONTROL_BARE}
             />
           </label>
           <div className="mt-3 flex gap-2">

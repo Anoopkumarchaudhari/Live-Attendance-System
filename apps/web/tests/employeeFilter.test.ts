@@ -2,8 +2,28 @@ import { describe, expect, it } from 'vitest';
 import {
   chosenEmployees,
   describeEmployees,
+  filterEmployees,
   matchesEmployee,
 } from '../components/console/EmployeeFilter';
+
+describe('filterEmployees', () => {
+  const people = [
+    { id: '1', name: 'Jayant Bhola', employeeCode: 'EMP1000' },
+    { id: '2', name: 'Anoop Kumar', employeeCode: 'EMP1001' },
+    { id: '3', name: 'ram', employeeCode: null },
+  ];
+
+  it('matches on name or code, case-insensitively', () => {
+    expect(filterEmployees(people, 'anoop').map((p) => p.id)).toEqual(['2']);
+    expect(filterEmployees(people, 'emp10').map((p) => p.id)).toEqual(['1', '2']);
+    expect(filterEmployees(people, 'RAM').map((p) => p.id)).toEqual(['3']);
+  });
+
+  it('returns everybody for a blank query, and nobody for a miss', () => {
+    expect(filterEmployees(people, '   ')).toHaveLength(3);
+    expect(filterEmployees(people, 'zzz')).toHaveLength(0);
+  });
+});
 
 /**
  * The employee picker's pure parts.

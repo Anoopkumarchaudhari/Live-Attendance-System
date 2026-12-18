@@ -9,7 +9,15 @@ import {
   AttendanceTable,
   type AttendanceRow,
 } from "../../../components/attendance/AttendanceTable";
-import { Button, Card, KpiTile } from "../../../components/ui/primitives";
+import {
+  Button,
+  Card,
+  ErrorNote,
+  KpiSkeleton,
+  KpiTile,
+  ListSkeleton,
+  Skeleton,
+} from "../../../components/ui/primitives";
 import {
   authedFetch,
   currentUserId,
@@ -84,7 +92,7 @@ function asLiveStatus(v: string | undefined): LiveStatus | null {
 }
 
 export default function LivePage() {
-  const { data, error, reload } = useApi<Payload>("/owner/attendance");
+  const { data, error, loading, reload } = useApi<Payload>("/owner/attendance");
   /**
    * The owner's own id, so their punch card shows THEIR day out of a roster that
    * contains everyone's. Without it the card would reset to "Not started" on every
@@ -118,9 +126,13 @@ export default function LivePage() {
   /** The card scanner (0040), over this page so the roster is there when it closes. */
   const [scanning, setScanning] = useState(false);
 
-  // §8.6: the live table refreshes every 30 seconds.
+  // §8.6: the live table refreshes every 30 seconds — while somebody is looking at it.
+  // A tab left open behind another one re-downloaded the whole roster twice a minute
+  // for nothing; it catches up on the first tick after it is shown again.
   useEffect(() => {
-    const timer = setInterval(reload, 30_000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") reload();
+    }, 30_000);
     return () => clearInterval(timer);
   }, [reload]);
   // And the moment a scan lands — on this device or another one at a second gate.
@@ -250,13 +262,29 @@ export default function LivePage() {
       : `${overnight.workDate},`;
   })();
 
+  /*
+   * NOTHING IS CLAIMED BEFORE THE ROSTER IS KNOWN. Until the first response this page
+   * rendered four zeros, "Nobody has punched in yet today" and a punch card reading
+   * "Not started" — a complete, confident, wrong answer on the one screen an owner opens
+   * to see who is in. The skeleton holds the same shapes at the same heights.
+   */
+  if (loading && !data) {
+    return (
+      <div className="space-y-6">
+        <Skeleton className="h-64 w-full rounded-card" />
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-px lg:overflow-hidden lg:rounded-card lg:border lg:border-line lg:bg-line/60">
+          {[0, 1, 2, 3].map((i) => (
+            <KpiSkeleton key={i} />
+          ))}
+        </div>
+        <ListSkeleton rows={4} label="Loading today's attendance…" />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      {error && (
-        <p role="alert" className="text-body text-leave">
-          {error}
-        </p>
-      )}
+      {error && <ErrorNote message={error} onRetry={reload} retrying={loading} />}
 
       {/* Shown for the moment before the redirect, so the page change is explained
           rather than just happening. */}
@@ -314,8 +342,14 @@ export default function LivePage() {
       <ul className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-px lg:overflow-hidden lg:rounded-card lg:border lg:border-line lg:bg-line/60">
         {(
           [
+            /*
+             * "CAME IN", not "Present": the first tile counts everybody who punched,
+             * half days included, and the second counts the half days again. Labelled
+             * "Present" the two read as double-counting; named for what it is — who has
+             * turned up — the overlap is the point rather than a mistake.
+             */
             [
-              "Present",
+              "Came in",
               count(
                 (r) => r.dayStatus === "present" || r.dayStatus === "half_day",
               ),
@@ -326,7 +360,14 @@ export default function LivePage() {
           ] as const
         ).map(([label, value]) => (
           <li key={label}>
-            <KpiTile label={label} value={value} />
+            <KpiTile
+              label={label}
+              value={value}
+              // The denominator, so "3" is legible as three of forty rather than three.
+              {...(todayRows.length > 0
+                ? { delta: undefined, hint: `of ${todayRows.length}` }
+                : {})}
+            />
           </li>
         ))}
       </ul>

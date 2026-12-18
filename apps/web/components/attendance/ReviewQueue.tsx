@@ -16,6 +16,7 @@ import { authedFetch, formatTime } from "../../lib/useApi";
  */
 import { formatDate, instantFromLocalTime, weekdayName } from "../../lib/dates";
 import type { AttendanceRow } from "./AttendanceTable";
+import { CONTROL } from "../ui/Form";
 
 /**
  * §8.8 — the days that are waiting on the owner.
@@ -406,7 +407,7 @@ function WorkedUntilDrawer({
             value={time}
             onChange={(event) => setTime(event.target.value)}
             required
-            className="mt-1.5 h-11 w-full border border-line bg-raised px-3 text-body text-ink"
+            className={CONTROL}
           />
         </label>
 

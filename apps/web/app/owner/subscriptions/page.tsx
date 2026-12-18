@@ -15,8 +15,8 @@ import {
 } from '@liveattendance/shared';
 import { Drawer } from '../../../components/ui/Drawer';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
-import { Button } from '../../../components/ui/primitives';
-import { Field, Select, Textarea } from '../../../components/ui/Form';
+import { Button, ListSkeleton, ErrorNote } from '../../../components/ui/primitives';
+import { Field, Select, Textarea, CONTROL_BARE } from '../../../components/ui/Form';
 import { Segmented } from '../../../components/ui/Segmented';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, invalidate, useApi } from '../../../lib/useApi';
@@ -191,19 +191,18 @@ export default function SubscriptionsPage() {
   }, [reload]);
 
   if (loading && !data) {
-    return <p className="text-body text-ink3">Loading…</p>;
+    return <ListSkeleton rows={4} label="Loading…" />;
   }
-  if (error) {
-    return (
-      <p role="alert" className="text-body text-leave">
-        {error}
-      </p>
-    );
-  }
+  // Only the first load has nothing to fall back on; a refetch that fails keeps what is
+  // on screen and is reported above it.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
 
   return (
     <div className="space-y-6">
-      <header className="flex justify-end">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-body text-ink3">
+          What the company pays for, when each renews, and the sign-in for it.
+        </p>
         <Button onClick={() => setEditing('new')}>Add subscription</Button>
       </header>
 
@@ -212,12 +211,12 @@ export default function SubscriptionsPage() {
         <Tile
           label={`Due in ${SUBSCRIPTION_DUE_SOON_DAYS} days`}
           value={String(counts.due)}
-          tone={counts.due > 0 ? 'text-half' : undefined}
+          tone={counts.due > 0 ? 'warn' : undefined}
         />
         <Tile
           label="Expired"
           value={String(counts.expired)}
-          tone={counts.expired > 0 ? 'text-leave' : undefined}
+          tone={counts.expired > 0 ? 'danger' : undefined}
         />
         <Tile
           label="Yearly cost"
@@ -249,7 +248,7 @@ export default function SubscriptionsPage() {
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder="Search by name, provider, username…"
-            className="h-11 w-full border border-line bg-surface px-3 text-body text-ink placeholder:text-ink3"
+            className={CONTROL_BARE}
           />
         </label>
       </div>
@@ -303,28 +302,38 @@ export default function SubscriptionsPage() {
   );
 }
 
+/**
+ * The inks a tile may colour its figure in — a closed list, like CARD_TONES. "Pick a
+ * class per tile" is how a page ends up with a fourth red.
+ */
+const TILE_INK = {
+  neutral: 'text-ink',
+  warn: 'text-half',
+  danger: 'text-leave',
+} as const;
+
+/**
+ * The same skin as `KpiTile` — the console's named type scale rather than Tailwind's
+ * defaults, so these four match the tiles on Live, Requests and the dashboard.
+ */
 function Tile({
   label,
   value,
-  tone,
+  tone = 'neutral',
   note,
   small = false,
 }: {
   label: string;
   value: string;
-  tone?: string | undefined;
+  tone?: keyof typeof TILE_INK | undefined;
   /** A line of small print under the figure — what it leaves out. */
   note?: string | undefined;
   small?: boolean;
 }) {
   return (
-    <div className="rounded-card border border-line bg-surface p-4">
+    <div className="min-h-[96px] rounded-card border border-line/60 bg-surface p-4 shadow-card lg:shadow-none">
       <dt className="font-mono text-label uppercase tracking-[0.08em] text-ink3">{label}</dt>
-      <dd
-        className={`tnum mt-1 font-display font-bold ${small ? 'text-lg' : 'text-3xl'} ${
-          tone ?? 'text-ink'
-        }`}
-      >
+      <dd className={`tnum mt-2 ${small ? 'text-h1 font-semibold' : 'text-kpi'} ${TILE_INK[tone]}`}>
         {value}
       </dd>
       {note && <dd className="mt-1 text-label text-ink3">{note}</dd>}

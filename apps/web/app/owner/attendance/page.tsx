@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AttendanceTable,
   type AttendanceRow,
@@ -33,6 +33,7 @@ import type { DayStatus } from "@liveattendance/shared";
 import {
   Button,
   DAY_STATUS_LABEL,
+  ErrorNote,
   StatusChip,
 } from "../../../components/ui/primitives";
 import { useAlert } from "../../../components/ui/AlertDialog";
@@ -63,6 +64,7 @@ import {
   type GroupBy,
 } from "../../../lib/attendanceGroups";
 import { formatDate, weekdayName } from "../../../lib/dates";
+import { CONTROL_AREA } from "../../../components/ui/Form";
 
 /**
  * §8.5 — the attendance table.
@@ -179,7 +181,11 @@ export default function AttendancePage() {
    * counted: it arranges rows, it does not remove any.
    */
   const activeFilters =
-    (employeeIds.size > 0 ? 1 : 0) + (statuses.size > 0 ? 1 : 0);
+    (employeeIds.size > 0 ? 1 : 0) +
+    (statuses.size > 0 ? 1 : 0) +
+    // Overtime narrows rows too, and was the one filter the count left out — so a
+    // folded panel with only it ticked hid rows while the button said nothing was.
+    (overtimeOnly ? 1 : 0);
 
   /** Which day's status is being corrected. */
   const [correcting, setCorrecting] = useState<AttendanceRow | null>(null);
@@ -334,14 +340,25 @@ export default function AttendancePage() {
     };
   }, [sheet]);
 
+  /**
+   * Which opening of the eye the fetch in flight belongs to.
+   *
+   * Closing the dialog while the evidence was still loading used to be undone a moment
+   * later: the fetch landed, `setEvidence` ran, and the dialog reopened by itself on a
+   * day the owner had just dismissed. The token is bumped on every open AND every close,
+   * so an answer that arrives for an earlier opening is dropped.
+   */
+  const inspectToken = useRef(0);
   const inspect = useCallback(
     (row: AttendanceRow) => {
+      const token = ++inspectToken.current;
       setInspecting(row);
       setEvidence(null);
       void (async () => {
         const found = await alert.run(() =>
           authedFetch<DayEvidence>(`/owner/attendance/${row.id}/evidence`),
         );
+        if (token !== inspectToken.current) return;
         /*
          * `run` resolves to undefined when it caught something, and it has already
          * reported it. Closing on that is what stops a failed fetch leaving a drawer
@@ -366,12 +383,10 @@ export default function AttendancePage() {
       </div>
     );
   }
-  if (error)
-    return (
-      <p role="alert" className="text-body text-leave">
-        {error}
-      </p>
-    );
+  // Only the first load has nothing to fall back on. A later failure keeps the table and
+  // the filters on screen — the filters are how the owner recovers — and is reported
+  // above them instead (see the note inside the page).
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
   /**
@@ -437,6 +452,8 @@ export default function AttendancePage() {
      * simply never got the wrapper.
      */
     <div className="space-y-6 print:hidden">
+      {/* A refetch that failed, above a table that is still here — see ErrorNote. */}
+      {error && <ErrorNote message={error} onRetry={reload} retrying={loading} />}
       {/*
         NO HEADING AND NO LEAD LINE. The page used to open with its own name and a
         sentence giving the span and the correction window; the filters are the first
@@ -605,8 +622,8 @@ export default function AttendancePage() {
             : shown.from === shown.to
               ? shown.from === data.today
                 ? "Nobody has been recorded yet today."
-                : `Nothing was recorded on ${shown.from}.`
-              : `Nothing was recorded between ${shown.from} and ${shown.to}.`
+                : `Nothing was recorded on ${formatDate(shown.from)}.`
+              : `Nothing was recorded between ${formatDate(shown.from)} and ${formatDate(shown.to)}.`
         }
       />
 
@@ -614,6 +631,7 @@ export default function AttendancePage() {
         evidence={evidence}
         loading={inspecting !== null && evidence === null}
         onClose={() => {
+          inspectToken.current += 1;
           setInspecting(null);
           // Signed URLs expire in five minutes; holding them past the close would only
           // mean the next open showed broken images.
@@ -767,7 +785,9 @@ function ReasonDrawer({
         >
           <p className="tnum text-body text-ink2">
             {formatDate(row.workDate)} · {weekdayName(row.workDate)} ·{" "}
-            {row.dayStatus.replace("_", " ")}
+            {/* The same words the chip beside the row uses — "Week off", "Half day" —
+                not the database value with its underscore swapped for a space. */}
+            {DAY_STATUS_LABEL[row.dayStatus as DayStatus] ?? row.dayStatus}
           </p>
 
           <label className="block">
@@ -785,7 +805,7 @@ function ReasonDrawer({
               value={text}
               onChange={(event) => setText(event.target.value)}
               placeholder="Why was this day a half day, an absence or a leave?"
-              className="w-full border border-line bg-raised px-3 py-2 text-body text-ink"
+              className={CONTROL_AREA}
             />
             <span className="mt-1 block text-label text-ink3">
               Visible to the employee, and printed on the payroll register beside this
@@ -1001,7 +1021,7 @@ function CorrectDrawer({
               value={reason}
               onChange={(event) => setReason(event.target.value)}
               placeholder="Why is this day being corrected?"
-              className="w-full border border-line bg-raised px-3 py-2 text-body text-ink"
+              className={CONTROL_AREA}
             />
             <span className="mt-1 block text-label text-ink3">
               Required, permanent, and visible to the employee.

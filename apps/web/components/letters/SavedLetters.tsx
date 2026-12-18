@@ -19,6 +19,7 @@ import { LetterPrintPage } from './LetterPrintPage';
 import { SavedLetterEditor } from './SavedLetterEditor';
 import { ScaledLetter } from './ScaledLetter';
 import { printLetter } from './printLetter';
+import { ListSkeleton } from '../ui/primitives';
 
 /**
  * "Saved offer letter" — the letters this company has issued, to look at and print again.
@@ -71,7 +72,7 @@ export function SavedLetters({
   const [removing, setRemoving] = useState<SavedLetterSummary | null>(null);
   const [busy, setBusy] = useState(false);
 
-  if (list.loading && !list.data) return <p className="text-body text-ink3">Loading…</p>;
+  if (list.loading && !list.data) return <ListSkeleton rows={4} label="Loading…" />;
   if (list.error) return <p className="text-body text-leave">{list.error}</p>;
 
   const letters = list.data?.letters ?? [];

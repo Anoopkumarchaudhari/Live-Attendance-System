@@ -5,6 +5,7 @@ import { useAlert } from '../ui/AlertDialog';
 import { authedFetch, formatTime } from '../../lib/useApi';
 // 12-hour for anything displayed — see the note in ReviewQueue.
 import { formatDate, instantFromLocalTime, weekdayName } from '../../lib/dates';
+import { CONTROL } from '../ui/Form';
 
 /**
  * "WHAT TIME DID YOU LEAVE?" — the employee's half of the unfinished day.
@@ -127,7 +128,7 @@ export function CheckoutClaimPrompt({
           onChange={(event) => setNote(event.target.value)}
           maxLength={300}
           placeholder="Stayed to finish the stock count"
-          className="mt-1.5 h-11 w-full border border-line bg-raised px-3 text-body text-ink"
+          className={CONTROL}
         />
       </label>
 

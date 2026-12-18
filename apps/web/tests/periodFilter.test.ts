@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   dayPeriod,
+  isDateValue,
+  isMonthValue,
   isQueryablePeriod,
   monthPeriod,
   periodOf,
@@ -8,6 +10,30 @@ import {
   todayPeriod,
   yearPeriod,
 } from '../components/console/PeriodFilter';
+
+/**
+ * The native month and date controls promise a shape and, on desktop Firefox and
+ * Safari, do not keep it: `type="month"` is a free text box there. These are the checks
+ * that stand between a half-typed "2026-1" and a request the server can only refuse.
+ */
+describe('isMonthValue / isDateValue', () => {
+  it('accepts what the controls are supposed to produce', () => {
+    expect(isMonthValue('2026-11')).toBe(true);
+    expect(isMonthValue('2026-01')).toBe(true);
+    expect(isDateValue('2026-11-26')).toBe(true);
+    expect(isDateValue('2026-02-29')).toBe(true);
+  });
+
+  it('refuses the shapes a free text box produces', () => {
+    expect(isMonthValue('2026-13')).toBe(false);
+    expect(isMonthValue('Nov')).toBe(false);
+    expect(isMonthValue('2026-1')).toBe(false);
+    expect(isMonthValue('')).toBe(false);
+    expect(isDateValue('2026-11-32')).toBe(false);
+    expect(isDateValue('26-11-2026')).toBe(false);
+    expect(isDateValue('2026-11')).toBe(false);
+  });
+});
 
 /**
  * `periodOf` is the inverse of the four period constructors, and it is what lets the

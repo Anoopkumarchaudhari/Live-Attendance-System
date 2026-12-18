@@ -9,7 +9,7 @@ import {
 } from '@liveattendance/shared';
 import { authedFetch, useApi } from '../../../lib/useApi';
 import { formatDate, formatDateTime } from '../../../lib/dates';
-import { Card } from '../../../components/ui/primitives';
+import { Card, ErrorNote, ListSkeleton } from '../../../components/ui/primitives';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { Field, FieldRow, Select } from '../../../components/ui/Form';
 import { EnterGroup, EnterItem, SwapText } from '../../../components/motion/Enter';
@@ -61,6 +61,101 @@ interface AuditEntry {
   at: string;
 }
 
+/** How many change-history rows show before "Show more". */
+const HISTORY_STEP = 10;
+
+/**
+ * The audit log's action keys, in words. `rules.update` is a developer's name for what
+ * happened; "Rules changed" is the owner's. Anything not listed falls back to the key
+ * with its dots and underscores turned into spaces, so a new action is legible on the
+ * day it ships rather than blank.
+ */
+const ACTION_WORDS: Record<string, string> = {
+  'company.create': 'Company created',
+  'company.details.update': 'Company details changed',
+  'company.address.update': 'Address changed',
+  'company.logo.set': 'Logo set',
+  'company.logo.cleared': 'Logo removed',
+  'owner.profile.update': 'Your details changed',
+  'owner.email.change': 'Sign-in email changed',
+  'rules.update': 'Rules changed',
+  'rules.overrides.update': 'Rule groups changed',
+  'compensation.set': 'Pay record added',
+  'employee.approve': 'Staff approved',
+  'employee.reject': 'Join request rejected',
+  'employee.department': 'Department changed',
+  'employee.joining_date': 'Joining date changed',
+  'employee.activate': 'Staff reactivated',
+  'employee.deactivate': 'Staff deactivated',
+  'employee.delete': 'Staff removed',
+  'attendance.edit': 'Attendance times corrected',
+  'attendance.status_corrected': 'Attendance status corrected',
+  'attendance.reason.set': 'Day note written',
+  'attendance.reason.cleared': 'Day note removed',
+  'attendance.late_reason.set': 'Late reason given',
+  'attendance.resolve': 'Review decided',
+  'attendance.scan': 'Card scanned',
+  'attendance.checkout_asked': 'Asked when they left',
+  'attendance.checkout_claim_decided': 'Leaving time decided',
+  'announcement.create': 'Notification posted',
+  'announcement.update': 'Notification edited',
+  'announcement.delete': 'Notification removed',
+  'holiday.set': 'Holiday set',
+  'holiday.delete': 'Holiday removed',
+  'award.give': 'Award given',
+  'award.withdraw': 'Award withdrawn',
+  'delegate.create': 'Designate Owner added',
+  'delegate.update': 'Designate Owner changed',
+  'delegate.delete': 'Designate Owner removed',
+  'delegate.password': 'Designate Owner password set',
+  'face.replace': 'Photo replaced',
+  'letter.design.set': 'Letter design chosen',
+  'letter.signing.update': 'Signature or stamp changed',
+  'letter.saved.create': 'Letter saved',
+  'letter.saved.update': 'Saved letter edited',
+  'letter.saved.delete': 'Saved letter deleted',
+  'subscription.create': 'Subscription added',
+  'subscription.update': 'Subscription changed',
+  'subscription.delete': 'Subscription removed',
+  'subscription.renew': 'Subscription renewed',
+  'subscription.password.view': 'Subscription password viewed',
+};
+
+function describeAction(action: string): string {
+  const known = ACTION_WORDS[action];
+  if (known) return known;
+  const words = action.replace(/[._]+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** `empIdPrefix` → "Emp id prefix": a field name an owner can at least read. */
+function describeField(field: string): string {
+  const spaced = field
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/[._]+/g, ' ')
+    .toLowerCase();
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+/**
+ * A logged value, as text. Objects used to print as "[object Object]" — the whole of a
+ * geofence change, say, read as nothing at all.
+ */
+function describeValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '—';
+  if (typeof value === 'boolean') return value ? 'yes' : 'no';
+  if (typeof value === 'number' || typeof value === 'string') return String(value);
+  if (Array.isArray(value)) {
+    return value.length === 0 ? 'none' : value.map(describeValue).join(', ');
+  }
+  if (typeof value === 'object') {
+    return Object.entries(value as Record<string, unknown>)
+      .map(([key, inner]) => `${describeField(key)}: ${describeValue(inner)}`)
+      .join(' · ');
+  }
+  return String(value);
+}
+
 export default function ProfilePage() {
   const profile = useApi<Profile>('/owner/profile');
   const audit = useApi<{ entries: AuditEntry[] }>('/owner/audit?limit=50');
@@ -68,9 +163,17 @@ export default function ProfilePage() {
   // a user of this company like any other, so there is no second mechanism for it.
   const me = useApi<{ user: { name: string; photoUrl: string | null } }>('/me/profile');
   const [copied, setCopied] = useState(false);
+  /** How many change-history rows are unfolded. */
+  const [historyShown, setHistoryShown] = useState(HISTORY_STEP);
 
-  if (profile.loading && !profile.data) return <p className="text-body text-ink3">Loading…</p>;
-  if (profile.error) return <p className="text-body text-leave">{profile.error}</p>;
+  if (profile.loading && !profile.data) {
+    return <ListSkeleton rows={3} rowClassName="h-40" label="Loading your profile…" />;
+  }
+  if (profile.error && !profile.data) {
+    return (
+      <ErrorNote message={profile.error} onRetry={profile.reload} retrying={profile.loading} />
+    );
+  }
   if (!profile.data) return null;
 
   const { company, owner } = profile.data;
@@ -104,7 +207,20 @@ export default function ProfilePage() {
           <button
             type="button"
             onClick={() => {
-              void navigator.clipboard.writeText(company.companyCode).then(() => setCopied(true));
+              /*
+               * `.catch`, because the clipboard refuses on an http office LAN and in some
+               * in-app browsers — and an unhandled rejection here surfaced as a "Something
+               * went wrong" dialog over a Copy button. The code is `select-all` beside it,
+               * so the fallback is a long-press. "Copied" resets after a moment so a second
+               * press is confirmed too.
+               */
+              void navigator.clipboard
+                .writeText(company.companyCode)
+                .then(() => {
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 2000);
+                })
+                .catch(() => {});
             }}
             className="btn btn-secondary btn-sm"
           >
@@ -149,11 +265,18 @@ export default function ProfilePage() {
           including by us.
         </p>
 
+        {audit.loading && !audit.data && (
+          <ListSkeleton rows={3} className="mt-4" rowClassName="h-12" label="Loading the change history…" />
+        )}
+        {audit.error && (
+          <ErrorNote className="mt-4" message={audit.error} onRetry={audit.reload} />
+        )}
+
         <ul className="mt-4 divide-y divide-line">
-          {(audit.data?.entries ?? []).map((entry) => (
+          {(audit.data?.entries ?? []).slice(0, historyShown).map((entry) => (
             <li key={entry.id} className="py-3 text-body">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <span className="font-medium text-ink">{entry.action}</span>
+                <span className="font-medium text-ink">{describeAction(entry.action)}</span>
                 <span className="text-label text-ink3">
                   {formatDateTime(entry.at)} · {entry.actorName ?? 'system'}
                 </span>
@@ -161,18 +284,18 @@ export default function ProfilePage() {
               {entry.after && Object.keys(entry.after).length > 0 && (
                 <dl className="mt-1 space-y-0.5 text-label text-ink3">
                   {Object.entries(entry.after).map(([field, value]) => (
-                    <div key={field} className="flex gap-2">
-                      <dt className="text-ink3">{field}</dt>
-                      <dd>
+                    <div key={field} className="flex flex-wrap gap-x-2">
+                      <dt className="text-ink3">{describeField(field)}</dt>
+                      <dd className="min-w-0 break-words">
                         {entry.before && field in entry.before ? (
                           <>
                             <span className="line-through opacity-60">
-                              {String(entry.before[field] ?? '—')}
+                              {describeValue(entry.before[field])}
                             </span>{' '}
-                            → {String(value ?? '—')}
+                            → {describeValue(value)}
                           </>
                         ) : (
-                          String(value ?? '—')
+                          describeValue(value)
                         )}
                       </dd>
                     </div>
@@ -182,6 +305,21 @@ export default function ProfilePage() {
             </li>
           ))}
         </ul>
+
+        {/*
+         * FOLDED AT TEN. The log is permanent and grows with every rule change, award
+         * and password reveal; drawn in full it ran to several screens under the
+         * profile, which is a page somebody opens to copy the company code.
+         */}
+        {(audit.data?.entries.length ?? 0) > historyShown && (
+          <button
+            type="button"
+            onClick={() => setHistoryShown((n) => n + HISTORY_STEP)}
+            className="btn btn-secondary btn-sm mt-4"
+          >
+            Show {Math.min(HISTORY_STEP, (audit.data?.entries.length ?? 0) - historyShown)} more
+          </button>
+        )}
 
         {audit.data?.entries.length === 0 && (
           <p className="mt-4 text-body text-ink3">Nothing has changed yet.</p>

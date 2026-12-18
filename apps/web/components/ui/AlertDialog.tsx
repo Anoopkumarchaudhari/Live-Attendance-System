@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { describeError, humanisePath, type PresentableError } from "../../lib/errors";
+import { modalKeyHandler, popModalLayer, pushModalLayer } from "../../lib/modalLayers";
 
 /**
  * The one place a failure is shown.
@@ -245,37 +246,16 @@ export function AlertProvider({ children }: { children: React.ReactNode }) {
 
     restoreTo.current = document.activeElement as HTMLElement | null;
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        dismiss();
-        return;
-      }
-      if (e.key !== "Tab" || !panel.current) return;
-
-      const focusable = panel.current.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (!first || !last) return;
-
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
+    // Escape, the Tab trap and the scroll lock, through the shared layer stack — so an
+    // error raised over an open sheet closes on Escape without taking the sheet with it.
+    const layer = pushModalLayer();
+    const onKey = modalKeyHandler(layer, () => panel.current, dismiss);
     document.addEventListener("keydown", onKey);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     const raf = requestAnimationFrame(() => panel.current?.focus());
 
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previousOverflow;
+      popModalLayer(layer);
       cancelAnimationFrame(raf);
       restoreTo.current?.focus();
     };

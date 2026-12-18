@@ -153,46 +153,91 @@ export function DaySheet({
                   {group.members.length}
                 </span>
               </h3>
-              <ul className="divide-y divide-line">
-                {group.members.map((member) => {
-                  const chip = chipFor(member, detail);
-                  return (
-                    <li key={member.id} className="flex items-center justify-between gap-4 py-2.5">
-                      <div className="min-w-0">
-                        <p className="truncate text-body font-medium text-ink">{member.name}</p>
-                        <p className="text-label text-ink3">
-                          {member.employeeCode ?? "—"}
-                          {member.department ? ` · ${member.department}` : ""}
-                        </p>
-                      </div>
-                      <div className="shrink-0 text-right">
-                        <span
-                          className={`inline-flex items-center gap-1.5 rounded-pill px-2 py-0.5 text-label font-medium ${chip.tone}`}
-                        >
-                          <span aria-hidden="true" className="font-semibold">
-                            {chip.letter}
-                          </span>
-                          {chip.label}
-                        </span>
-                        {(member.firstIn || (money && member.earned)) && (
-                          <p className="tnum mt-1 text-label text-ink3">
-                            {member.firstIn ? formatTime(member.firstIn, timezone) : ""}
-                            {member.lastOut ? ` → ${formatTime(member.lastOut, timezone)}` : ""}
-                            {money && member.earned
-                              ? `${member.firstIn ? " · " : ""}${formatMoney(member.earned)}`
-                              : ""}
-                          </p>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+              <MemberList
+                members={group.members}
+                detail={detail}
+                timezone={timezone}
+                money={money}
+              />
             </section>
           ))}
         </div>
       )}
     </div>
+  );
+}
+
+/** How many people a group lists before it folds; the rest unfold a page at a time. */
+const GROUP_PAGE = 50;
+
+/**
+ * One group's people, folded past fifty.
+ *
+ * The day endpoint returns every member of the company — the file's own header notes
+ * "a roster of a hundred thousand rows" — and this used to draw all of them. Nobody
+ * reads that far down; the heading already carries the count, and the button unfolds
+ * the list for whoever wants it.
+ */
+function MemberList({
+  members,
+  detail,
+  timezone,
+  money,
+}: {
+  members: DayDetail["members"];
+  detail: DayDetail;
+  timezone: string;
+  money: boolean;
+}) {
+  const [shown, setShown] = useState(GROUP_PAGE);
+  const visible = members.slice(0, shown);
+  return (
+    <>
+      <ul className="divide-y divide-line">
+        {visible.map((member) => {
+          const chip = chipFor(member, detail);
+          return (
+            <li key={member.id} className="flex items-center justify-between gap-4 py-2.5">
+              <div className="min-w-0">
+                <p className="truncate text-body font-medium text-ink">{member.name}</p>
+                <p className="text-label text-ink3">
+                  {member.employeeCode ?? "—"}
+                  {member.department ? ` · ${member.department}` : ""}
+                </p>
+              </div>
+              <div className="shrink-0 text-right">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-pill px-2 py-0.5 text-label font-medium ${chip.tone}`}
+                >
+                  <span aria-hidden="true" className="font-semibold">
+                    {chip.letter}
+                  </span>
+                  {chip.label}
+                </span>
+                {(member.firstIn || (money && member.earned)) && (
+                  <p className="tnum mt-1 text-label text-ink3">
+                    {member.firstIn ? formatTime(member.firstIn, timezone) : ""}
+                    {member.lastOut ? ` → ${formatTime(member.lastOut, timezone)}` : ""}
+                    {money && member.earned
+                      ? `${member.firstIn ? " · " : ""}${formatMoney(member.earned)}`
+                      : ""}
+                  </p>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {members.length > shown && (
+        <button
+          type="button"
+          onClick={() => setShown((n) => n + GROUP_PAGE)}
+          className="btn btn-secondary btn-sm mt-3"
+        >
+          Show {Math.min(GROUP_PAGE, members.length - shown)} more
+        </button>
+      )}
+    </>
   );
 }
 

@@ -2,6 +2,18 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { Chevron } from "../ui/Dropdown";
+import { CONTROL_BARE } from "../ui/Form";
+
+/**
+ * How many names the list draws before it asks to be narrowed.
+ *
+ * The roster behind this control is the WHOLE company, removed people included, and the
+ * product is built for companies of a hundred thousand. A list that long is not a
+ * control, and the browser agrees: it is a hundred thousand checkboxes in a panel with
+ * its scrollbar hidden. Sixty is more than fits a phone screen three times over; past
+ * it the search box is the way in, and the line at the foot says so.
+ */
+const VISIBLE_LIMIT = 60;
 
 /**
  * Whose rows to show — all of them, or any number of people's.
@@ -63,13 +75,22 @@ export function EmployeeFilter({
   loading?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  /** What is typed in the search box. Cleared when the list closes. */
+  const [query, setQuery] = useState("");
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const labelId = useId();
   const panelId = useId();
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setQuery("");
+      return;
+    }
+    // Straight into the search box: on a long roster typing is how the list is used,
+    // and a keyboard user otherwise had to Tab through "All" to reach it.
+    search.current?.focus();
 
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -106,6 +127,9 @@ export function EmployeeFilter({
    * names will not fit a field this wide, so it counts them and the list holds the rest.
    */
   const chosen = chosenEmployees(employees, selected);
+  const matches = filterEmployees(employees, query);
+  const visible = matches.slice(0, VISIBLE_LIMIT);
+  const hidden = matches.length - visible.length;
   const summary = loading
     ? "Loading…"
     : all
@@ -152,20 +176,39 @@ export function EmployeeFilter({
            * one that ran past the bottom of the page could not be scrolled to without
            * closing it.
            */
-          className="absolute left-0 z-50 mt-1 max-h-72 w-[min(18rem,calc(100vw-2rem))] overflow-y-auto rounded-card border border-line bg-surface shadow-lift"
+          className="absolute left-0 z-50 mt-1 max-h-80 w-[min(18rem,calc(100vw-2rem))] overflow-y-auto rounded-card border border-line bg-surface shadow-lift"
         >
+          {/* The search, pinned to the top of the list so it is there however far the
+              list has been scrolled. Only once the roster is long enough to need it:
+              a box over four names is furniture. */}
+          {employees.length > 8 && (
+            <div className="sticky top-0 border-b border-line bg-surface p-2">
+              <input
+                ref={search}
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search name or code"
+                aria-label="Search employees"
+                className={`${CONTROL_BARE} h-10`}
+              />
+            </div>
+          )}
+
           {/* `checked` and never unchecked by its own click, as on the day chips: All is
               the state of having narrowed nothing, so pressing it clears. */}
-          <label className={`${option} font-medium`}>
-            <input
-              type="checkbox"
-              checked={all}
-              onChange={() => onChange(new Set())}
-            />
-            All employees
-          </label>
+          {query === "" && (
+            <label className={`${option} font-medium`}>
+              <input
+                type="checkbox"
+                checked={all}
+                onChange={() => onChange(new Set())}
+              />
+              All employees
+            </label>
+          )}
 
-          {employees.map((employee) => (
+          {visible.map((employee) => (
             <label key={employee.id} className={option}>
               <input
                 type="checkbox"
@@ -175,9 +218,35 @@ export function EmployeeFilter({
               <span className="min-w-0 truncate">{nameWithCode(employee)}</span>
             </label>
           ))}
+
+          {matches.length === 0 && (
+            <p className="px-4 py-3 text-body text-ink3">Nobody matches that.</p>
+          )}
+          {hidden > 0 && (
+            <p className="border-t border-line px-4 py-2.5 text-label text-ink3">
+              {hidden} more not shown — type to narrow the list.
+            </p>
+          )}
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * The people whose name or code contains the query, case-insensitively; everybody when
+ * it is blank. Exported so the matching can be tested without a DOM.
+ */
+export function filterEmployees(
+  employees: readonly FilterableEmployee[],
+  query: string,
+): FilterableEmployee[] {
+  const needle = query.trim().toLowerCase();
+  if (needle === "") return [...employees];
+  return employees.filter(
+    (employee) =>
+      employee.name.toLowerCase().includes(needle) ||
+      (employee.employeeCode ?? "").toLowerCase().includes(needle),
   );
 }
 

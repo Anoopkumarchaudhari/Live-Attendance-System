@@ -10,6 +10,8 @@ import {
   periodQuery,
   type Period,
 } from '../../../components/console/PeriodFilter';
+import { DAY_STATUS_LABEL, ErrorNote, ListSkeleton } from '../../../components/ui/primitives';
+import type { DayStatus } from '@liveattendance/shared';
 
 /**
  * §9 Dashboard.
@@ -94,7 +96,7 @@ export default function EmployeeDashboardPage() {
    */
   const query = periodQuery(period);
 
-  const { data, error, loading } = useApi<Dashboard>(
+  const { data, error, loading, reload } = useApi<Dashboard>(
     query === null ? null : `/me/dashboard${query}`,
   );
 
@@ -103,8 +105,10 @@ export default function EmployeeDashboardPage() {
     if (!period && data) setPeriod(periodOf(data.from, data.to));
   }, [data, period]);
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
-  if (error) return <p className="text-body text-leave">{error}</p>;
+  if (loading && !data) return <ListSkeleton rows={4} label="Loading…" />;
+  // Only the first load has nothing to fall back on; a refetch that fails keeps what is
+  // on screen and is reported above it.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
   return (
@@ -118,8 +122,10 @@ export default function EmployeeDashboardPage() {
           <h2 className="font-mono text-label uppercase tracking-[0.08em] text-ink3">Today</h2>
           {data.todayStatus ? (
             <>
-              <p className="mt-2 text-2xl font-semibold capitalize text-ink">
-                {data.todayStatus.dayStatus.replace('_', ' ')}
+              {/* The same words as every chip — "Week off", not "Weekend". */}
+              <p className="mt-2 text-h1 font-semibold text-ink">
+                {DAY_STATUS_LABEL[data.todayStatus.dayStatus as DayStatus] ??
+                  data.todayStatus.dayStatus}
               </p>
               <p className="mt-1 text-body text-ink3">
                 In {formatTime(data.todayStatus.firstIn, data.timezone)} · Out{' '}

@@ -129,18 +129,22 @@ sw.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
-      .then((cache) => cache.addAll(PRECACHE))
-      /*
-       * ACTIVATE IMMEDIATELY rather than waiting for every tab to close.
-       *
-       * The default is to sit in "waiting" until the last controlled tab is gone, which on
-       * a phone where the app is never fully closed can be weeks. That is the right default
-       * for a worker that precaches a whole app shell — swapping it under a running page
-       * would leave the page's HTML and its chunks from different builds. It is safe here
-       * because this worker precaches no HTML and no /_next/ asset: a page already open
-       * keeps talking to the network exactly as before.
-       */
-      .then(() => sw.skipWaiting()),
+      .then((cache) => cache.addAll(PRECACHE)),
+    /*
+     * NO `skipWaiting()` HERE, and the reason is the page, not the worker.
+     *
+     * Activating at install is harmless to the cache — this worker precaches no HTML and
+     * no /_next/ asset — but activation fires `controllerchange` in every open tab, and
+     * the page answers that by RELOADING (useServiceWorker.ts: it is how "Update now" is
+     * applied). So a deploy reloaded every open console at the moment the browser happened
+     * to find the new file, which on an installed phone is the moment it comes back to the
+     * foreground: mid-form, mid-correction, mid-sentence of a rejection note.
+     *
+     * The worker waits instead, the page notices it waiting and offers "Update now / Later"
+     * (AppBanners), and the SKIP_WAITING message below is what applies it when the person
+     * says so. On a phone where the app is never fully closed that bar is the update path,
+     * which is what it was built to be.
+     */
   );
 });
 

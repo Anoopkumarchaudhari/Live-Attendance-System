@@ -8,6 +8,7 @@ import { BackButton } from '../../../components/ui/BackButton';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { AuthCard, Field, SubmitButton } from '../../../components/ui/Form';
 import { OtpInput } from '../../../components/ui/OtpInput';
+import { ResendCode } from '../../../components/ui/ResendCode';
 
 /**
  * Forgotten passwords — ONE SCREEN FOR BOTH CONSOLES.
@@ -93,6 +94,17 @@ export default function ForgotPasswordPage() {
       >
         <form onSubmit={setNewPassword} className="space-y-5">
           <OtpInput value={code} onChange={setCode} />
+          <ResendCode
+            onResend={async () => {
+              try {
+                await apiFetch('/auth/password/forgot', { method: 'POST', body: { email } });
+                setCode('');
+              } catch (err) {
+                alert.showError(err);
+                throw err;
+              }
+            }}
+          />
           <Field
             label="New password"
             type="password"

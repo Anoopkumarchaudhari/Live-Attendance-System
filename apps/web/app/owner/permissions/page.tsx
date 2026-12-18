@@ -3,9 +3,10 @@
 import { useCallback, useMemo, useState } from 'react';
 import { DELEGATE_CHANGEABLE_AREAS, type DelegateArea } from '@liveattendance/shared';
 import { Drawer } from '../../../components/ui/Drawer';
-import { Button } from '../../../components/ui/primitives';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
+import { Button, ListSkeleton, ErrorNote } from '../../../components/ui/primitives';
 import { useAlert } from '../../../components/ui/AlertDialog';
-import { RevealToggle } from '../../../components/ui/Form';
+import { RevealToggle, CONTROL_BARE } from '../../../components/ui/Form';
 import { Segmented } from '../../../components/ui/Segmented';
 import { authedFetch, useApi } from '../../../lib/useApi';
 import { formatDateTime } from '../../../lib/dates';
@@ -127,19 +128,20 @@ export default function PermissionsPage() {
   );
   const [editing, setEditing] = useState<Delegate | 'new' | null>(null);
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
-  if (error)
-    return (
-      <p role="alert" className="text-body text-leave">
-        {error}
-      </p>
-    );
+  if (loading && !data) return <ListSkeleton rows={4} label="Loading…" />;
+  // Only the first load has nothing to fall back on; a refetch that fails keeps what is
+  // on screen and is reported above it.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
 
   const delegates = data?.delegates ?? [];
 
   return (
     <div className="space-y-6">
-      <header className="flex justify-end">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-body text-ink3">
+          Designate Owner accounts: people you have given a view of this console, screen
+          by screen, without handing over your own sign-in.
+        </p>
         <Button onClick={() => setEditing('new')}>Add an account</Button>
       </header>
 
@@ -389,8 +391,11 @@ function AccountDrawer({
     [alert, email, existing, name, onSaved, password, permissions, writePermissions],
   );
 
+  /** Blocking asks once first — see the button below. Unblocking does not. */
+  const [confirmBlock, setConfirmBlock] = useState(false);
   const block = useCallback(async () => {
     if (!existing) return;
+    setConfirmBlock(false);
     setSaving(true);
     await alert.run(async () => {
       const result = await authedFetch<{ effect: string }>(
@@ -422,7 +427,7 @@ function AccountDrawer({
     setSaving(false);
   }, [alert, existing, password]);
 
-  const field = 'h-11 w-full border border-line bg-raised px-3 text-body text-ink';
+  const field = CONTROL_BARE;
 
   return (
     <Drawer
@@ -589,13 +594,31 @@ function AccountDrawer({
                 // Not a submit, for the reason given on the password button above:
                 // blocking an account must not also save whatever is in the form.
                 type="button"
-                variant={existing.isActive ? 'leave' : 'secondary'}
-                onClick={() => void block()}
+                // Amber, not red: blocking is undone by the same button, and red is what
+                // the irreversible actions on the other screens wear.
+                variant={existing.isActive ? 'warn' : 'secondary'}
+                onClick={() => (existing.isActive ? setConfirmBlock(true) : void block())}
                 disabled={saving}
                 disabledReason="Saving…"
               >
                 {existing.isActive ? 'Block this account' : 'Unblock this account'}
               </Button>
+              {/* Every other account action on this console asks first; this one signs
+                  somebody out mid-shift and used to fire on a single tap. */}
+              <ConfirmDialog
+                open={confirmBlock}
+                title={`Block ${existing.name}?`}
+                message={
+                  `${existing.name} will be signed out now and cannot sign in again until ` +
+                  `you unblock them. Their screens and access are kept, so unblocking puts ` +
+                  `everything back as it was.`
+                }
+                confirmLabel="Block"
+                busy={saving}
+                busyLabel="Blocking…"
+                onConfirm={() => void block()}
+                onCancel={() => setConfirmBlock(false)}
+              />
               <p className="mt-2 text-label text-ink3">
                 {existing.isActive
                   ? 'Blocking stops it on its very next request — use this if something looks wrong.'

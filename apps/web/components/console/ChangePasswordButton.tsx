@@ -8,6 +8,7 @@ import { apiFetch } from "../../lib/api";
 import { authedFetch } from "../../lib/useApi";
 import { RAIL_ICON, RAIL_ROW, SHEET_ROW } from "./railRow";
 import { RevealToggle } from "../ui/Form";
+import { CONTROL_BARE } from "../ui/Form";
 
 /**
  * Resetting your password from inside the console — the rail's counterpart to the
@@ -120,7 +121,7 @@ export function ChangePasswordButton({
     setSaving(false);
   };
 
-  const field = "h-11 w-full border border-line bg-raised px-3 text-body text-ink";
+  const field = CONTROL_BARE;
 
   return (
     <>

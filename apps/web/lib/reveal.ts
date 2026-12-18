@@ -88,6 +88,12 @@ export interface RevealClock {
   t: number;
   /** Restarts from zero. Under reduced motion it is a no-op by construction. */
   replay: () => void;
+  /**
+   * Jumps to the end: every animated value reads its final state and no further frame
+   * is requested. The way out for somebody who opened the page for the answer rather
+   * than the ceremony — nineteen seconds is a long time to wait for a number.
+   */
+  finish: () => void;
 }
 
 /**
@@ -123,6 +129,11 @@ export function useRevealClock(key: string | null, total: number, speed = 1): Re
   const frame = useRef<number | null>(null);
 
   const replay = useCallback(() => setNonce((n) => n + 1), []);
+  const finish = useCallback(() => {
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
+    frame.current = null;
+    setT(total);
+  }, [total]);
 
   useEffect(() => {
     if (key === null) return;
@@ -156,5 +167,5 @@ export function useRevealClock(key: string | null, total: number, speed = 1): Re
     };
   }, [key, nonce, total, speed]);
 
-  return { t, replay };
+  return { t, replay, finish };
 }

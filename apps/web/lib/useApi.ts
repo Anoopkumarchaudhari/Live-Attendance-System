@@ -99,16 +99,34 @@ export type SessionState = 'ok' | 'signed-out' | 'offline';
  * is to drop it when the server SAYS the session is gone, which is exactly what this now
  * does. An unreachable server says nothing about the session, so it changes nothing.
  */
-export async function restoreSession(): Promise<SessionState> {
-  try {
-    const result = await apiFetch<{ accessToken: string }>('/auth/refresh', { method: 'POST' });
-    accessToken = result.accessToken;
-    return 'ok';
-  } catch (err) {
-    if (isOfflineError(err)) return 'offline';
-    forgetSessionHint();
-    return 'signed-out';
-  }
+/**
+ * ONE REFRESH IN FLIGHT AT A TIME.
+ *
+ * The access token lasts fifteen minutes, and everything on a console tab expires it at
+ * the same moment: the Live poll, the sync pill, every `useApi` query, the event stream.
+ * Each of them used to call this independently, so the quarter hour produced a burst of
+ * identical POSTs to /auth/refresh — harmless today only because the refresh token is
+ * not rotated, and still the hottest path on the server for no reason. Everybody who
+ * asks while one is running is handed that one's answer.
+ */
+let restoring: Promise<SessionState> | null = null;
+
+export function restoreSession(): Promise<SessionState> {
+  if (restoring) return restoring;
+  restoring = (async (): Promise<SessionState> => {
+    try {
+      const result = await apiFetch<{ accessToken: string }>('/auth/refresh', { method: 'POST' });
+      accessToken = result.accessToken;
+      return 'ok';
+    } catch (err) {
+      if (isOfflineError(err)) return 'offline';
+      forgetSessionHint();
+      return 'signed-out';
+    } finally {
+      restoring = null;
+    }
+  })();
+  return restoring;
 }
 
 /**

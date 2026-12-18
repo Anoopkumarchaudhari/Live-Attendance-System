@@ -1,11 +1,20 @@
 'use client';
 
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useAlert } from '../../../components/ui/AlertDialog';
+import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
+import { Drawer } from '../../../components/ui/Drawer';
+import { CONTROL } from '../../../components/ui/Form';
 import { authedFetch, useApi } from '../../../lib/useApi';
 import { useLiveReload } from '../../../lib/live';
 import { formatDate } from '../../../lib/dates';
-import { Card } from '../../../components/ui/primitives';
+import {
+  Button,
+  Card,
+  ErrorNote,
+  KpiTile,
+  ListSkeleton,
+} from '../../../components/ui/primitives';
 import { Segmented } from '../../../components/ui/Segmented';
 
 /**
@@ -102,6 +111,22 @@ const dayOf = (iso: string) => formatDate(iso.slice(0, 10));
 
 type Verdict = 'approved' | 'rejected';
 type HistoryFilter = 'all' | Verdict;
+
+/**
+ * A rejection the owner has pressed but not yet confirmed.
+ *
+ * Reject sat eight pixels from Approve and fired on one tap, with no way back on this
+ * screen — and for leave the employee sees the answer. One stray thumb on a phone turned
+ * somebody's leave down. Every rejection now asks once; approvals still go straight
+ * through, because an approval given by mistake is a correction, not an apology.
+ */
+type Rejecting =
+  | { kind: 'join'; person: Pending }
+  | { kind: 'leave'; request: LeaveRequest }
+  | { kind: 'photo'; request: PhotoRequest };
+
+/** What a rejected join request is marked with when the owner types nothing. */
+const DEFAULT_JOIN_REASON = 'Not recognised as staff';
 
 /** How many answered requests a history shows before it folds away. */
 const HISTORY_PREVIEW = 5;
@@ -282,10 +307,15 @@ export default function RequestsPage() {
     photos.reload();
   }, ['requests']);
 
-  const [busy, setBusy] = useState<string | null>(null);
+  /** Which request is being decided, and which way — so the button can say so. */
+  const [busy, setBusy] = useState<{ id: string; action: 'approve' | 'reject' } | null>(null);
+  const [rejecting, setRejecting] = useState<Rejecting | null>(null);
   /** The rejection note being typed, keyed by leave id. */
   const [notes, setNotes] = useState<Record<string, string>>({});
   const alert = useAlert();
+  const isBusy = (id: string) => busy?.id === id;
+  const label = (id: string, action: 'approve' | 'reject', idle: string, working: string) =>
+    busy?.id === id && busy.action === action ? working : idle;
 
   const waiting = joins.data?.pending ?? [];
   const requests = leave.data?.requests ?? [];
@@ -301,18 +331,24 @@ export default function RequestsPage() {
    * request that somebody else already decided returns a 409 with a specific sentence,
    * and that sentence is the whole value of the response.
    */
-  const guard = async (key: string, action: () => Promise<void>) => {
-    setBusy(key);
-    await alert.run(action);
+  const guard = async (
+    id: string,
+    action: 'approve' | 'reject',
+    work: () => Promise<void>,
+  ) => {
+    setBusy({ id, action });
+    await alert.run(work);
     setBusy(null);
   };
 
   const confirm = (message: string) =>
     alert.show({ tone: 'success', title: 'Done', message });
 
-  const decideJoin = (person: Pending, action: 'approve' | 'reject') =>
-    void guard(person.id, async () => {
-      const body = action === 'reject' ? { reason: 'Not recognised as staff' } : {};
+  const decideJoin = (person: Pending, action: 'approve' | 'reject', reason?: string) =>
+    void guard(person.id, action, async () => {
+      // The reason is the owner's own words now, from the sheet that asks for them; the
+      // old fixed sentence was written under every rejected person as if typed.
+      const body = action === 'reject' ? { reason: reason?.trim() || DEFAULT_JOIN_REASON } : {};
       await authedFetch(`/owner/employees/${person.id}/${action}`, { method: 'POST', body });
       confirm(
         action === 'approve'
@@ -325,7 +361,7 @@ export default function RequestsPage() {
     });
 
   const decideLeave = (request: LeaveRequest, status: 'approved' | 'rejected') =>
-    void guard(request.id, async () => {
+    void guard(request.id, status === 'approved' ? 'approve' : 'reject', async () => {
       const note = notes[request.id]?.trim();
       const result = await authedFetch<{ daysMarked: number }>(
         `/owner/leave/${request.id}/decision`,
@@ -345,7 +381,7 @@ export default function RequestsPage() {
     });
 
   const decidePhoto = (request: PhotoRequest, status: 'approved' | 'rejected') =>
-    void guard(request.id, async () => {
+    void guard(request.id, status === 'approved' ? 'approve' : 'reject', async () => {
       const note = notes[request.id]?.trim();
       await authedFetch(`/owner/photo-requests/${request.id}/decision`, {
         method: 'POST',
@@ -369,25 +405,19 @@ export default function RequestsPage() {
       {/* Decisions report through the alert dialog, so a failure interrupts rather
           than appearing in a banner above a list the owner has already scrolled past. */}
 
-      {/* The three counts, in the console's joined-cell grid. */}
-      <ul className="grid grid-cols-3 gap-px overflow-hidden rounded-card border border-line bg-line/60">
-        <li className="bg-surface p-4">
-          <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
-            Staff to approve
-          </span>
-          <span className="tnum mt-2 block text-kpi text-ink">{waiting.length}</span>
+      {/* The three counts — the same tiles as Live and the dashboard, in the same grid:
+          separate cards on a phone, one joined sheet from lg up. Three across on a phone
+          too: three numbers are glanced at together, and stacked they pushed the first
+          queue a screen down. The labels wrap; the tiles have the height for it. */}
+      <ul className="grid grid-cols-3 gap-2 sm:gap-3 lg:gap-px lg:overflow-hidden lg:rounded-card lg:border lg:border-line lg:bg-line/60">
+        <li>
+          <KpiTile label="Staff to approve" value={waiting.length} />
         </li>
-        <li className="bg-surface p-4">
-          <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
-            Leave to decide
-          </span>
-          <span className="tnum mt-2 block text-kpi text-ink">{pendingLeave.length}</span>
+        <li>
+          <KpiTile label="Leave to decide" value={pendingLeave.length} />
         </li>
-        <li className="bg-surface p-4">
-          <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
-            Photo updates
-          </span>
-          <span className="tnum mt-2 block text-kpi text-ink">{pendingPhotos.length}</span>
+        <li>
+          <KpiTile label="Photo updates" value={pendingPhotos.length} />
         </li>
       </ul>
 
@@ -399,7 +429,12 @@ export default function RequestsPage() {
         </p>
 
         {joins.loading && !joins.data && (
-          <p className="mt-4 text-body text-ink3">Loading…</p>
+          <ListSkeleton rows={2} className="mt-4" label="Loading join requests…" />
+        )}
+        {/* Reported here: the queue's own failure used to leave this card with neither a
+            list nor a message, as though nobody had ever asked. */}
+        {joins.error && (
+          <ErrorNote className="mt-4" message={joins.error} onRetry={joins.reload} />
         )}
 
         {joins.data && waiting.length === 0 && (
@@ -430,22 +465,24 @@ export default function RequestsPage() {
                   has labelled the danger variant "Reject" since it was written.
                 */}
                 <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={busy === person.id}
+                  <Button
+                    variant="success"
+                    size="sm"
+                    disabled={isBusy(person.id)}
+                    disabledReason="Working on this request…"
                     onClick={() => decideJoin(person, 'approve')}
-                    className="btn btn-success btn-sm"
                   >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy === person.id}
-                    onClick={() => decideJoin(person, 'reject')}
-                    className="btn btn-danger btn-sm"
+                    {label(person.id, 'approve', 'Approve', 'Approving…')}
+                  </Button>
+                  <Button
+                    variant="leave"
+                    size="sm"
+                    disabled={isBusy(person.id)}
+                    disabledReason="Working on this request…"
+                    onClick={() => setRejecting({ kind: 'join', person })}
                   >
-                    Reject
-                  </button>
+                    {label(person.id, 'reject', 'Reject', 'Rejecting…')}
+                  </Button>
                 </div>
               </li>
             ))}
@@ -503,12 +540,10 @@ export default function RequestsPage() {
         </p>
 
         {leave.loading && !leave.data && (
-          <p className="mt-4 text-body text-ink3">Loading…</p>
+          <ListSkeleton rows={2} className="mt-4" label="Loading leave requests…" />
         )}
         {leave.error && (
-          <p role="alert" className="mt-4 text-body text-leave">
-            {leave.error}
-          </p>
+          <ErrorNote className="mt-4" message={leave.error} onRetry={leave.reload} />
         )}
 
         {leave.data && pendingLeave.length === 0 && (
@@ -543,22 +578,24 @@ export default function RequestsPage() {
                     </div>
 
                     <div className="flex shrink-0 gap-2">
-                      <button
-                        type="button"
-                        disabled={busy === request.id}
+                      <Button
+                        variant="success"
+                        size="sm"
+                        disabled={isBusy(request.id)}
+                        disabledReason="Working on this request…"
                         onClick={() => decideLeave(request, 'approved')}
-                        className="btn btn-success btn-sm"
                       >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy === request.id}
-                        onClick={() => decideLeave(request, 'rejected')}
-                        className="btn btn-danger btn-sm"
+                        {label(request.id, 'approve', 'Approve', 'Approving…')}
+                      </Button>
+                      <Button
+                        variant="leave"
+                        size="sm"
+                        disabled={isBusy(request.id)}
+                        disabledReason="Working on this request…"
+                        onClick={() => setRejecting({ kind: 'leave', request })}
                       >
-                        Reject
-                      </button>
+                        {label(request.id, 'reject', 'Reject', 'Rejecting…')}
+                      </Button>
                     </div>
                   </div>
 
@@ -575,7 +612,7 @@ export default function RequestsPage() {
                       }
                       maxLength={500}
                       placeholder="Visible to the employee with your decision"
-                      className="mt-1.5 h-11 w-full border border-line bg-raised px-3 text-body text-ink placeholder:text-ink3"
+                      className={CONTROL}
                     />
                   </label>
                 </li>
@@ -643,12 +680,10 @@ export default function RequestsPage() {
         </p>
 
         {photos.loading && !photos.data && (
-          <p className="mt-4 text-body text-ink3">Loading…</p>
+          <ListSkeleton rows={2} className="mt-4" label="Loading photo requests…" />
         )}
         {photos.error && (
-          <p role="alert" className="mt-4 text-body text-leave">
-            {photos.error}
-          </p>
+          <ErrorNote className="mt-4" message={photos.error} onRetry={photos.reload} />
         )}
 
         {photos.data && pendingPhotos.length === 0 && (
@@ -703,22 +738,24 @@ export default function RequestsPage() {
                   </div>
 
                   <div className="flex shrink-0 gap-2">
-                    <button
-                      type="button"
-                      disabled={busy === request.id}
+                    <Button
+                      variant="success"
+                      size="sm"
+                      disabled={isBusy(request.id)}
+                      disabledReason="Working on this request…"
                       onClick={() => decidePhoto(request, 'approved')}
-                      className="btn btn-success btn-sm"
                     >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy === request.id}
-                      onClick={() => decidePhoto(request, 'rejected')}
-                      className="btn btn-danger btn-sm"
+                      {label(request.id, 'approve', 'Approve', 'Approving…')}
+                    </Button>
+                    <Button
+                      variant="leave"
+                      size="sm"
+                      disabled={isBusy(request.id)}
+                      disabledReason="Working on this request…"
+                      onClick={() => setRejecting({ kind: 'photo', request })}
                     >
-                      Reject
-                    </button>
+                      {label(request.id, 'reject', 'Reject', 'Rejecting…')}
+                    </Button>
                   </div>
                 </div>
 
@@ -736,7 +773,7 @@ export default function RequestsPage() {
                     }
                     maxLength={500}
                     placeholder="Visible to the employee with your decision"
-                    className="mt-1.5 h-11 w-full border border-line bg-raised px-3 text-body text-ink placeholder:text-ink3"
+                    className={CONTROL}
                   />
                 </label>
               </li>
@@ -791,6 +828,112 @@ export default function RequestsPage() {
           </DecidedHistory>
         )}
       </Card>
+
+      {/* ---- the second look before a rejection ----------------------------- */}
+      {rejecting?.kind === 'join' && (
+        <RejectJoinSheet
+          person={rejecting.person}
+          onCancel={() => setRejecting(null)}
+          onConfirm={(reason) => {
+            const { person } = rejecting;
+            setRejecting(null);
+            decideJoin(person, 'reject', reason);
+          }}
+        />
+      )}
+      {rejecting && rejecting.kind !== 'join' && (
+        <ConfirmDialog
+          open
+          destructive
+          title={
+            rejecting.kind === 'leave'
+              ? `Reject ${rejecting.request.name}’s leave?`
+              : `Reject ${rejecting.request.name}’s photo update?`
+          }
+          message={
+            rejecting.kind === 'leave'
+              ? `${formatDate(rejecting.request.fromDate)} → ${formatDate(rejecting.request.toDate)}. ` +
+                `They will see the decision${notes[rejecting.request.id]?.trim() ? ' and your note' : ''}, and can ask again.`
+              : `They keep the photo on file and will see the decision${
+                  notes[rejecting.request.id]?.trim() ? ' and your note' : ''
+                }. They can ask again.`
+          }
+          confirmLabel="Reject"
+          onConfirm={() => {
+            const current = rejecting;
+            setRejecting(null);
+            if (current.kind === 'leave') decideLeave(current.request, 'rejected');
+            else decidePhoto(current.request, 'rejected');
+          }}
+          onCancel={() => setRejecting(null)}
+        />
+      )}
     </div>
+  );
+}
+
+/**
+ * The reason a join request is turned down, in the owner's words.
+ *
+ * A sheet rather than a yes/no dialog because it collects a sentence — and the sentence
+ * is the point: it is what the history shows under the person's name, so "why did we
+ * turn Ramesh away in March" has an answer. Left blank, the record says they were not
+ * recognised as staff, which is what the one fixed reason always said.
+ */
+function RejectJoinSheet({
+  person,
+  onCancel,
+  onConfirm,
+}: {
+  person: Pending;
+  onCancel: () => void;
+  onConfirm: (reason: string) => void;
+}) {
+  const [reason, setReason] = useState('');
+  const formId = useId();
+  return (
+    <Drawer
+      open
+      onClose={onCancel}
+      title="Turn this request down?"
+      footer={
+        <div className="flex gap-2">
+          <Button variant="secondary" className="flex-1" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button type="submit" form={formId} variant="leave" className="flex-1">
+            Reject
+          </Button>
+        </div>
+      }
+    >
+      <form
+        id={formId}
+        className="space-y-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onConfirm(reason);
+        }}
+      >
+        <p className="text-body text-ink2">
+          <span className="font-medium text-ink">{person.name}</span> ({person.email}) will
+          not be able to record attendance. The reason is kept with the decision, and they
+          can ask to join again.
+        </p>
+        <label className="block">
+          <span className="block text-label font-medium text-ink2">
+            Reason <span className="font-normal text-ink3">optional</span>
+          </span>
+          <textarea
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            maxLength={200}
+            rows={3}
+            placeholder={DEFAULT_JOIN_REASON}
+            className={`${CONTROL} h-auto min-h-[88px] py-2.5`}
+          />
+        </label>
+      </form>
+    </Drawer>
   );
 }

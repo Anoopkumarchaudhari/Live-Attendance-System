@@ -205,8 +205,11 @@ describe('service worker lifecycle', () => {
     expect(await sw.match('/icons/icon-192.png')).toBeDefined();
   });
 
-  it('activates immediately rather than waiting for every tab to close', () => {
-    expect(sw.skipWaiting).toHaveBeenCalled();
+  it('waits to be asked rather than activating under every open tab', () => {
+    // Activation reloads every controlled page (useServiceWorker reacts to
+    // controllerchange), so a worker that skipped waiting at install reloaded the whole
+    // fleet mid-form on every deploy. The page offers "Update now" and sends SKIP_WAITING.
+    expect(sw.skipWaiting).not.toHaveBeenCalled();
   });
 
   it('deletes caches from previous versions and keeps its own', async () => {

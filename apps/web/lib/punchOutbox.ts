@@ -1,6 +1,6 @@
 "use client";
 
-import { ApiError, isOfflineError, isRetryableError } from "./api";
+import { ApiError, isRetryableError } from "./api";
 import { authedFetch, currentUserId } from "./useApi";
 import { uploadPunchPhoto } from "./punchPhoto";
 
@@ -225,6 +225,8 @@ async function drain(): Promise<void> {
       continue;
     }
 
+    // Declared outside the try so the retry below can keep whatever the upload achieved.
+    let photoKey: string | null = entry.photoKey ?? null;
     try {
       /*
        * The photo goes up FIRST, and its failure is not the punch's failure.
@@ -232,8 +234,7 @@ async function drain(): Promise<void> {
        * the same degradation an online punch already has. Recording the attendance
        * without the photograph beats holding the attendance hostage to it.
        */
-      const photoKey =
-        entry.photoKey ?? (entry.photo ? await uploadPunchPhoto(entry.photo) : null);
+      photoKey = photoKey ?? (entry.photo ? await uploadPunchPhoto(entry.photo) : null);
 
       await authedFetch(`/attendance/check-${entry.direction}`, {
         method: "POST",
@@ -258,19 +259,32 @@ async function drain(): Promise<void> {
         continue;
       }
 
+      /*
+       * THE PHOTO KEY IS KEPT. The upload above may have succeeded even though the punch
+       * did not, and the retry used to start from the bytes again — one more object in
+       * storage per attempt, 40–80 KB re-sent every minute, and the first copy orphaned.
+       * With the key stored the bytes are dropped and the next attempt sends the key.
+       */
       await tx("readwrite", (store) =>
-        store.put({ ...entry, attempts: entry.attempts + 1 } satisfies QueuedPunch),
+        store.put({
+          ...entry,
+          photoKey,
+          photo: photoKey ? null : (entry.photo ?? null),
+          attempts: entry.attempts + 1,
+        } satisfies QueuedPunch),
       );
       notify();
 
       /*
-       * STOP THE WHOLE DRAIN on a network failure rather than continuing down the list.
-       * The connection is gone; every remaining attempt would fail identically, burn the
-       * radio, and inflate `attempts` on punches nothing is wrong with. Order matters too
-       * — skipping past a check-in to try the check-out behind it is how a day ends up
-       * with a departure and no arrival.
+       * STOP THE WHOLE DRAIN on any failure that is going to be retried, not only on a
+       * dead connection. Order is the reason: the queue holds a check-in and, behind it,
+       * the check-out of the same day, and skipping past a check-in the server could not
+       * take just now to deliver the check-out behind it is how a day ends up with a
+       * departure and no arrival. The next tick, a minute away, starts again at the top.
+       * A connection that is gone is also the case where every remaining attempt would
+       * fail identically and burn the radio for nothing.
        */
-      if (isOfflineError(err)) return;
+      return;
     }
   }
 }

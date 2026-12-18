@@ -28,12 +28,21 @@ import { MessageSlot, SwapText } from "../motion/Enter";
  * 44px tall, which is the §9 tap target, and the same height for both element types
  * so a row mixing an input and a select does not step up and down.
  */
-export const CONTROL =
-  "mt-1.5 h-11 w-full border border-line bg-surface px-3 text-body text-ink " +
+/**
+ * The skin without its label gap — for a field that sits in a toolbar row, or under a
+ * label that already carries its own margin.
+ */
+export const CONTROL_BARE =
+  "h-11 w-full border border-line bg-surface px-3 text-body text-ink " +
   "transition-colors duration-micro placeholder:text-ink3 " +
   "hover:border-brand-sub/60 " +
   "focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand-sub/40 " +
   "aria-[invalid=true]:border-leave aria-[invalid=true]:ring-leave/20";
+
+export const CONTROL = `mt-1.5 ${CONTROL_BARE}`;
+
+/** The multi-line sibling: the same skin, grown to three lines and padded for them. */
+export const CONTROL_AREA = `${CONTROL} h-auto min-h-[88px] py-2.5`;
 
 /**
  * The reveal control that sits inside a password well.

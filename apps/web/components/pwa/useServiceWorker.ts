@@ -120,7 +120,19 @@ function start() {
    * a millisecond early is served by the OLD worker and comes back on the old version,
    * which reads as the update button doing nothing.
    */
+  /*
+   * ONLY A CHANGE OF controller IS AN UPDATE. On a first-ever visit the page starts with
+   * no controller at all, the freshly installed worker calls `clients.claim()`, and this
+   * same event fires — for a page that has nothing to update from. Reloading there threw
+   * away whatever somebody had typed into a sign-up form four seconds into their first
+   * visit. The first claim is recorded and let through; the next one is a real update.
+   */
+  let controlled = Boolean(navigator.serviceWorker.controller);
   navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!controlled) {
+      controlled = true;
+      return;
+    }
     if (reloading) return;
     reloading = true;
     window.location.reload();

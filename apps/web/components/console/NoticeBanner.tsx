@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { authedFetch } from "../../lib/useApi";
 import { formatDate, weekdayName } from "../../lib/dates";
+import { useOptionalAlert } from "../ui/AlertDialog";
 
 /**
  * The one strip across the top of both consoles.
@@ -104,6 +105,7 @@ export function NoticeBanner({
   const asked = data?.checkoutAsk ?? null;
   const answers = data?.checkoutAnswers ?? 0;
 
+  const alert = useOptionalAlert();
   const markRead = async () => {
     if (!announcement) return;
     setDismissing(true);
@@ -111,13 +113,15 @@ export function NoticeBanner({
       await authedFetch(`/me/announcements/${announcement.id}/read`, { method: "POST" });
       // The shell re-reads, which drops this strip AND the number on the bell together.
       onRead();
-    } catch {
+    } catch (err) {
       /*
-       * Swallowed, and the strip stays. A failed receipt must not look like a success:
-       * hiding the banner anyway would tell this person they are done with it while
-       * their employer's screen still reads "not seen", which is the exact
-       * disagreement the receipts exist to prevent.
+       * The strip stays, and the failure is SAID. A failed receipt must not look like a
+       * success: hiding the banner anyway would tell this person they are done with it
+       * while their employer's screen still reads "not seen". But a button that quietly
+       * springs back to "Got it" reads as a button that does nothing — so the dialog
+       * says what went wrong and offers the retry.
        */
+      alert?.showError(err);
     } finally {
       setDismissing(false);
     }

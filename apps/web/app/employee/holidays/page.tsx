@@ -4,6 +4,8 @@ import { useMemo, useState } from 'react';
 import type { HolidayType } from '@liveattendance/shared';
 import { useApi } from '../../../lib/useApi';
 import { formatDate, weekdayName } from '../../../lib/dates';
+import { ListSkeleton } from '../../../components/ui/primitives';
+import { CONTROL } from '../../../components/ui/Form';
 
 /**
  * §9 Holidays — the days the office is shut, for the people it shuts on.
@@ -89,7 +91,7 @@ export default function EmployeeHolidaysPage() {
 
   const years = Array.from({ length: 5 }, (_, i) => shownYear - 2 + i);
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
+  if (loading && !data) return <ListSkeleton rows={4} label="Loading…" />;
   if (error)
     return (
       <p role="alert" className="text-body text-leave">
@@ -107,7 +109,7 @@ export default function EmployeeHolidaysPage() {
           <select
             value={shownYear}
             onChange={(event) => setYear(Number(event.target.value))}
-            className="mt-1 block h-11 w-full border border-line bg-surface px-3 text-body text-ink"
+            className={`${CONTROL} block`}
           >
             {years.map((option) => (
               <option key={option} value={option}>
@@ -152,7 +154,8 @@ export default function EmployeeHolidaysPage() {
                         past ? 'opacity-55' : ''
                       }`}
                     >
-                      <span className="tnum text-body font-medium text-present">
+                      {/* Ink, not the attendance green: a date is not a status. */}
+                      <span className="tnum text-body font-medium text-ink">
                         {formatDate(holiday.date)}
                       </span>
                       <span className="text-label text-ink3">

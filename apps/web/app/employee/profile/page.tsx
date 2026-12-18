@@ -8,6 +8,7 @@ import { EnterGroup, EnterItem, SwapText } from '../../../components/motion/Ente
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
 import { formatDate } from '../../../lib/dates';
 import { ProfilePhoto } from '../../../components/console/ProfilePhoto';
+import { ListSkeleton, ErrorNote } from '../../../components/ui/primitives';
 
 /**
  * §9 Profile.
@@ -68,8 +69,10 @@ export default function EmployeeProfilePage() {
   const [saving, setSaving] = useState(false);
   const alert = useAlert();
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
-  if (error) return <p className="text-body text-leave">{error}</p>;
+  if (loading && !data) return <ListSkeleton rows={4} label="Loading…" />;
+  // Only the first load has nothing to fall back on; a refetch that fails keeps what is
+  // on screen and is reported above it.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
   /** The edited value if there is one, otherwise what is on file. */
@@ -111,7 +114,7 @@ export default function EmployeeProfilePage() {
           <Row label="Email" value={data.user.email} />
           <Row label="Employee ID" value={data.user.employeeCode ?? '—'} />
           <Row label="Department" value={data.user.department ?? '—'} />
-          <Row label="Joined" value={data.user.joiningDate ?? '—'} />
+          <Row label="Joined" value={data.user.joiningDate ? formatDate(data.user.joiningDate) : '—'} />
           {data.user.aadhaarLast4 && (
             <Row label="Aadhaar" value={`•••• •••• ${data.user.aadhaarLast4}`} />
           )}

@@ -3,7 +3,8 @@
 import { useState } from 'react';
 import { authedFetch, useApi } from '../../../lib/useApi';
 import { useLiveReload } from '../../../lib/live';
-import { Button } from '../../../components/ui/primitives';
+import { Button, ErrorNote, ListSkeleton } from '../../../components/ui/primitives';
+import { useOptionalAlert } from '../../../components/ui/AlertDialog';
 import { formatDate, formatDateTime } from '../../../lib/dates';
 
 /**
@@ -43,30 +44,28 @@ export default function EmployeeAnnouncementsPage() {
   useLiveReload(reload, ['notices']);
   /** Which notice is being acknowledged. One at a time; the list is short. */
   const [marking, setMarking] = useState<string | null>(null);
+  const alert = useOptionalAlert();
 
   const markRead = async (id: string) => {
     setMarking(id);
     try {
       await authedFetch(`/me/announcements/${id}/read`, { method: 'POST' });
       reload();
-    } catch {
+    } catch (err) {
       /*
-       * Silent, and the button stays. A receipt that failed must not look like one that
-       * landed: showing this person "Read" while their employer's screen says otherwise
-       * is exactly the disagreement receipts exist to prevent.
+       * The button stays, and the failure is said. A receipt that failed must not look
+       * like one that landed: showing this person "Read" while their employer's screen
+       * says otherwise is exactly the disagreement receipts exist to prevent. Saying
+       * nothing was the other failure — a button that flips back reads as broken.
        */
+      alert?.showError(err);
     } finally {
       setMarking(null);
     }
   };
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
-  if (error)
-    return (
-      <p role="alert" className="text-body text-leave">
-        {error}
-      </p>
-    );
+  if (loading && !data) return <ListSkeleton rows={4} label="Loading…" />;
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
 
   const announcements = data?.announcements ?? [];
 
@@ -130,7 +129,8 @@ export default function EmployeeAnnouncementsPage() {
                   ) : (
                     <Button
                       variant="secondary"
-                      size="sm"
+                      // Full height: this is the page's only action, pressed with a
+                      // thumb, and the 36px size is for controls inside another target.
                       onClick={() => void markRead(notice.id)}
                       disabled={marking === notice.id}
                       disabledReason="Saving…"

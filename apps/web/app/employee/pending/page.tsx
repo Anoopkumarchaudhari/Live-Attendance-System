@@ -3,6 +3,7 @@
 import { useApi } from '../../../lib/useApi';
 import { useLiveReload } from '../../../lib/live';
 import { formatDate } from '../../../lib/dates';
+import { ListSkeleton, ErrorNote } from '../../../components/ui/primitives';
 
 /**
  * §9 Pending — the one screen an unapproved employee can reach.
@@ -45,8 +46,10 @@ export default function PendingPage() {
    */
   useLiveReload(reload, ['account']);
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
-  if (error) return <p className="text-body text-leave">{error}</p>;
+  if (loading && !data) return <ListSkeleton rows={4} label="Loading…" />;
+  // Only the first load has nothing to fall back on; a refetch that fails keeps what is
+  // on screen and is reported above it.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
   const badge = BADGE[data.status] ?? BADGE.pending;

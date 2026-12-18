@@ -251,7 +251,7 @@ export function AppShell({
      * down the side of a phone screen is the one detail that says "this is a web page"
      * about an app that is otherwise indistinguishable from a native one.
      */
-    <div className="rim-aurora no-scrollbar min-h-screen bg-nav print:min-h-0 lg:bg-canvas">
+    <div className="no-scrollbar min-h-screen bg-nav print:min-h-0 lg:bg-canvas">
       {/*
        * THE PHONE HEADER (below lg).
        *
@@ -1252,7 +1252,7 @@ export function ShellSignedOut({ loginHref }: { loginHref: Route }) {
   return (
     // `rim-aurora` like the shell this stands in for — a session that ends should not
     // also change what the buttons look like.
-    <div className="rim-aurora mx-auto max-w-md px-6 py-20 text-center">
+    <div className="mx-auto max-w-md px-6 py-20 text-center">
       <h1 className="font-display text-h1 font-bold uppercase tracking-wide text-brand-ink">
         Please sign in
       </h1>
@@ -1294,7 +1294,7 @@ export function ShellOffline({
   retrying?: boolean;
 }) {
   return (
-    <div className="rim-aurora mx-auto max-w-md px-6 py-20 text-center">
+    <div className="mx-auto max-w-md px-6 py-20 text-center">
       <h1 className="font-display text-h1 font-bold uppercase tracking-wide text-brand-ink">
         No connection
       </h1>

@@ -124,11 +124,14 @@ export function Card({
 export function KpiTile({
   label,
   value,
+  hint,
   delta,
   onClick,
 }: {
   label: string;
   value: string | number;
+  /** A denominator or qualifier beside the number — "of 48", "person-days". */
+  hint?: string | undefined;
   delta?: { value: string; direction: "up" | "down" } | undefined;
   onClick?: (() => void) | undefined;
 }) {
@@ -137,7 +140,10 @@ export function KpiTile({
       <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
         {label}
       </span>
-      <span className="tnum mt-2 block text-kpi text-ink">{value}</span>
+      <span className="mt-2 flex items-baseline gap-1.5">
+        <span className="tnum block text-kpi text-ink">{value}</span>
+        {hint && <span className="tnum text-label text-ink3">{hint}</span>}
+      </span>
       {delta && (
         <span
           className={`mt-1 inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-label ${
@@ -289,18 +295,22 @@ export function Button({
   children,
   ...rest
 }: {
-  variant?: Variant;
-  size?: keyof typeof SIZE;
+  variant?: Variant | undefined;
+  size?: keyof typeof SIZE | undefined;
   /** Full width — the form-submit shape, and the default on a phone sheet. */
-  block?: boolean;
+  block?: boolean | undefined;
   /** Icon-only: a circle rather than a stadium around a single glyph. */
-  icon?: boolean;
+  icon?: boolean | undefined;
   /**
    * §4.6 / §9 — a disabled button NEVER renders without a visible reason.
    * "Check Out" being inert with no explanation is the most common complaint in
    * attendance apps, so the reason is a required prop rather than an optional one.
+   *
+   * `| undefined` because callers compute it: `saving ? 'Saving…' : blockedBecause`
+   * is `string | undefined`, which exactOptionalPropertyTypes refuses to pass into a
+   * plain `?: string`.
    */
-  disabledReason?: string;
+  disabledReason?: string | undefined;
   children: React.ReactNode;
 } & React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
@@ -328,6 +338,79 @@ export function Skeleton({ className }: { className?: string }) {
       aria-hidden="true"
       className={`skeleton bg-line/25 ${className ?? "h-4 w-full"}`}
     />
+  );
+}
+
+/**
+ * A column of row-shaped placeholders — the loading state for any list or table.
+ *
+ * ONE SHAPE FOR EVERY LIST, so a page never has to invent its own and so none falls
+ * back to the word "Loading…", which tells somebody that nothing is ready and nothing
+ * about what is coming. The optional `label` is announced once to a screen reader.
+ */
+export function ListSkeleton({
+  rows = 5,
+  rowClassName = "h-16",
+  label,
+  className,
+}: {
+  rows?: number;
+  rowClassName?: string;
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <div className={className}>
+      <div className="space-y-3" aria-hidden="true">
+        {Array.from({ length: rows }, (_, i) => (
+          <Skeleton key={i} className={`w-full ${rowClassName}`} />
+        ))}
+      </div>
+      {label && (
+        <span role="status" className="sr-only">
+          {label}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A failure the page can live with: one line, in the error ink, with the way back.
+ *
+ * FOR THE RELOAD THAT FAILED, NOT THE FIRST LOAD. A page that already has data on screen
+ * must keep it when a refetch fails — swapping a whole table for one red sentence takes
+ * away the filters the person would use to recover, and reads as the app having lost
+ * their records. This sits above the content instead, and offers the retry right there.
+ */
+export function ErrorNote({
+  message,
+  onRetry,
+  retrying = false,
+  className,
+}: {
+  message: string;
+  onRetry?: (() => void) | undefined;
+  retrying?: boolean;
+  className?: string;
+}) {
+  return (
+    <div
+      role="alert"
+      className={`flex flex-wrap items-center justify-between gap-3 border-l-4 border-leave bg-leave-soft/18 px-4 py-3 text-body text-leave ${className ?? ""}`}
+    >
+      <span className="min-w-0 flex-1">{message}</span>
+      {onRetry && (
+        <button
+          type="button"
+          onClick={onRetry}
+          disabled={retrying}
+          className="btn btn-secondary btn-sm shrink-0"
+        >
+          {retrying ? "Trying…" : "Try again"}
+        </button>
+      )}
+    </div>
   );
 }
 

@@ -3,7 +3,9 @@
 import { useState } from 'react';
 import { Avatar } from '../../../components/console/Avatar';
 import { Drawer } from '../../../components/ui/Drawer';
-import { Button } from '../../../components/ui/primitives';
+import { Button, ErrorNote, ListSkeleton } from '../../../components/ui/primitives';
+import { CONTROL, CONTROL_BARE } from '../../../components/ui/Form';
+import { isMonthValue } from '../../../components/console/PeriodFilter';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { authedFetch, useApi } from '../../../lib/useApi';
@@ -186,19 +188,16 @@ export default function LeaderboardPage() {
    * changed, and nineteen seconds of ceremony after a form submit is a punishment rather
    * than a flourish. That is what the Replay button is for.
    */
-  const { t, replay } = useRevealClock(
+  const { t, replay, finish } = useRevealClock(
     data && !loading ? (month ?? data.month) : null,
     SCHEDULE.total,
     SPEED,
   );
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
-  if (error)
-    return (
-      <p role="alert" className="text-body text-leave">
-        {error}
-      </p>
-    );
+  if (loading && !data) {
+    return <ListSkeleton rows={4} rowClassName="h-24" label="Loading the leaderboard…" />;
+  }
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
   const shown = month ?? data.month;
@@ -220,8 +219,12 @@ export default function LeaderboardPage() {
      * it, not sit still behind a moving page.
      */
     <div className="relative space-y-6">
-      {/* Behind everything, including the cards. See Celebration for why not on top. */}
-      <Celebration spread="page" />
+      {error && <ErrorNote message={error} onRetry={reload} retrying={loading} />}
+
+      {/* Behind everything, including the cards. See Celebration for why not on top —
+          and only when there is somebody to celebrate: petals falling over an empty
+          month read as the page having broken. */}
+      {ranked.length > 0 && <Celebration spread="page" />}
 
       <header className="flex flex-wrap items-end justify-between gap-3">
         {/* The controls do not fade with the rest of the opening: Replay in particular
@@ -235,18 +238,55 @@ export default function LeaderboardPage() {
             <input
               type="month"
               value={shown}
-              onChange={(event) => setMonth(event.target.value)}
-              className="mt-1 h-11 w-full border border-line bg-surface px-3 text-body text-ink"
+              // A free text box on desktop Firefox and Safari — see PeriodFilter.
+              onChange={(event) => {
+                if (isMonthValue(event.target.value)) setMonth(event.target.value);
+              }}
+              className={CONTROL}
             />
           </label>
 
-          <Button variant="secondary" size="sm" onClick={replay}>
-            Replay
-          </Button>
+          {/*
+           * SKIP while the reveal is running, REPLAY once it has finished. The run is
+           * nineteen seconds long and started again on every month change; an owner who
+           * came for a number, not a ceremony, had no way past it except an OS setting
+           * for reduced motion that this audience will never find.
+           */}
+          {t < SCHEDULE.total ? (
+            <Button variant="secondary" onClick={finish}>
+              Skip to the result
+            </Button>
+          ) : (
+            <Button variant="secondary" onClick={replay}>
+              Replay
+            </Button>
+          )}
         </div>
       </header>
 
       {podium.length > 0 && <Podium rows={podium} onPick={setInspecting} t={t} />}
+
+      {/*
+       * NOBODY RANKED YET — said in a sentence rather than shown as an empty stage.
+       * Early in a month, or in a company whose staff all joined this week, nobody has
+       * enough working days to rank; the podium used to render as a blank panel with
+       * confetti falling over it, and the table underneath as headings over nothing.
+       */}
+      {ranked.length === 0 && (
+        <section
+          className="rounded-card border border-line bg-surface p-5"
+          style={{ opacity: opening }}
+        >
+          <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
+            No ranking yet for {monthLabel(shown)}
+          </h2>
+          <p className="mt-2 text-body text-ink2">
+            {data.rows.length === 0
+              ? 'Nothing has been recorded this month. The podium fills in as attendance comes in.'
+              : `Nobody has the ${data.minRankedDays} working days needed to rank fairly yet. Everyone on the roster is listed below, and the podium appears as soon as someone qualifies.`}
+          </p>
+        </section>
+      )}
 
       {awardsThisMonth.length > 0 && (
         <section
@@ -981,7 +1021,7 @@ function OverviewDrawer({
                   minLength={2}
                   value={title}
                   onChange={(event) => setTitle(event.target.value)}
-                  className="h-11 w-full border border-line bg-raised px-3 text-body text-ink"
+                  className={CONTROL_BARE}
                 />
                 <span className="mt-1 block text-label text-ink3">
                   One winner per award per month. Change the name to run a second one

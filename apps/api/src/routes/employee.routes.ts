@@ -1841,6 +1841,8 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           timezone: company.timezone,
           logoUrl: await signCompanyLogo(req, company.logoKey),
         },
+        // The company's own today, for the month picker's ceiling — see the owner's route.
+        today: localDateFor(company.timezone),
         ...salary,
       };
     });

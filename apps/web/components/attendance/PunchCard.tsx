@@ -32,14 +32,30 @@ import { ApiError } from "../../lib/api";
 // 12-hour with AM/PM, matching every other clock the product prints. Fixed to en-US
 // rather than the device locale: the card sits beside times rendered by formatTime,
 // and two formats on one screen is how "18:00" gets read as six in the morning.
-const TIME = new Intl.DateTimeFormat("en-US", {
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: true,
-});
+//
+// IN THE COMPANY'S ZONE when the card knows it. Every other clock on these screens is
+// rendered in the company's timezone; this one was rendered in the device's, so a phone
+// set to another country showed a check-in time here that disagreed with the attendance
+// table one tap away. One formatter per zone, built once.
+const CLOCKS = new Map<string, Intl.DateTimeFormat>();
 
-function hhmm(d: Date): string {
-  return TIME.format(d);
+function clockFor(zone: string | null | undefined): Intl.DateTimeFormat {
+  const key = zone ?? "";
+  let clock = CLOCKS.get(key);
+  if (!clock) {
+    clock = new Intl.DateTimeFormat("en-US", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+      ...(zone ? { timeZone: zone } : {}),
+    });
+    CLOCKS.set(key, clock);
+  }
+  return clock;
+}
+
+function hhmm(d: Date, zone?: string | null): string {
+  return clockFor(zone).format(d);
 }
 
 function duration(minutes: number): string {
@@ -285,7 +301,7 @@ export function PunchCard(props: PunchCardProps) {
       <div className="mt-5">
         {state.kind === "success" ? (
           <div className="flex h-28 items-center">
-            <SuccessButton just={state.just} at={state.at} />
+            <SuccessButton just={state.just} at={state.at} timezone={props.timezone} />
           </div>
         ) : state.kind === "leave" ? (
           // No punch at all — there is nothing to record — and the slot keeps its
@@ -368,6 +384,7 @@ export function PunchCard(props: PunchCardProps) {
             : props.workedMinutes
         }
         firstIn={state.kind === "live" ? state.firstIn : props.firstIn}
+        timezone={props.timezone}
         onCancel={() => setConfirming(false)}
         onConfirm={() => {
           setConfirming(false);
@@ -384,9 +401,10 @@ function Header({
   now,
   holidayName,
   shiftStartedOn,
+  timezone,
 }: { state: PunchState; now: Date } & Pick<
   PunchCardProps,
-  "holidayName" | "shiftStartedOn"
+  "holidayName" | "shiftStartedOn" | "timezone"
 >) {
   switch (state.kind) {
     case "not_started":
@@ -410,7 +428,7 @@ function Header({
            * long one appears exactly when it is load-bearing.
            */
           eyebrow={shiftStartedOn ? `Working since ${shiftStartedOn}` : "Working since"}
-          headline={hhmm(state.firstIn)}
+          headline={hhmm(state.firstIn, timezone)}
           detail={
             <span className="inline-flex items-center gap-2">
               <span
@@ -435,7 +453,7 @@ function Header({
               }
               detail={
                 <span className="tnum">
-                  {hhmm(state.firstIn)} → {hhmm(state.lastOut)}
+                  {hhmm(state.firstIn, timezone)} → {hhmm(state.lastOut, timezone)}
                 </span>
               }
             />
@@ -486,7 +504,7 @@ function Header({
       return (
         <Block
           eyebrow={state.just === "in" ? "Checked in" : "Checked out"}
-          headline={<span className="tnum">{hhmm(state.at)}</span>}
+          headline={<span className="tnum">{hhmm(state.at, timezone)}</span>}
           detail="Saved."
         />
       );
@@ -519,7 +537,15 @@ function Block({
  * Not a disabled punch button: the point is that for five seconds there is NOTHING to
  * tap, so a second tap has nowhere to land. Same 64px footprint, so the slot is stable.
  */
-function SuccessButton({ just, at }: { just: "in" | "out"; at: Date }) {
+function SuccessButton({
+  just,
+  at,
+  timezone,
+}: {
+  just: "in" | "out";
+  at: Date;
+  timezone?: string | null | undefined;
+}) {
   return (
     <div
       role="status"
@@ -534,7 +560,7 @@ function SuccessButton({ just, at }: { just: "in" | "out"; at: Date }) {
         className="absolute inset-0 bg-surface animate-[punch-wash_600ms_ease-out_forwards] motion-reduce:animate-none motion-reduce:opacity-0"
       />
       <span className="relative">
-        ✓ Checked {just} at <span className="tnum">{hhmm(at)}</span>
+        ✓ Checked {just} at <span className="tnum">{hhmm(at, timezone)}</span>
       </span>
     </div>
   );

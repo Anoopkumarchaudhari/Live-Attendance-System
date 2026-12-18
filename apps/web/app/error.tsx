@@ -20,6 +20,27 @@ import { describeError } from "../lib/errors";
  * crash reads as a screen with bad news rather than as having been thrown out of the
  * application.
  */
+/**
+ * Where "go back" should GO.
+ *
+ * It was `/`, the marketing page — which for a member of staff whose punch screen just
+ * crashed reads as having been thrown out of the app. The session-hint cookie says which
+ * console this browser belongs to (see middleware.ts; it grants nothing), so the way out
+ * leads back into that console. A visitor with no session still goes to the front door.
+ */
+function homeFor(): { href: string; label: string } {
+  if (typeof document !== "undefined") {
+    const hint = document.cookie
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("la_session="))
+      ?.slice("la_session=".length);
+    if (hint === "owner") return { href: "/owner/live", label: "Back to your console" };
+    if (hint === "employee") return { href: "/employee/live", label: "Back to your console" };
+  }
+  return { href: "/", label: "Go to the start" };
+}
+
 export default function RouteError({
   error,
   reset,
@@ -28,6 +49,7 @@ export default function RouteError({
   reset: () => void;
 }) {
   const described = describeError(error);
+  const home = homeFor();
 
   useEffect(() => {
     // The message shown is deliberately short; the stack is what a developer needs and
@@ -62,8 +84,8 @@ export default function RouteError({
             <button type="button" onClick={reset} className="btn btn-primary">
               Try again
             </button>
-            <a href="/" className="btn btn-secondary">
-              Go to the start
+            <a href={home.href} className="btn btn-secondary">
+              {home.label}
             </a>
             {/* Next's digest is what ties this to the server log entry. */}
             {error.digest && (

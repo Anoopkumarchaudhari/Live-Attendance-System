@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { modalKeyHandler, popModalLayer, pushModalLayer } from "../../lib/modalLayers";
 import { StepList } from "../pwa/StepList";
 import {
   askPermission,
@@ -319,37 +320,15 @@ function PermissionSheet({
   useEffect(() => {
     restoreTo.current = document.activeElement as HTMLElement | null;
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        giveUp.current();
-        return;
-      }
-      if (e.key !== "Tab" || !panel.current) return;
-
-      const focusable = panel.current.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (!first || !last) return;
-
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
+    // Escape, the Tab trap and the scroll lock, through the shared layer stack.
+    const layer = pushModalLayer();
+    const onKey = modalKeyHandler(layer, () => panel.current, () => giveUp.current());
     document.addEventListener("keydown", onKey);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     const raf = requestAnimationFrame(() => panel.current?.focus());
 
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previousOverflow;
+      popModalLayer(layer);
       cancelAnimationFrame(raf);
       restoreTo.current?.focus();
     };

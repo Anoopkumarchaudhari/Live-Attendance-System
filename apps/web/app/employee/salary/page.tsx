@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useApi } from '../../../lib/useApi';
-import { Card, Skeleton } from '../../../components/ui/primitives';
+import { Card, ErrorNote, Skeleton } from '../../../components/ui/primitives';
 import {
   PeriodFilter,
   monthPeriod,
@@ -31,7 +31,7 @@ export default function EmployeeSalaryPage() {
    */
   const query = periodQuery(period);
 
-  const { data, error, loading } = useApi<SalaryPayload & { today?: string }>(
+  const { data, error, loading, reload } = useApi<SalaryPayload & { today?: string }>(
     query === null ? null : `/me/salary${query}`,
   );
 
@@ -53,12 +53,9 @@ export default function EmployeeSalaryPage() {
       </div>
     );
   }
-  if (error)
-    return (
-      <p role="alert" className="text-body text-leave">
-        {error}
-      </p>
-    );
+  // Only the FIRST load has nothing to fall back on. A later failure — a month that
+  // would not fetch — keeps the figures already on screen and says so above them.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
   return (
@@ -66,11 +63,17 @@ export default function EmployeeSalaryPage() {
       {/* Everything on screen collapses for print, so the payslip below is the only
           thing with height and the sheet ends where the document does. */}
       <div className="space-y-6 print:hidden">
+        {error && <ErrorNote message={error} onRetry={reload} retrying={loading} />}
         {period && (
           <PeriodFilter
             period={period}
             onChange={setPeriod}
-            today={data.to}
+            /*
+             * The company's own today, so the month picker's ceiling and the year list
+             * never move with the period. Fed `data.to` before, which after choosing
+             * August became 31 August — and the picker then refused September.
+             */
+            today={data.today ?? data.to}
             actions={
               <button
                 type="button"

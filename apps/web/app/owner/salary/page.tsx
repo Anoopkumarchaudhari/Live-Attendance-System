@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
-import { Card, Skeleton } from '../../../components/ui/primitives';
+import { Card, ErrorNote, Skeleton } from '../../../components/ui/primitives';
 import {
   PeriodFilter,
   monthPeriod,
@@ -57,6 +57,8 @@ interface RosterRow {
 
 interface Roster {
   period: { from: string; to: string };
+  /** The company's local today — what the period control's ceiling is measured from. */
+  today: string;
   employees: RosterRow[];
 }
 
@@ -110,7 +112,7 @@ export default function OwnerSalaryPage() {
    */
   const query = periodQuery(period);
 
-  const { data, error, loading } = useApi<Roster>(
+  const { data, error, loading, reload } = useApi<Roster>(
     query === null ? null : `/owner/salary${query}`,
   );
   const alert = useOptionalAlert();
@@ -274,12 +276,10 @@ export default function OwnerSalaryPage() {
       </div>
     );
   }
-  if (error)
-    return (
-      <p role="alert" className="text-body text-leave">
-        {error}
-      </p>
-    );
+  // Only the first load has nothing to fall back on. A refetch that fails — a period
+  // change, a live reload — keeps the roster on screen and says so above it, with the
+  // period control still there to recover with.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
   return (
@@ -294,12 +294,18 @@ export default function OwnerSalaryPage() {
        * version of this feature.
        */}
       <div className="space-y-6 print:hidden">
+        {error && <ErrorNote message={error} onRetry={reload} retrying={loading} />}
         <header className="flex flex-wrap items-end justify-between gap-4">
           {period && (
             <PeriodFilter
               period={period}
               onChange={setPeriod}
-              today={data.period.to}
+              /*
+               * The company's today, NOT the period's end. Fed `period.to` before, so
+               * after one look at August the month box's ceiling became 31 August and
+               * every later month — including the current one — could not be picked.
+               */
+              today={data.today}
               /*
                * Beside the filter, not beside the table: what it downloads is whatever
                * the filter currently says — this month, this year, or a custom span —

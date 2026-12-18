@@ -21,6 +21,7 @@ import { LetterDocument, LETTER_DESIGNS } from './LetterDocument';
 import { LetterMaker } from './LetterMaker';
 import { SavedLetters } from './SavedLetters';
 import { ScaledLetter } from './ScaledLetter';
+import { ListSkeleton } from '../ui/primitives';
 
 /**
  * The offer letter screen, and the leaving letter screen — one component, told which.
@@ -105,7 +106,7 @@ export function LetterWorkspace({ kind }: { kind: LetterKind }) {
   }, [template, signing, profile.data]);
 
   if ((profile.loading && !profile.data) || (letter.loading && !letter.data)) {
-    return <p className="text-body text-ink3">Loading…</p>;
+    return <ListSkeleton rows={4} label="Loading…" />;
   }
   if (profile.error) return <p className="text-body text-leave">{profile.error}</p>;
   if (letter.error) return <p className="text-body text-leave">{letter.error}</p>;

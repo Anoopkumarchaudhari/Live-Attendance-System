@@ -10,6 +10,7 @@ import {
 import { env } from "../../lib/env";
 import { useOptionalPermission } from "../ui/PermissionDialog";
 import { currentPosition } from "../../lib/geolocate";
+import { CONTROL } from "../ui/Form";
 
 /**
  * §8.7 rule 3 — the office centre, set on a map.
@@ -36,7 +37,7 @@ export interface GeofenceValue {
 const FALLBACK_VIEW = { lat: 28.6139, lng: 77.209 };
 
 const field =
-  "mt-1.5 h-11 w-full border border-line bg-surface px-3 text-body text-ink";
+  CONTROL;
 const labelText = "block text-label font-medium text-ink2";
 
 export function GeofencePicker({

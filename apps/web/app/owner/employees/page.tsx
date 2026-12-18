@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
 import { Avatar } from '../../../components/console/Avatar';
@@ -10,8 +10,11 @@ import { EmployeeCardDialog } from '../../../components/console/EmployeeCard';
 import { EmployeeCardGrid } from '../../../components/console/EmployeeCardGrid';
 import { matchesSearch, type CardContext } from '../../../lib/employeeCard';
 import { Segmented } from '../../../components/ui/Segmented';
-import { Button, Field } from '../../../components/ui/primitives';
+import { Button, Field, ListSkeleton } from '../../../components/ui/primitives';
+import { CONTROL } from '../../../components/ui/Form';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
+import { formatDate } from '../../../lib/dates';
+import { compensationInForce, hourlyBySalary } from '../../../lib/compensation';
 import { useLiveReload } from '../../../lib/live';
 
 /**
@@ -113,6 +116,13 @@ export default function EmployeesPage() {
   }, ['requests']);
 
   const [salaryFor, setSalaryFor] = useState<Employee | null>(null);
+  /**
+   * The company's local today, for the pay dialog's "effective from" default. The
+   * roster response does not carry it, and the browser's UTC date is yesterday for an
+   * Indian owner before 05:30. `/auth/me` returns it and is cached like any other read.
+   */
+  const me = useApi<{ today?: string }>('/auth/me', { silent: true });
+  const today = me.data?.today ?? new Date().toISOString().slice(0, 10);
   const [viewing, setViewing] = useState<Employee | null>(null);
   /** Whose ID card is open. */
   const [cardFor, setCardFor] = useState<Employee | null>(null);
@@ -246,7 +256,12 @@ export default function EmployeesPage() {
         </label>
       </div>
 
-      {view === 'card' && (
+      {/* The grid cannot tell "still loading" from "nobody matches"; it is not asked to. */}
+      {view === 'card' && !roster.data && roster.loading && (
+        <ListSkeleton rows={3} rowClassName="h-48" label="Loading the roster…" />
+      )}
+
+      {view === 'card' && roster.data && (
         <EmployeeCardGrid
           employees={shown.filter((employee) => employee.status !== 'deleted')}
           roster={employees.filter((employee) => employee.status !== 'deleted')}
@@ -449,6 +464,12 @@ export default function EmployeesPage() {
             ))}
           </ul>
 
+          {/* Row-shaped placeholders until the roster lands — the header used to sit
+              over nothing at all for the length of the first request. */}
+          {!roster.data && roster.loading && (
+            <ListSkeleton rows={4} className="p-4 sm:p-5" label="Loading the roster…" />
+          )}
+
           {roster.data && shown.length === 0 && (
             <p className="px-4 py-6 text-body text-ink3 sm:px-5">
               {employees.length === 0 ? 'Nobody has joined yet.' : 'Nobody matches that.'}
@@ -483,6 +504,7 @@ export default function EmployeesPage() {
       {salaryFor && (
         <SalaryDialog
           employee={salaryFor}
+          today={today}
           onClose={() => setSalaryFor(null)}
           onSaved={() => {
             setSalaryFor(null);
@@ -798,20 +820,44 @@ function AccessSection({
  * It never updates: the old row stays queryable, which is what the payroll engine's
  * mid-month segment splitting depends on.
  */
+/** One row of the pay history, as `GET /owner/employees/:id/compensation` returns it. */
+interface CompensationRow {
+  id: string;
+  monthlySalary: string | null;
+  pfPercent: string;
+  allowance: string;
+  overtimeRate: string | null;
+  effectiveFrom: string;
+}
+
 function SalaryDialog({
   employee,
+  today,
   onClose,
   onSaved,
 }: {
   employee: Employee;
+  /** The company's local date — the default for "effective from". */
+  today: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const [salary, setSalary] = useState(employee.monthlySalary ?? '');
   const [department, setDepartment] = useState(employee.department ?? '');
   const [joiningDate, setJoiningDate] = useState(employee.joiningDate ?? '');
-  const [pfPercent, setPfPercent] = useState('0');
-  const [allowance, setAllowance] = useState('0');
+  /**
+   * PF AND THE ALLOWANCE START EMPTY, AND ARE FILLED FROM THE RECORD IN FORCE.
+   *
+   * They used to start at '0'. The roster row carries the salary and the overtime
+   * price but neither of these, so an owner who opened this sheet only to raise
+   * somebody's salary saved a new pay record with PF 0% and no allowance — silently
+   * cancelling both for everyone on 12% PF, from that date, on every payslip after it.
+   * The current record is read first and the form is held until it lands; if that
+   * read fails the boxes stay empty and required, so nothing can be saved over values
+   * nobody has seen.
+   */
+  const [pfPercent, setPfPercent] = useState('');
+  const [allowance, setAllowance] = useState('');
   /**
    * WHAT AN HOUR OF OVERTIME IS WORTH — 'salary' derives it, 'custom' names a price.
    *
@@ -823,18 +869,51 @@ function SalaryDialog({
     employee.overtimeRate === null ? 'salary' : 'custom',
   );
   const [overtimeRate, setOvertimeRate] = useState(employee.overtimeRate ?? '');
-  const [effectiveFrom, setEffectiveFrom] = useState(new Date().toISOString().slice(0, 10));
+  const [effectiveFrom, setEffectiveFrom] = useState(today);
   const alert = useAlert();
   const [saving, setSaving] = useState(false);
+  const formId = useId();
 
+  const history = useApi<{ history: CompensationRow[] }>(
+    `/owner/employees/${employee.id}/compensation`,
+    { silent: true },
+  );
+  const current = useMemo(
+    () => (history.data ? compensationInForce(history.data.history, today) : null),
+    [history.data, today],
+  );
   /*
-   * The company's full-day length, for the "by salary" estimate underneath. Cached by
-   * useApi and already loaded by the Rules screen in most sessions, so this is rarely a
-   * request; silent because an estimate that fails to load is not an error worth a
-   * dialog over a salary form.
+   * The company's full-day length, for the "by salary" estimate underneath — and the
+   * pay defaults, for a person with no record yet. Cached by useApi and already loaded
+   * by the Rules screen in most sessions, so this is rarely a request; silent because an
+   * estimate that fails to load is not an error worth a dialog over a salary form.
    */
-  const rules = useApi<{ minFullDayMinutes: number }>('/owner/rules', { silent: true });
-  const estimate = hourlyBySalary(salary, rules.data?.minFullDayMinutes ?? 480);
+  const rules = useApi<{
+    minFullDayMinutes: number;
+    defaultPfPercent?: string | number | null;
+    defaultAllowance?: string | number | null;
+  }>('/owner/rules', { silent: true });
+
+  // Seeded ONCE, when the record arrives — never again, so a refetch cannot overwrite
+  // what the owner has started typing. Somebody with no pay record at all (the owner's
+  // own account, usually) starts from the company's defaults in Rules instead.
+  const seeded = useRef(false);
+  useEffect(() => {
+    if (seeded.current || !history.data) return;
+    if (current) {
+      seeded.current = true;
+      setPfPercent(current.pfPercent);
+      setAllowance(current.allowance);
+      return;
+    }
+    if (!rules.data) return;
+    seeded.current = true;
+    setPfPercent(rules.data.defaultPfPercent == null ? '0' : String(rules.data.defaultPfPercent));
+    setAllowance(rules.data.defaultAllowance == null ? '0' : String(rules.data.defaultAllowance));
+  }, [current, history.data, rules.data]);
+  /** Nothing may be saved until the current record has been read, or has failed to. */
+  const ready = history.data !== undefined || history.error !== null;
+  const estimate = hourlyBySalary(salary, rules.data?.minFullDayMinutes ?? 480, today);
 
   const save = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -894,30 +973,53 @@ function SalaryDialog({
   };
 
   /*
-   * THE BACKDROP SCROLLS, and on a phone that is not a nicety.
+   * A DRAWER, like the record sheet beside it and the Correct sheet on Attendance.
    *
-   * Five fields, a paragraph and two buttons is comfortably taller than a short handset
-   * in landscape. Centred in a non-scrolling overlay, the form simply overflowed past
-   * both edges and the Save button could not be reached or scrolled to — the dialog
-   * looked complete and could not be completed.
-   *
-   * `items-start sm:items-center` keeps it pinned to the top on a phone: a tall form
-   * that is vertically centred starts with its heading already above the viewport.
+   * This was a hand-rolled centred overlay: no dialog role, no focus trap, no Escape,
+   * and a tap on the backdrop discarded a half-filled pay change without a word. The
+   * Drawer brings all of that, scrolls on a short phone, and puts Cancel and Save in a
+   * footer that is always reachable.
    */
+  const saveBlocked = !ready
+    ? 'Reading the current pay record first, so nothing is saved over it unseen.'
+    : history.error
+      ? 'The current pay record could not be read. Check PF and allowance before saving.'
+      : undefined;
+
   return (
-    <div
-      className="fixed inset-0 z-30 flex items-start justify-center overflow-y-auto bg-ink/40 p-4 sm:items-center"
-      onClick={onClose}
+    <Drawer
+      open
+      onClose={onClose}
+      title={employee.name}
+      footer={
+        <div className="flex gap-2">
+          <Button variant="secondary" className="flex-1" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            form={formId}
+            className="flex-1"
+            disabled={saving || !ready}
+            disabledReason={saving ? 'Saving…' : saveBlocked}
+          >
+            {saving ? 'Saving…' : 'Save'}
+          </Button>
+        </div>
+      }
     >
       <form
+        id={formId}
         onSubmit={save}
-        onClick={(event) => event.stopPropagation()}
-        className="my-auto w-full max-w-sm space-y-4 rounded-card border border-line bg-surface p-5 sm:p-6"
+        className="space-y-4"
         aria-label={`Compensation for ${employee.name}`}
       >
-        <h3 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
-          {employee.name}
-        </h3>
+        {history.error && (
+          <p role="alert" className="border-l-4 border-warn bg-warn-soft/18 px-4 py-3 text-label text-warn">
+            The current pay record could not be read, so PF and allowance are blank. Fill
+            them in from the last payslip before saving — a saved record replaces both.
+          </p>
+        )}
 
         <Labelled label="Department">
           <input
@@ -925,9 +1027,9 @@ function SalaryDialog({
             onChange={(e) => setDepartment(e.target.value)}
             maxLength={100}
             placeholder="Unassigned"
-            className="w-full border border-line bg-surface px-3 py-2 text-body"
+            className={CONTROL}
           />
-          <span className="mt-1 block text-label text-ink3">
+          <span className="mt-1.5 block text-label text-ink3">
             Saved on its own — it is not part of the pay record.
           </span>
         </Labelled>
@@ -937,9 +1039,9 @@ function SalaryDialog({
             type="date"
             value={joiningDate}
             onChange={(e) => setJoiningDate(e.target.value)}
-            className="w-full border border-line bg-surface px-3 py-2 text-body"
+            className={CONTROL}
           />
-          <span className="mt-1 block text-label text-ink3">
+          <span className="mt-1.5 block text-label text-ink3">
             Also saved on its own. Absences and paid week-offs are counted from this day.
           </span>
         </Labelled>
@@ -948,38 +1050,60 @@ function SalaryDialog({
           <input
             type="number"
             step="0.01"
+            min={0}
+            inputMode="decimal"
             value={salary}
             onChange={(e) => setSalary(e.target.value)}
-            className="w-full border border-line bg-surface px-3 py-2 text-body"
+            className={CONTROL}
           />
         </Labelled>
-        <Labelled label="PF %">
-          <input
-            type="number"
-            step="0.01"
-            value={pfPercent}
-            onChange={(e) => setPfPercent(e.target.value)}
-            className="w-full border border-line bg-surface px-3 py-2 text-body"
-          />
-        </Labelled>
-        <Labelled label="Allowance">
-          <input
-            type="number"
-            step="0.01"
-            value={allowance}
-            onChange={(e) => setAllowance(e.target.value)}
-            className="w-full border border-line bg-surface px-3 py-2 text-body"
-          />
-        </Labelled>
+        <div className="grid grid-cols-2 gap-3">
+          <Labelled label="PF %">
+            <input
+              type="number"
+              step="0.01"
+              min={0}
+              max={100}
+              required
+              inputMode="decimal"
+              value={pfPercent}
+              placeholder={ready ? undefined : '…'}
+              onChange={(e) => setPfPercent(e.target.value)}
+              className={CONTROL}
+            />
+          </Labelled>
+          <Labelled label="Allowance">
+            <input
+              type="number"
+              step="0.01"
+              min={0}
+              required
+              inputMode="decimal"
+              value={allowance}
+              placeholder={ready ? undefined : '…'}
+              onChange={(e) => setAllowance(e.target.value)}
+              className={CONTROL}
+            />
+          </Labelled>
+        </div>
+        {current && (
+          <p className="tnum text-label text-ink3">
+            In force since {formatDate(current.effectiveFrom)}:{' '}
+            {current.monthlySalary ? formatMoney(current.monthlySalary) : 'no salary'} · PF{' '}
+            {current.pfPercent}% · allowance {formatMoney(current.allowance)}.
+          </p>
+        )}
 
         <div className="block text-body">
-          <span className="mb-1 block font-medium text-ink2">Overtime price per hour</span>
-          <Segmented
-            label="How overtime is priced"
-            options={OVERTIME_MODE_OPTIONS}
-            value={overtimeMode}
-            onChange={setOvertimeMode}
-          />
+          <span className="block text-label font-medium text-ink2">Overtime price per hour</span>
+          <div className="mt-1.5">
+            <Segmented
+              label="How overtime is priced"
+              options={OVERTIME_MODE_OPTIONS}
+              value={overtimeMode}
+              onChange={setOvertimeMode}
+            />
+          </div>
           {overtimeMode === 'salary' ? (
             <span className="mt-1.5 block text-label text-ink3">
               Worked out from the salary: the daily rate spread over a full day&rsquo;s
@@ -998,11 +1122,12 @@ function SalaryDialog({
                 type="number"
                 step="0.01"
                 min={0}
+                inputMode="decimal"
                 value={overtimeRate}
                 onChange={(e) => setOvertimeRate(e.target.value)}
                 placeholder="0.00"
                 aria-label="Overtime price per hour"
-                className="mt-2 w-full border border-line bg-surface px-3 py-2 text-body"
+                className={CONTROL}
               />
               <span className="mt-1.5 block text-label text-ink3">
                 Paid for every approved hour of overtime. Leave it blank to go back to
@@ -1016,8 +1141,9 @@ function SalaryDialog({
           <input
             type="date"
             value={effectiveFrom}
+            required
             onChange={(e) => setEffectiveFrom(e.target.value)}
-            className="w-full border border-line bg-surface px-3 py-2 text-body"
+            className={CONTROL}
           />
         </Labelled>
 
@@ -1025,25 +1151,8 @@ function SalaryDialog({
           This adds a new record from that date. Earlier records are kept, so past
           payslips do not change.
         </p>
-
-        <div className="flex gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="btn btn-secondary flex-1"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={saving}
-            className="btn btn-primary flex-1"
-          >
-            {saving ? 'Saving…' : 'Save'}
-          </button>
-        </div>
       </form>
-    </div>
+    </Drawer>
   );
 }
 
@@ -1052,28 +1161,11 @@ const OVERTIME_MODE_OPTIONS = [
   { value: 'custom' as const, label: 'Custom' },
 ];
 
-/**
- * The "by salary" overtime rate for THIS month, as a decimal string, or null while there
- * is no salary to derive it from.
- *
- * AN ESTIMATE, AND SAID TO BE ONE. The engine prices each overtime day by the length of a
- * full day on that date and the days in that month; this uses today's month and the
- * company's current full-day length, which is what the owner is looking at while they
- * decide. A payslip never reads this figure.
- */
-function hourlyBySalary(salary: string, fullDayMinutes: number): string | null {
-  const monthly = Number(salary);
-  if (salary.trim() === '' || !Number.isFinite(monthly) || monthly <= 0) return null;
-  const now = new Date();
-  const daysInMonth = new Date(Date.UTC(now.getFullYear(), now.getMonth() + 1, 0)).getUTCDate();
-  const hours = (fullDayMinutes > 0 ? fullDayMinutes : 480) / 60;
-  return (monthly / daysInMonth / hours).toFixed(2);
-}
-
+/** A label over a control, in the shape every form in the product uses. */
 function Labelled({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block text-body">
-      <span className="mb-1 block font-medium text-ink2">{label}</span>
+      <span className="block text-label font-medium text-ink2">{label}</span>
       {children}
     </label>
   );

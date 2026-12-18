@@ -4,7 +4,8 @@ import { useCallback, useMemo, useState } from 'react';
 import type { HolidayType } from '@liveattendance/shared';
 import { Drawer } from '../../../components/ui/Drawer';
 import { ConfirmDialog } from '../../../components/ui/ConfirmDialog';
-import { Button } from '../../../components/ui/primitives';
+import { Button, ErrorNote, ListSkeleton } from '../../../components/ui/primitives';
+import { CONTROL, CONTROL_BARE } from '../../../components/ui/Form';
 import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, useApi } from '../../../lib/useApi';
 import { formatDate, WEEKDAY_NAMES, weekdayOf } from '../../../lib/dates';
@@ -74,21 +75,29 @@ export default function HolidaysPage() {
     return map;
   }, [data]);
 
-  const years = Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - 1 + i);
+  // Two years back as well as three ahead: last year's list is what an owner checks a
+  // disputed absence against.
+  const years = Array.from({ length: 6 }, (_, i) => new Date().getFullYear() - 2 + i);
 
-  if (loading && !data) {
-    return <p className="text-body text-ink3">Loading…</p>;
+  /*
+   * THE PREVIOUS YEAR IS NOT SHOWN UNDER THE NEW HEADING. `useApi` keeps the last answer
+   * while the next loads, so switching to 2027 printed "6 holidays in 2027" over 2026's
+   * cells for the length of the request. A year that is not the one asked for is treated
+   * as not loaded.
+   */
+  const current = data && Number(data.year) === year ? data : null;
+
+  if (!current && !error) {
+    return <ListSkeleton rows={4} rowClassName="h-40" label={`Loading ${year}…`} />;
   }
-  if (error) {
-    return (
-      <p role="alert" className="text-body text-leave">
-        {error}
-      </p>
-    );
+  if (error && !current) {
+    return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   }
+  if (!current) return null;
 
   return (
     <div className="space-y-6">
+      {error && <ErrorNote message={error} onRetry={reload} retrying={loading} />}
       <div className="flex flex-wrap items-end gap-3">
         <label className="min-w-[8rem]">
           <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">
@@ -97,7 +106,7 @@ export default function HolidaysPage() {
           <select
             value={year}
             onChange={(event) => setYear(Number(event.target.value))}
-            className="mt-1 block h-11 w-full border border-line bg-surface px-3 text-body text-ink"
+            className={`${CONTROL} block`}
           >
             {years.map((option) => (
               <option key={option} value={option}>
@@ -108,8 +117,13 @@ export default function HolidaysPage() {
         </label>
 
         <p className="text-body text-ink3">
-          <span className="tnum font-medium text-ink">{data?.holidays.length ?? 0}</span>{' '}
-          {data?.holidays.length === 1 ? 'holiday' : 'holidays'} in {year}
+          <span className="tnum font-medium text-ink">{current.holidays.length}</span>{' '}
+          {current.holidays.length === 1 ? 'holiday' : 'holidays'} in {year}
+          {/* The one instruction this screen needs, where a tooltip used to be the only
+              copy of it — and a tooltip never shows on a phone. */}
+          <span className="block text-label text-ink3 sm:inline sm:before:content-['_·_']">
+            Press any date to add or change a holiday.
+          </span>
         </p>
       </div>
 
@@ -295,7 +309,7 @@ function HolidayDrawer({
     setSaving(false);
   }, [date, alert, onSaved]);
 
-  const field = 'h-11 w-full border border-line bg-raised px-3 text-body text-ink';
+  const field = CONTROL_BARE;
 
   return (
     <Drawer

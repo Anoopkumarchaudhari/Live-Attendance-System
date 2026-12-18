@@ -1904,92 +1904,16 @@
  * purpose. See the `tone` prop.
  * ------------------------------------------------------------------------ */
 
-/**
- * The angle the conic gradient is drawn from, as a REGISTERED property.
+/*
+ * The default tone for a panel that sets none. `--rim` holds a token's RGB channels and
+ * is what tints a toned card's heading band and colours its hairline (see `.tone-card`
+ * and `.tone-head` below); the Card primitive overrides it per panel.
  *
- * This is the whole trick, and it is why the line moves at all: a bare custom
- * property is a string as far as the animation engine is concerned, so `--rim-angle:
- * 0deg -> 360deg` would jump rather than sweep. Registering it with a `<angle>`
- * syntax makes it a typed value the browser can interpolate.
- *
- * WHERE IT IS NOT SUPPORTED (Firefox before 128, Safari before 16.4) the declaration
- * is dropped, the angle stays at its initial value, and the rim renders as a STATIC
- * gradient edge on hover. That is a perfectly good hover state — the effect
- * degrades to a quieter version of itself rather than to nothing or to a bug.
- */
-
-
-/**
- * How bright the travelling flare is, as a REGISTERED number so it can be animated.
- *
- * The blink lives here rather than on `opacity` because the flare is a BACKGROUND LAYER
- * on the button — one of five — and CSS cannot animate the opacity of a single layer.
- * Animating the alpha the layer is drawn with does the same job.
- */
-
-
-/**
- * THE RIM'S COLOURS, and the default for a toned card's `--rim`.
- *
- * Channels, not finished colours, because every consumer needs an alpha of its own.
+ * (The animated five-colour rim that once lived here, with its registered `--rim-angle`
+ * and `--rim-glow` properties, is gone — see the RIM note in the button block above.
+ * Only this default survived it.)
  */
 :root {
-  /*
-   * THE FIVE COLOURS THE RIM RUNS THROUGH — red, blue, orange, green, pink, and back to
-   * red so the ring closes on itself with no seam.
-   *
-   * ONE SEQUENCE FOR EVERY BUTTON. It was a pair derived from whatever the card's own
-   * tone happened to be, which meant a blue panel's buttons swept blue on blue and the
-   * effect disappeared exactly where it was least wanted. A fixed sequence cannot collide
-   * with what it is drawn on, because it is never only one colour.
-   *
-   * DEEPENED FROM THE OBVIOUS VALUES, and that is the only liberty taken with the brief:
-   * these have to read on BOTH surfaces, a near-black card and a pale one, from a single
-   * set. A bright orange is 6:1 on the dark card and 2.2:1 on the light — it disappears
-   * on half the product. Every value here clears 3:1 on both (worst case: blue at 3.30 on
-   * dark, orange and green at 3.00 on light).
-   */
-
-  /*
-   * THE GRADIENTS THEMSELVES ARE NOT DECLARED HERE, and that is a rule rather than a
-   * preference. A conic gradient that reads `var(--rim-angle)` has to be declared ON THE
-   * ELEMENT THAT ANIMATES IT. A custom property is SUBSTITUTED WHERE IT IS DECLARED, so
-   * written on `:root` it is resolved once, against the root's own angle, and every
-   * element inherits a gradient frozen at zero degrees: it renders perfectly and never
-   * moves.
-   *
-   * That is not a theory. It was written that way, three frames across one lap came back
-   * byte-identical, and it is exactly the "gradient rim does not move" this was reported
-   * as.
-   *
-   * Only the five colours live up here. They depend on nothing.
-   */
-
-  /**
-   * THE FLARE — a short, bright line that runs ahead of the colours.
-   *
-   * Declared on the button for the same reason the sweep is; what follows is the
-   * reasoning behind it rather than the value.
-   *
-   * THE COLOUR RING ALONE READ AS STATIONARY, which is the whole reason this exists. Five
-   * colours evenly spaced around a border, all of much the same brightness, rotating
-   * smoothly: there is no feature in that for an eye to lock onto, so it animates
-   * perfectly and looks like it is standing still. Frames half a second apart proved the
-   * angle was moving while the effect still read as a static rainbow.
-   *
-   * A narrow white arc IS a feature. It has a leading edge, it crosses corners, and it
-   * passes — you can see where it is. `--rim-glow` fades it in and out on top of that, so
-   * it pulses as it travels rather than sliding round at one brightness.
-   *
-   * 42 degrees of 360 is deliberately short: a long flare is just a second colour band,
-   * and the point of this one is a LINE.
-   */
-
-  /*
-   * STILL PER PANEL, and not part of the sweep. `--rim` is what tints a card's heading
-   * and colours its hairline on the Rules screen. The travelling line belongs to buttons
-   * alone, and the two are independent.
-   */
   --rim: var(--gold);
 }
 

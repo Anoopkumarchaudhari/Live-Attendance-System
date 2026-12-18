@@ -1224,7 +1224,10 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
    */
   fastify.get('/owner/salary', owner, async (req) => {
     const { tenant, company } = context(req);
-    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, localDateFor(company.timezone));
+    // Returned alongside the period: the screen's month picker needs the company's own
+    // today to know how far forward it may go, and the period's end is not that.
+    const today = localDateFor(company.timezone);
+    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, today);
 
     return fastify.withTenant(tenant, async (client) => {
       const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
@@ -1273,7 +1276,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         });
       }
 
-      return { period: { from, to }, employees };
+      return { period: { from, to }, today, employees };
     });
   });
 

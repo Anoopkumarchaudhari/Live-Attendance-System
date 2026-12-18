@@ -16,12 +16,26 @@ export function GeofenceCard({
   distanceMetres,
   accuracyMetres,
   officeName,
+  strict = true,
+  unavailable = null,
 }: {
   radiusMetres: number;
   /** Null while the fix is still being acquired. */
   distanceMetres: number | null;
   accuracyMetres: number | null;
   officeName: string;
+  /**
+   * Whether a punch outside the area is REFUSED (strict) or recorded and flagged. The
+   * card used to say "too far to punch" either way, while the Rules screen told the
+   * same person their punch would be recorded and flagged — two answers to one question.
+   */
+  strict?: boolean | undefined;
+  /**
+   * Why there is no fix, when there is none — a blocked permission, usually. Without
+   * it the card says "Locating…" for as long as the page is open, which is a search
+   * that can never end presented as one that is about to.
+   */
+  unavailable?: string | null | undefined;
 }) {
   const inside = distanceMetres !== null && distanceMetres <= radiusMetres;
 
@@ -45,7 +59,7 @@ export function GeofenceCard({
           role="img"
           aria-label={
             distanceMetres === null
-              ? "Waiting for a location fix."
+              ? (unavailable ?? "Waiting for a location fix.")
               : `${Math.round(distanceMetres)} metres from the office. The allowed radius is ${radiusMetres} metres.`
           }
         >
@@ -94,12 +108,19 @@ export function GeofenceCard({
 
         <div className="min-w-0">
           {distanceMetres === null ? (
-            <>
-              <p className="text-h1 text-ink2">Locating…</p>
-              <p className="mt-1 text-label text-ink3">
-                Waiting for a GPS fix. This can take a few seconds indoors.
-              </p>
-            </>
+            unavailable ? (
+              <>
+                <p className="text-h1 text-ink2">No location</p>
+                <p className="mt-1 text-label text-warn">{unavailable}</p>
+              </>
+            ) : (
+              <>
+                <p className="text-h1 text-ink2">Locating…</p>
+                <p className="mt-1 text-label text-ink3">
+                  Waiting for a GPS fix. This can take a few seconds indoors.
+                </p>
+              </>
+            )
           ) : (
             <>
               <p
@@ -110,7 +131,9 @@ export function GeofenceCard({
               <p className="mt-1 text-body text-ink2">
                 {inside
                   ? "Inside the allowed area."
-                  : `${Math.round(distanceMetres - radiusMetres)} m too far to punch.`}
+                  : strict
+                    ? `${Math.round(distanceMetres - radiusMetres)} m too far to punch.`
+                    : `${Math.round(distanceMetres - radiusMetres)} m outside the area — a punch is recorded, and flagged for your employer.`}
               </p>
               <p className="mt-1 text-label text-ink3">
                 Allowed radius <span className="tnum">{radiusMetres} m</span>

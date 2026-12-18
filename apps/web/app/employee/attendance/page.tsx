@@ -37,6 +37,8 @@ import {
   type AttendanceDocumentData,
 } from '../../../components/console/AttendanceDocument';
 import { PrintSheet } from '../../../components/console/PrintSheet';
+import { ErrorNote, ListSkeleton, StatusChip } from '../../../components/ui/primitives';
+import type { DayStatus } from '@liveattendance/shared';
 
 /**
  * §9 Attendance — the current month by default. READ-ONLY.
@@ -233,25 +235,6 @@ function LateReason({ text }: { text: string }) {
   );
 }
 
-/** A letter alongside every colour, per §4. */
-const LETTER: Record<string, string> = {
-  present: 'P',
-  half_day: 'H',
-  absent: 'A',
-  leave: 'L',
-  weekend: 'W',
-  holiday: 'F',
-};
-
-const STYLE: Record<string, string> = {
-  present: 'bg-present-soft/10 text-present',
-  half_day: 'bg-half-soft/20 text-half',
-  absent: 'bg-absent-soft/10 text-absent',
-  leave: 'bg-leave-soft/10 text-leave',
-  weekend: 'bg-weekoff/20 text-ink3',
-  holiday: 'bg-holiday/10 text-holiday',
-};
-
 export default function EmployeeAttendancePage() {
   /**
    * Null until the first response says what "today" is IN THE COMPANY'S ZONE — the same
@@ -352,8 +335,12 @@ export default function EmployeeAttendancePage() {
     };
   }, [sheet]);
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
-  if (error) return <p className="text-body text-leave">{error}</p>;
+  if (loading && !data) {
+    return <ListSkeleton rows={6} label="Loading your attendance…" />;
+  }
+  // Only the first load has nothing to fall back on; a month that would not fetch keeps
+  // the rows already on screen and is reported above them.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
   /*
@@ -373,7 +360,8 @@ export default function EmployeeAttendancePage() {
      * a download prints the filters, the cards and the browser's URL footer, and the
      * document behind all of it — see PrintSheet.
      */
-    <div className="space-y-4 print:hidden">
+    <div className="space-y-6 print:hidden">
+      {error && <ErrorNote message={error} onRetry={reload} retrying={loading} />}
       {/*
         THE QUESTION, ABOVE THEIR OWN RECORD.
 
@@ -470,7 +458,7 @@ export default function EmployeeAttendancePage() {
             </thead>
             <tbody className="divide-y divide-line">
               {rows.map((row) => (
-                <tr key={row.id} className={row.edited ? 'bg-warn-soft/18/40' : undefined}>
+                <tr key={row.id} className={row.edited ? 'bg-warn-soft/12' : undefined}>
                   <td className="tnum px-4 py-3 text-ink2">
                     {formatDate(row.workDate)}
                     {/* The weekday, under the date. This list runs across a week, and
@@ -506,14 +494,9 @@ export default function EmployeeAttendancePage() {
                   </td>
                   <td className="px-4 py-3">{formatTime(row.lastOut, data.timezone)}</td>
                   <td className="px-4 py-3">
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-label font-medium ${
-                        STYLE[row.dayStatus] ?? 'bg-raised text-ink2'
-                      }`}
-                    >
-                      <span aria-hidden="true">{LETTER[row.dayStatus] ?? '?'}</span>
-                      {row.dayStatus.replace('_', ' ')}
-                    </span>
+                    {/* The same chip, letter and wording as every other screen —
+                        "Week off", not "weekend". */}
+                    <StatusChip status={row.dayStatus as DayStatus} />
                   </td>
                   <td className="px-4 py-3 text-ink3">
                     {formatWorkedHours(row.workedMinutes)}
@@ -579,13 +562,8 @@ export default function EmployeeAttendancePage() {
                   <span className="text-ink2">{weekdayShort(row.workDate)}</span>{' '}
                   {formatDate(row.workDate)}
                 </p>
-                <span
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-pill px-2 py-0.5 text-label font-medium ${
-                    STYLE[row.dayStatus] ?? 'bg-raised text-ink2'
-                  }`}
-                >
-                  <span aria-hidden="true">{LETTER[row.dayStatus] ?? '?'}</span>
-                  {row.dayStatus.replace('_', ' ')}
+                <span className="shrink-0">
+                  <StatusChip status={row.dayStatus as DayStatus} />
                 </span>
               </div>
 

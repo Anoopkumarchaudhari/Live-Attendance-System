@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { modalKeyHandler, popModalLayer, pushModalLayer } from "../../lib/modalLayers";
 
 /**
  * DESIGN_PROMPT.md §4 — Drawer.
@@ -70,42 +71,29 @@ export function Drawer({
 
     restoreTo.current = document.activeElement as HTMLElement | null;
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        closeRef.current();
-        return;
-      }
-      if (e.key !== "Tab" || !panel.current) return;
-
-      // Focus trap. Without it, Tab walks out of the sheet into the page behind and
-      // the user is typing into a form they cannot see.
-      const focusable = panel.current.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
-      );
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (!first || !last) return;
-
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
+    // Escape and the Tab trap, answered only while this is the topmost layer — and the
+    // body scroll lock, taken and released by the stack. See lib/modalLayers.
+    const layer = pushModalLayer();
+    const onKey = modalKeyHandler(layer, () => panel.current, () => closeRef.current());
     document.addEventListener("keydown", onKey);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
 
     // Move focus in, so a screen reader starts reading the sheet rather than staying
     // behind it. Deferred a frame: the panel is not laid out on the first effect pass.
-    const raf = requestAnimationFrame(() => panel.current?.focus());
+    //
+    // UNLESS A FIELD INSIDE ALREADY HAS IT. A sheet whose whole purpose is one textarea
+    // (the late-reason sheet) autofocuses that box on mount; focusing the panel a frame
+    // later took it away again, so on a phone the keyboard opened and closed and the
+    // person had to tap the box they were already in.
+    const raf = requestAnimationFrame(() => {
+      const node = panel.current;
+      if (!node) return;
+      if (node.contains(document.activeElement)) return;
+      node.focus();
+    });
 
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previousOverflow;
+      popModalLayer(layer);
       cancelAnimationFrame(raf);
       restoreTo.current?.focus();
     };

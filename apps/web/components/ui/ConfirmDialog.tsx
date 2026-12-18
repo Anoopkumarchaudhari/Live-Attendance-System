@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { modalKeyHandler, popModalLayer, pushModalLayer } from "../../lib/modalLayers";
 
 /**
  * A yes/no gate in front of an action worth asking about twice.
@@ -64,34 +65,15 @@ export function ConfirmDialog({
 
     restoreTo.current = document.activeElement as HTMLElement | null;
 
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        cancelRef.current();
-        return;
-      }
-      if (e.key !== "Tab" || !panel.current) return;
-
-      // Focus trap. Without it, Tab walks out of the dialog into the page behind and
-      // the person is operating a screen they cannot see.
-      const focusable = panel.current.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (!first || !last) return;
-
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-
+    /*
+     * Escape, the Tab trap and the scroll lock come from the shared layer stack — see
+     * lib/modalLayers. It also closes the gap this dialog had while `busy`: with both
+     * buttons disabled nothing inside was focusable, the trap had nothing to hold, and
+     * Tab walked straight out of a dialog that was still modal.
+     */
+    const layer = pushModalLayer();
+    const onKey = modalKeyHandler(layer, () => panel.current, () => cancelRef.current());
     document.addEventListener("keydown", onKey);
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
 
     /*
      * FOCUS LANDS ON CANCEL, never on the confirm button.
@@ -107,7 +89,7 @@ export function ConfirmDialog({
 
     return () => {
       document.removeEventListener("keydown", onKey);
-      document.body.style.overflow = previousOverflow;
+      popModalLayer(layer);
       cancelAnimationFrame(raf);
       restoreTo.current?.focus();
     };

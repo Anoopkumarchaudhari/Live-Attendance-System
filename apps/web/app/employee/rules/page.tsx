@@ -2,8 +2,9 @@
 
 import { formatHhMm, formatWorkedDuration } from '../../../lib/dates';
 import { checkExplanation } from '../../../lib/ruleCards';
-import { useApi } from '../../../lib/useApi';
+import { formatMoney, useApi } from '../../../lib/useApi';
 import type { RuleSection } from '../../../lib/ruleOverrides';
+import { ListSkeleton, ErrorNote } from '../../../components/ui/primitives';
 
 /**
  * §9 Rules — read-only. "Exists to make disputes rarer."
@@ -54,10 +55,12 @@ function GroupMark({ on }: { on: boolean }) {
 }
 
 export default function EmployeeRulesPage() {
-  const { data, error, loading } = useApi<Rules>('/me/rules');
+  const { data, error, loading, reload } = useApi<Rules>('/me/rules');
 
-  if (loading && !data) return <p className="text-body text-ink3">Loading…</p>;
-  if (error) return <p className="text-body text-leave">{error}</p>;
+  if (loading && !data) return <ListSkeleton rows={4} label="Loading…" />;
+  // Only the first load has nothing to fall back on; a refetch that fails keeps what is
+  // on screen and is reported above it.
+  if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
   const weekOff = data.weekOffDays.map((day) => DAYS[day]).filter(Boolean).join(', ') || 'None';
@@ -170,7 +173,7 @@ export default function EmployeeRulesPage() {
         <dl className="mt-4 space-y-2 text-body">
           <Row label="Paid leave per month" value={`${data.paidLeavePerMonth} days`} />
           <Row label="Default PF" value={`${data.defaultPfPercent}%`} />
-          <Row label="Default allowance" value={data.defaultAllowance} />
+          <Row label="Default allowance" value={formatMoney(data.defaultAllowance)} />
         </dl>
         <p className="mt-3 text-label text-ink3">
           Your own salary, PF and allowance are on your profile. These are the company

@@ -178,13 +178,26 @@ export default function DashboardPage() {
    * shown again the next tick catches it up. The live stream covers the gaps in between
    * — a punch, a leave request, a join — so a change is on screen before the tick.
    */
+  // Bumps the day sheet, which fetches on its own, along with the rest.
+  const [reloads, setReloads] = useState(0);
+  const refresh = useCallback(() => {
+    reload();
+    setReloads((n) => n + 1);
+  }, [reload]);
+  /*
+   * `refresh`, NOT `reload`, from the poll and the stream. The day sheet fetches its own
+   * list of people and re-reads only when `reloads` moves, so with the poll calling the
+   * bare `reload` the Now sheet above it advanced every thirty seconds while the day
+   * sheet under it stayed at whatever it first showed — two answers to "who is in" on
+   * one screen, until somebody pressed Refresh.
+   */
   useEffect(() => {
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") reload();
+      if (document.visibilityState === "visible") refresh();
     }, REFRESH_MS);
     return () => clearInterval(timer);
-  }, [reload]);
-  useLiveReload(reload, ["attendance", "leave", "requests"]);
+  }, [refresh]);
+  useLiveReload(refresh, ["attendance", "leave", "requests"]);
 
   const [refreshedAt, setRefreshedAt] = useState<number | null>(null);
   const [clock, setClock] = useState(() => Date.now());
@@ -195,12 +208,6 @@ export default function DashboardPage() {
     const timer = setInterval(() => setClock(Date.now()), 15_000);
     return () => clearInterval(timer);
   }, []);
-  // Bumps the day sheet, which fetches on its own, along with the rest.
-  const [reloads, setReloads] = useState(0);
-  const refresh = useCallback(() => {
-    reload();
-    setReloads((n) => n + 1);
-  }, [reload]);
 
   const [drawer, setDrawer] = useState<DrawerRequest | null>(null);
   const [trend, setTrend] = useState<"rate" | "mix">("rate");
@@ -298,7 +305,9 @@ export default function DashboardPage() {
        * above the calendar. `order-*` does the reshuffle without two copies of anything.
        */}
       <div className="grid gap-6 xl:grid-cols-5">
-        <Card title="Needs you" className="order-1 print:hidden xl:col-span-2">
+        {/* `self-start`: a list of at most six lines beside a chart card; stretched to
+            the chart's height it was mostly empty panel. */}
+        <Card title="Needs you" className="order-1 print:hidden xl:col-span-2 xl:self-start">
           <NeedsYou needs={data.needsYou} />
         </Card>
 
@@ -492,6 +501,9 @@ const NO_DEPARTMENT = "__none";
  * fetched: the list is at most one row per person per day, and a department filter
  * over it is a filter, not a sum.
  */
+/** Rows a tile drawer unfolds at a time. */
+const DRAWER_PAGE = 100;
+
 function TileDrawer({
   request,
   timezone,
@@ -504,6 +516,8 @@ function TileDrawer({
   const [members, setMembers] = useState<Member[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [department, setDepartment] = useState(ALL_DEPARTMENTS);
+  /** How many rows are unfolded — see the foot of the list. */
+  const [visible, setVisible] = useState(DRAWER_PAGE);
 
   useEffect(() => {
     if (!request) return;
@@ -511,6 +525,7 @@ function TileDrawer({
     // while the fetch is in flight; the department starts where the opener pointed.
     setMembers(null);
     setError(null);
+    setVisible(DRAWER_PAGE);
     setDepartment(
       request.department === undefined
         ? ALL_DEPARTMENTS
@@ -603,7 +618,7 @@ function TileDrawer({
 
       {members && shown.length > 0 && (
         <ul className="mt-5 divide-y divide-line">
-          {shown.map((member, index) => (
+          {shown.slice(0, visible).map((member, index) => (
             <li
               // Over a range one person appears on several days: the key needs the date.
               key={`${member.id}-${member.workDate ?? index}`}
@@ -629,6 +644,27 @@ function TileDrawer({
             </li>
           ))}
         </ul>
+      )}
+
+      {/*
+       * A WINDOW, NOT THE WHOLE LIST. Over a month this is one row per person per day;
+       * at the size of company this product is built for that is a list the browser
+       * cannot draw, and nobody reads past the first screen of it anyway. The count
+       * says how long the list really is, and the button unfolds it a page at a time.
+       */}
+      {members && shown.length > visible && (
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <span className="text-label text-ink3">
+            Showing {visible} of {shown.length}
+          </span>
+          <button
+            type="button"
+            onClick={() => setVisible((n) => n + DRAWER_PAGE)}
+            className="btn btn-secondary btn-sm"
+          >
+            Show {Math.min(DRAWER_PAGE, shown.length - visible)} more
+          </button>
+        </div>
       )}
     </Drawer>
   );

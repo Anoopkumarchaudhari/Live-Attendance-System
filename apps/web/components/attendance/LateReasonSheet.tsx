@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Drawer } from "../ui/Drawer";
 import { Button } from "../ui/primitives";
 import { formatHhMm } from "../../lib/dates";
+import { CONTROL_AREA } from "../ui/Form";
 
 /**
  * The box a late arrival fills in before their check-in goes through.
@@ -144,7 +145,7 @@ export function LateReasonSheet({
             value={text}
             onChange={(event) => setText(event.target.value)}
             placeholder="Held up in traffic on the bypass"
-            className="w-full border border-line bg-raised px-3 py-2 text-body text-ink"
+            className={CONTROL_AREA}
           />
           <span className="mt-1 block text-label text-ink3">
             {/* Said plainly and up front. Somebody who discovers afterwards that their
