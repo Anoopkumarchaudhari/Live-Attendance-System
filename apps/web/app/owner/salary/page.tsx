@@ -19,7 +19,8 @@ import {
   SalaryOverview,
   type SalaryPayload,
 } from '../../../components/console/SalaryBreakdown';
-import { PayslipDocument } from '../../../components/console/PayslipDocument';
+import { PayslipSheet } from '../../../components/console/PayslipDocument';
+import { PrintSheet } from '../../../components/console/PrintSheet';
 import {
   PayslipStackDocument,
   type SlipsExport,
@@ -39,7 +40,7 @@ import { whenLogoReady } from '../../../lib/print';
  * The drill-down renders the SAME component the employee's own screen does, from the
  * same response shape. An owner and an employee reading the same month therefore
  * cannot be shown different numbers — which is the one thing a payroll screen must
- * never do. It is a summary on both; the workings are on the slip it downloads.
+ * never do.
  */
 
 interface RosterRow {
@@ -185,7 +186,7 @@ export default function OwnerSalaryPage() {
   }, [period, employeeIds, alert]);
 
   /**
-   * The stack of slips: everyone the table is showing, one sheet each.
+   * The stack of slips: everyone the table is showing, four to a sheet.
    *
    * THE SAME TICKS AS THE REGISTER. Narrow the table to two people and the download is
    * two slips; leave it at everyone and it is the whole roster's. The ids go to the
@@ -322,7 +323,7 @@ export default function OwnerSalaryPage() {
                   />
                   {/*
                    * ONE DOWNLOAD CONTROL, TWO DOCUMENTS. The register is one sheet for the
-                   * owner's file; the slips are one sheet per person, to hand out. Both
+                   * owner's file; the slips are one per person, to cut out and hand over. Both
                    * follow the ticks beside them, and the menu is the same control the
                    * attendance screen uses for the same choice.
                    *
@@ -354,8 +355,8 @@ export default function OwnerSalaryPage() {
                         label: 'Salary slips',
                         hint:
                           employeeIds.size > 0
-                            ? `One slip per person, each on its own page, for the ${visible.length} selected.`
-                            : 'One slip per person, each on its own page, for everyone.',
+                            ? `Four slips on a page, with cut lines, for the ${visible.length} selected.`
+                            : 'Four slips on a page, with cut lines, for everyone.',
                         onSelect: () => void downloadSlips(),
                       },
                     ]}
@@ -461,13 +462,13 @@ export default function OwnerSalaryPage() {
        * nothing else does.
        */}
       {printing && (
-        <div className="hidden print:block">
+        <PrintSheet>
           {printing.kind === 'register' ? (
             <PayrollRegisterDocument data={printing.data} />
           ) : (
             <PayslipStackDocument data={printing.data} />
           )}
-        </div>
+        </PrintSheet>
       )}
     </div>
   );
@@ -517,16 +518,16 @@ function EmployeeSalary({
      * z-40 clears the mobile tab bar (z-30) rather than sitting under it, and the
      * bottom padding keeps the last row off the home indicator on a phone.
      *
-     * `print:static` matters: a fixed-position ancestor prints only its first screenful
-     * in some engines, and would clip a two-page payslip to whatever fitted the
-     * viewport.
+     * `print:hidden` on all of it, with the slip portalled out: the slip is laid out to
+     * the exact size of the paper, and any height left above it here would push it onto
+     * a second page.
      */
-    <div className="fixed inset-0 z-40 overflow-y-auto bg-canvas print:static print:overflow-visible print:bg-white">
+    <div className="fixed inset-0 z-40 overflow-y-auto bg-canvas print:hidden">
       <div
-        className="mx-auto max-w-4xl px-4 py-6 print:max-w-none print:p-0"
+        className="mx-auto max-w-4xl px-4 py-6"
         style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 2rem)' }}
       >
-        <div className="flex flex-wrap items-start justify-between gap-4 print:hidden">
+        <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink">
               {data?.employee.name ?? 'Payroll'}
@@ -563,15 +564,15 @@ function EmployeeSalary({
         )}
 
         {data && (
-          <div className="mt-6 print:hidden">
+          <div className="mt-6">
             <SalaryOverview data={data} />
           </div>
         )}
 
         {data && (
-          <div className="hidden print:block">
-            <PayslipDocument data={data} />
-          </div>
+          <PrintSheet>
+            <PayslipSheet data={data} />
+          </PrintSheet>
         )}
       </div>
     </div>

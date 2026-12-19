@@ -25,6 +25,8 @@ export interface DashboardCounts {
   checkedIn: number;
   checkedOut: number;
   currentlyLive: number;
+  /** Came in after the shift start, by the rules each row was judged with. */
+  late: number;
 }
 
 export interface DashboardKpis extends DashboardCounts {
@@ -82,7 +84,8 @@ export async function fetchCounts(
        count(*) FILTER (WHERE a.first_in IS NOT NULL)                    AS checked_in,
        count(*) FILTER (WHERE a.live_status = 'checked_out')             AS checked_out,
        count(*) FILTER (WHERE a.live_status = 'live'
-                          AND a.work_date = $3)                          AS currently_live
+                          AND a.work_date = $3)                          AS currently_live,
+       count(*) FILTER (WHERE a.is_late AND a.first_in IS NOT NULL)      AS late
      FROM users u
      LEFT JOIN attendance a
             ON a.user_id = u.id AND a.work_date BETWEEN $1 AND $2
@@ -102,6 +105,7 @@ export async function fetchCounts(
     checkedIn: n('checked_in'),
     checkedOut: n('checked_out'),
     currentlyLive: n('currently_live'),
+    late: n('late'),
   };
 }
 
@@ -383,6 +387,7 @@ export async function fetchCalendar(
             count(a.*) FILTER (WHERE a.day_status = 'absent')   AS absent,
             count(a.*) FILTER (WHERE a.day_status = 'leave')    AS leave,
             count(a.*) FILTER (WHERE a.first_in IS NOT NULL)    AS checked_in,
+            count(a.*) FILTER (WHERE a.is_late AND a.first_in IS NOT NULL) AS late,
             h.name        AS holiday_name,
             h.holiday_type AS holiday_type
        FROM (
@@ -406,6 +411,7 @@ export async function fetchCalendar(
       absent: Number(row.absent),
       leave: Number(row.leave),
       checkedIn: Number(row.checked_in),
+      late: Number(row.late),
       isWeekOff: offDays.has(new Date(`${date}T00:00:00Z`).getUTCDay()),
       holidayName: (row.holiday_name as string | null) ?? null,
       holidayType: (row.holiday_type as string | null) ?? null,
@@ -606,6 +612,8 @@ export interface NowSheet {
   absent: number;
   onLeave: number;
   halfDay: number;
+  /** Of `checkedIn`, the ones who arrived after the shift start. */
+  late: number;
   /**
    * Today's count minus the same count a week ago. Null when the week-ago day had no
    * attendance at all — a week off, a holiday, or before the company existed — because
@@ -643,6 +651,7 @@ export async function fetchNow(client: PoolClient, today: string): Promise<NowSh
     absent: now.absent,
     onLeave: now.onLeave,
     halfDay: now.halfDay,
+    late: now.late,
     deltas: {
       checkedIn: delta(now.checkedIn, then.checkedIn),
       checkedOut: delta(now.checkedOut, then.checkedOut),

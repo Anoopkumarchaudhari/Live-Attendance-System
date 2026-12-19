@@ -14,6 +14,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { runSubscriptionReminders } from '../src/jobs/subscriptionReminders.job.js';
 import { latestOtpFor, startHarness, type Harness } from './helpers/harness.js';
 
 let h: Harness;
@@ -556,6 +557,73 @@ describe('deleting', () => {
       headers: as(alpha),
     });
     expect(again.statusCode).toBe(404);
+  });
+});
+
+describe('being told one is about to run out', () => {
+  const alertsFor = async (name: string) => {
+    const { rows } = await h.superuser.query<{
+      user_id: string;
+      read_at: Date | null;
+      data: { stage: string };
+    }>(
+      `SELECT user_id, read_at, data FROM notifications
+        WHERE kind = 'subscription_expiry' AND title LIKE $1 || ' %'`,
+      [name],
+    );
+    return rows;
+  };
+
+  it('tells the owner once per stage, and stops when it is renewed', async () => {
+    const domain = await created(alpha, {
+      name: 'Alert domain',
+      expiryDate: addDays(today, 20),
+    });
+
+    await runSubscriptionReminders(h.pool, new Date());
+    const [first, ...more] = await alertsFor('Alert domain');
+    expect(more).toHaveLength(0);
+    expect(first).toMatchObject({ user_id: alpha.ownerId, read_at: null, data: { stage: 'month' } });
+
+    // Read, and the same stage the next time: it stays read.
+    await h.superuser.query(`UPDATE notifications SET read_at = now() WHERE title LIKE 'Alert domain %'`);
+    await runSubscriptionReminders(h.pool, new Date());
+    expect((await alertsFor('Alert domain'))[0]?.read_at).not.toBeNull();
+
+    // A fortnight later it is inside the week: the same row, unread again.
+    await runSubscriptionReminders(h.pool, new Date(Date.now() + 14 * 24 * 60 * 60 * 1000));
+    const closer = await alertsFor('Alert domain');
+    expect(closer).toHaveLength(1);
+    expect(closer[0]).toMatchObject({ read_at: null, data: { stage: 'week' } });
+
+    // Paid for: off the bell there and then, not tomorrow morning.
+    const paid = await renew(alpha, domain.id, {
+      renewedOn: today,
+      newExpiry: addDays(today, 385),
+    });
+    expect(paid.statusCode, paid.body).toBeLessThan(300);
+    expect(await alertsFor('Alert domain')).toHaveLength(0);
+  });
+
+  it('lists it on the dashboard, with the date marked on the calendar', async () => {
+    const soon = addDays(today, 3);
+    await created(alpha, { name: 'Dashboard domain', expiryDate: soon });
+    const res = await h.inject({
+      method: 'GET',
+      url: `/api/owner/dashboard?from=${today}&to=${soon}`,
+      headers: as(alpha),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json() as {
+      areas: string[] | null;
+      attention: { subscriptions: { expired: number; dueSoon: number } };
+      renewals: { date: string; name: string }[];
+    };
+    expect(body.areas).toBeNull();
+    expect(body.attention.subscriptions.dueSoon).toBeGreaterThan(0);
+    expect(body.renewals).toContainEqual(
+      expect.objectContaining({ date: soon, name: 'Dashboard domain' }),
+    );
   });
 });
 

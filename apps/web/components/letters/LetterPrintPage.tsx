@@ -19,8 +19,10 @@
  * So there is no second page type. This changes the ONE page rule for as long as it is
  * mounted, and everything in the document — the hidden shell included — is on the same
  * kind of page, with nothing to break between. It is rendered only beside a letter that
- * is about to be printed (see LetterMaker), so the payslip and the attendance sheet, on
- * other screens, never see it and keep their margin.
+ * is about to be printed (see LetterMaker), so the attendance sheet and the payroll
+ * register never see it and keep their margin. The salary slips mount it too: their cut
+ * lines fall on the middle of the sheet, which they can only find when the page starts at
+ * the edge of the paper.
  *
  * It also takes the browser's own header and footer off the sheet — the date, the page
  * title, the address of this console — which are drawn in the margin and have nowhere to

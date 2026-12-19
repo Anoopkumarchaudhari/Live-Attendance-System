@@ -1,30 +1,46 @@
-'use client';
+"use client";
 
-import { useEffect, useState } from 'react';
-import { formatMoney, formatTime, useApi } from '../../../lib/useApi';
-import { formatDate, formatWorkedHours } from '../../../lib/dates';
-import { PersonalCalendar, type PersonalDay } from '../../../components/console/PersonalCalendar';
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { formatMoney, useApi } from "../../../lib/useApi";
+import { useLiveReload } from "../../../lib/live";
+import { formatDate } from "../../../lib/dates";
+import { employeeAlerts, type EmployeeAlertInput } from "../../../lib/alerts";
+import { employeeFeatures } from "../../../lib/features";
+import { needsCheckIn, ownSums } from "../../../lib/employeeDashboard";
+import { PersonalCalendar, type PersonalDay } from "../../../components/console/PersonalCalendar";
+import { AlertsPanel } from "../../../components/console/dashboard/AlertsPanel";
+import { FeatureHub } from "../../../components/console/dashboard/FeatureHub";
+import {
+  AttendanceRing,
+  HoursChart,
+  TodayCard,
+  type DayTotals,
+  type Shift,
+  type TodayStatus,
+} from "../../../components/console/dashboard/EmployeePanels";
 import {
   PeriodFilter,
+  monthPeriod,
   periodOf,
   periodQuery,
   type Period,
-} from '../../../components/console/PeriodFilter';
-import { DAY_STATUS_LABEL, ErrorNote, ListSkeleton } from '../../../components/ui/primitives';
-import type { DayStatus } from '@liveattendance/shared';
+} from "../../../components/console/PeriodFilter";
+import { Card, ErrorNote, ListSkeleton } from "../../../components/ui/primitives";
 
 /**
  * §9 Dashboard.
  *
- *   Row 1: today's status and any pending leave request
- *   Row 2: period totals — present, leave, absent, half day, salary, payable, PF, allowance
- *   Row 3: a personal calendar
+ *   Row 1: today, with the one thing to do next, beside what is waiting
+ *   Row 2: a personal calendar, every date of which opens
+ *   Row 3: every other screen, each with its one figure
+ *   Row 4: the period — days, hours and pay
  *
- * ONE PERIOD FOR ROWS 2 AND 3, chosen with the same Today / Month / Year / Custom control
+ * ONE PERIOD FOR ROWS 2 AND 4, chosen with the same Today / Month / Year / Custom control
  * the salary and attendance screens carry — so "what did September look like" is asked
- * the same way everywhere, and the totals and the calendar under them always describe
- * the same span. Row 1 is not governed by it: today is today whatever the filter says,
- * and a leave request waiting on a decision is waiting now.
+ * the same way everywhere, and the figures and the calendar always describe the same
+ * span. Row 1 is not governed by it: today is today whatever the filter says, and a leave
+ * request waiting on a decision is waiting now.
  */
 
 interface Dashboard {
@@ -33,34 +49,26 @@ interface Dashboard {
   /** The span the totals and the calendar describe. */
   from: string;
   to: string;
-  todayStatus: {
-    dayStatus: string;
-    liveStatus: string;
-    firstIn: string | null;
-    lastOut: string | null;
-    workedMinutes: number;
-  } | null;
+  todayStatus: TodayStatus | null;
   pendingLeave: { id: string; fromDate: string; toDate: string; leaveType: string }[];
-  totals: {
-    presentDays: number;
-    halfDays: number;
-    absentDays: number;
-    leaveDays: number;
-    paidLeaveDays: number;
+  decidedLeave: { id: string; fromDate: string; toDate: string; status: string }[];
+  upcomingHolidays: { date: string; name: string; daysAway: number }[];
+  shift: Shift | null;
+  totals: DayTotals & {
     monthlySalary: string | null;
     payable: string | null;
     pfAmount: string | null;
     allowance: string | null;
   };
-  calendar: (PersonalDay & { firstIn: string | null })[];
+  calendar: PersonalDay[];
 }
 
 /** '2026-08' → 'August 2026'. A month is not a date, so it is not dd-mm-yyyy. */
 function monthName(period: string): string {
-  return new Date(`${period}-01T00:00:00Z`).toLocaleDateString('en-GB', {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
+  return new Date(`${period}-01T00:00:00Z`).toLocaleDateString("en-GB", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
   });
 }
 
@@ -76,9 +84,9 @@ function monthName(period: string): string {
 function spanName(from: string, to: string, today: string): string {
   const mode = periodOf(from, to).mode;
   // A day is "today" only when it IS today; any other one is named by its date.
-  if (mode === 'day') return from === today ? 'today' : formatDate(from);
-  if (mode === 'month') return monthName(from.slice(0, 7));
-  if (mode === 'year') return from.slice(0, 4);
+  if (mode === "day") return from === today ? "today" : formatDate(from);
+  if (mode === "month") return monthName(from.slice(0, 7));
+  if (mode === "year") return from.slice(0, 4);
   return `${formatDate(from)} to ${formatDate(to)}`;
 }
 
@@ -100,6 +108,18 @@ export default function EmployeeDashboardPage() {
     query === null ? null : `/me/dashboard${query}`,
   );
 
+  /*
+   * The shell polls the same address for the bell; asking for it here is answered from
+   * that copy, so the panel and the badge cannot disagree about what is unread. Silent:
+   * a dashboard whose notices failed to load is still a dashboard.
+   */
+  const { data: notices } = useApi<NonNullable<EmployeeAlertInput["notices"]>>("/me/notices", {
+    silent: true,
+  });
+
+  // A check-in on the phone, a decision on leave: on this screen without a reload.
+  useLiveReload(reload, ["attendance", "leave"]);
+
   // Adopt the server's span once, so the filter comes up on the mode that span IS.
   useEffect(() => {
     if (!period && data) setPeriod(periodOf(data.from, data.to));
@@ -111,101 +131,121 @@ export default function EmployeeDashboardPage() {
   if (error && !data) return <ErrorNote message={error} onRetry={reload} retrying={loading} />;
   if (!data) return null;
 
+  const notCheckedIn = needsCheckIn(data.calendar, data.today) && !data.todayStatus?.firstIn;
+  const sums = ownSums(data.calendar);
+  const isMonth = periodOf(data.from, data.to).mode === "month";
+  const span = spanName(data.from, data.to, data.today);
+
+  const alerts = employeeAlerts({
+    today: data.today,
+    notCheckedIn,
+    pendingLeave: data.pendingLeave,
+    decidedLeave: data.decidedLeave,
+    upcomingHolidays: data.upcomingHolidays,
+    notices: notices ?? null,
+  });
+  const features = employeeFeatures({
+    liveStatus: data.todayStatus?.liveStatus ?? null,
+    shiftStart: data.shift?.start ?? null,
+    workedMinutes: sums.workedMinutes,
+    lateDays: sums.lateDays,
+    payable: data.totals.payable,
+    unread: notices?.unread ?? 0,
+    nextHoliday: data.upcomingHolidays[0] ?? null,
+  });
+
   return (
     <div className="space-y-6">
-      {/* One period for the totals and the calendar below. */}
-      {period && <PeriodFilter period={period} onChange={setPeriod} today={data.today} />}
-
       {/* Row 1 */}
-      <div className="grid gap-4 sm:grid-cols-2">
-        <section className="rounded-card border border-line bg-surface p-5">
-          <h2 className="font-mono text-label uppercase tracking-[0.08em] text-ink3">Today</h2>
-          {data.todayStatus ? (
-            <>
-              {/* The same words as every chip — "Week off", not "Weekend". */}
-              <p className="mt-2 text-h1 font-semibold text-ink">
-                {DAY_STATUS_LABEL[data.todayStatus.dayStatus as DayStatus] ??
-                  data.todayStatus.dayStatus}
-              </p>
-              <p className="mt-1 text-body text-ink3">
-                In {formatTime(data.todayStatus.firstIn, data.timezone)} · Out{' '}
-                {formatTime(data.todayStatus.lastOut, data.timezone)} ·{' '}
-                {/*
-                  "worked", not "h". This line already holds two clock times, and
-                  "08:03 h" beside them invites being read as a third — the word says
-                  which of the numbers is a length rather than a moment.
-                */}
-                {formatWorkedHours(data.todayStatus.workedMinutes)} worked
-              </p>
-            </>
-          ) : (
-            <p className="mt-2 text-body text-ink3">Nothing recorded yet today.</p>
-          )}
-        </section>
-
-        <section className="rounded-card border border-line bg-surface p-5">
-          <h2 className="font-mono text-label uppercase tracking-[0.08em] text-ink3">Leave requests</h2>
-          {data.pendingLeave.length === 0 ? (
-            <p className="mt-2 text-body text-ink3">Nothing awaiting a decision.</p>
-          ) : (
-            <ul className="mt-2 space-y-2">
-              {data.pendingLeave.map((leave) => (
-                <li key={leave.id} className="text-body">
-                  <span className="inline-flex items-center gap-1.5 rounded-pill bg-warn-soft/18 px-2 py-0.5 text-label font-medium text-warn">
-                    <span aria-hidden="true">●</span> Awaiting approval
-                  </span>
-                  <span className="ml-2 text-ink2">
-                    {formatDate(leave.fromDate)} to {formatDate(leave.toDate)} (
-                    {leave.leaveType})
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <TodayCard
+          status={data.todayStatus}
+          notCheckedIn={notCheckedIn}
+          shift={data.shift}
+          timezone={data.timezone}
+        />
+        <AlertsPanel alerts={alerts} empty="Nothing new. You are up to date." />
       </div>
 
+      {/* One period for the calendar and the figures below. */}
+      {period && <PeriodFilter period={period} onChange={setPeriod} today={data.today} />}
+      {error && (
+        <p role="alert" className="text-label text-leave">
+          {error} Showing the last figures that loaded.
+        </p>
+      )}
+
       {/* Row 2 */}
-      <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
-          Totals for {spanName(data.from, data.to, data.today)}
-        </h2>
-        <dl className="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-4">
-          {[
-            ['Present', String(data.totals.presentDays)],
-            ['Half day', String(data.totals.halfDays)],
-            ['Absent', String(data.totals.absentDays)],
-            ['Leave', String(data.totals.leaveDays)],
-            ['Salary', formatMoney(data.totals.monthlySalary)],
-            ['Payable', formatMoney(data.totals.payable)],
-            ['PF', formatMoney(data.totals.pfAmount)],
-            ['Allowance', formatMoney(data.totals.allowance)],
-          ].map(([label, value]) => (
-            <div key={label}>
-              <dt className="text-label text-ink3">{label}</dt>
-              <dd className="mt-0.5 text-lg font-semibold text-ink">{value}</dd>
-            </div>
-          ))}
-        </dl>
-        {data.totals.monthlySalary === null && (
-          <p className="mt-3 text-label text-ink3">
-            Your salary has not been set yet, so no payable figure can be shown. That is
-            different from earning nothing — ask your employer to set it.
-          </p>
-        )}
-      </section>
+      <Card title="Your calendar">
+        <PersonalCalendar
+          days={data.calendar}
+          today={data.today}
+          timezone={data.timezone}
+          asked={data.pendingLeave}
+          holidays={data.upcomingHolidays}
+          onMonth={(month) => setPeriod(monthPeriod(month))}
+        />
+      </Card>
 
       {/* Row 3 */}
-      <section className="rounded-card border border-line bg-surface p-5">
-        <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">Your calendar</h2>
-        <PersonalCalendar days={data.calendar} today={data.today} />
-        {/* The colour key is drawn by the calendar itself, from the tables its cells use. */}
-        <p className="mt-3 text-[11px] text-ink3">
-          Every day in the period has a cell, under the weekday it actually fell on —
-          Sundays and days still to come included. A working day with nothing recorded
-          counts as absent.
-        </p>
+      <section aria-labelledby="screens-heading">
+        <h2
+          id="screens-heading"
+          className="mb-3 font-display text-body font-semibold uppercase tracking-wide text-brand-ink"
+        >
+          All screens
+        </h2>
+        <FeatureHub features={features} />
       </section>
+
+      {/* Row 4 */}
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+        <Card title={`Attendance for ${span}`}>
+          <AttendanceRing
+            totals={data.totals}
+            lateDays={sums.lateDays}
+            leaveAllowance={isMonth ? (data.shift?.paidLeavePerMonth ?? null) : null}
+          />
+        </Card>
+
+        <Card title="Hours worked each day">
+          <HoursChart
+            days={data.calendar}
+            today={data.today}
+            fullDayMinutes={data.shift?.fullDayMinutes ?? 0}
+          />
+        </Card>
+
+        <Card title={`Pay for ${span}`} className="xl:col-span-2">
+          <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-ctl border border-line/60 bg-line/40 sm:grid-cols-4">
+            {[
+              ["Payable", formatMoney(data.totals.payable)],
+              ["Monthly salary", formatMoney(data.totals.monthlySalary)],
+              ["PF", formatMoney(data.totals.pfAmount)],
+              ["Allowance", formatMoney(data.totals.allowance)],
+            ].map(([label, value]) => (
+              <div key={label} className="bg-surface px-3 py-2">
+                <dt className="text-label font-normal text-ink3">{label}</dt>
+                <dd className="tnum mt-0.5 text-h1 text-ink">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          {data.totals.monthlySalary === null ? (
+            <p className="mt-3 text-label font-normal text-ink3">
+              Your salary has not been set yet, so no payable figure can be shown. That is
+              different from earning nothing — ask your employer to set it.
+            </p>
+          ) : (
+            <Link
+              href="/employee/salary"
+              className="mt-3 inline-flex min-h-[44px] items-center text-label text-brand-ink hover:underline"
+            >
+              See how it is worked out
+              <span aria-hidden="true">&nbsp;›</span>
+            </Link>
+          )}
+        </Card>
+      </div>
     </div>
   );
 }

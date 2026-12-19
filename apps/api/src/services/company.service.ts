@@ -1,5 +1,5 @@
 import { LRUCache } from 'lru-cache';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { formatInTimeZone } from 'date-fns-tz';
 import { localBus, type CacheBus } from './cacheBus.js';
 
@@ -32,6 +32,34 @@ export interface CompanyContext {
   /** IANA zone. The single source for every local-date derivation in the system. */
   timezone: string;
   status: 'active' | 'inactive' | 'deleted';
+}
+
+export interface CompanyAddress {
+  line1: string | null;
+  line2: string | null;
+  city: string | null;
+  state: string | null;
+  pincode: string | null;
+}
+
+/**
+ * The company's address, for the letterhead of a salary slip.
+ *
+ * READ FRESH, not carried on CompanyContext: that row is loaded on every request in the
+ * system and an address is wanted by a handful of them. `companies` has no row-level
+ * policy, so the id here is the whole of the tenant check — pass the caller's own.
+ */
+export async function fetchCompanyAddress(
+  client: PoolClient,
+  companyId: string,
+): Promise<CompanyAddress> {
+  const { rows } = await client.query<CompanyAddress>(
+    `SELECT address_line1 AS line1, address_line2 AS line2, address_city AS city,
+            address_state AS state, address_pincode AS pincode
+       FROM companies WHERE id = $1`,
+    [companyId],
+  );
+  return rows[0] ?? { line1: null, line2: null, city: null, state: null, pincode: null };
 }
 
 export type CompanyCache = LRUCache<string, CompanyContext>;

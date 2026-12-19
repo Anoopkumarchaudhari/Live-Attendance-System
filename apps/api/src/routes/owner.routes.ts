@@ -43,7 +43,12 @@ import {
 
 import { AppError } from '../plugins/errorHandler.plugin.js';
 import type { Env } from '../env.js';
-import { localDateFor, invalidateCompany, type CompanyCache } from '../services/company.service.js';
+import {
+  fetchCompanyAddress,
+  localDateFor,
+  invalidateCompany,
+  type CompanyCache,
+} from '../services/company.service.js';
 import { joinLinkFor, rotateJoinLink } from '../services/joinLink.service.js';
 import {
   invalidateRules,
@@ -104,6 +109,12 @@ import {
   fetchDepartments,
   fetchPayrollNet,
 } from '../db/queries/dashboard.queries.js';
+import {
+  fetchAttention,
+  fetchLatestArrivals,
+  fetchRenewalDates,
+  type Sees,
+} from '../db/queries/attention.queries.js';
 import {
   AlreadyDecidedError,
   EffectiveDateTakenError,
@@ -499,7 +510,12 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     // shareable — that is the spec's reason, and it also means a refresh keeps it.
     const today = localDateFor(company.timezone);
     const from = query.from ?? `${today.slice(0, 7)}-01`;
-    const to = query.to ?? today;
+    /*
+     * THE WHOLE MONTH, not the month so far. Days still to come hold no attendance, so no
+     * count changes — but approved leave, holidays and renewals are already on them, and a
+     * calendar that stops at today is one that cannot be planned from.
+     */
+    const to = query.to ?? endOfMonth(today);
     IsoDate.parse(from);
     IsoDate.parse(to);
     if (from > to) {
@@ -512,7 +528,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
      * response, so there is nothing for a stylesheet to hide badly. An owner, who has
      * no permission list, always may.
      */
-    const money = !tenant.permissions || tenant.permissions.includes('salary');
+    const sees: Sees = (area) => !tenant.permissions || tenant.permissions.includes(area);
+    const money = sees('salary');
 
     return fastify.withTenant(tenant, async (client) => {
       // The calendar needs the owner's week-off rule: a Sunday is a week-off because
@@ -530,11 +547,19 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         period: { from, to },
         weekOffDays,
         money,
+        /**
+         * The screens this caller may open, or null for an owner, who may open them all.
+         * The page links to every feature from here, and a link that answers 403 is worse
+         * than no link.
+         */
+        areas: tenant.permissions ?? null,
         /** The shift's start, 'HH:MM' local — the marker on the arrivals curve. */
         workdayStart: rules?.workdayStart ?? null,
         kpis: await fetchKpis(client, from, to, today, money),
         now: await fetchNow(client, today),
         needsYou: await fetchNeedsYou(client, today, money),
+        attention: await fetchAttention(client, today, sees),
+        latestArrivals: await fetchLatestArrivals(client, today),
         // Only a single day has an hour-by-hour shape; a month is drawn as a trend.
         arrivals:
           from === to
@@ -553,6 +578,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         payroll: money ? await fetchPayrollNet(client, fromPeriod, toPeriod) : null,
         departments: await fetchDepartments(client, from, to, today),
         calendar: await fetchCalendar(client, from, to, weekOffDays),
+        /** What runs out on a date the calendar shows. Empty without Subscriptions. */
+        renewals: sees('subscriptions') ? await fetchRenewalDates(client, from, to) : [],
       };
     });
   });
@@ -1576,8 +1603,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   });
 
   /**
-   * EVERY SLIP AT ONCE — each person's full workings, for the download that prints a
-   * stack of payslips one to a sheet.
+   * EVERY SLIP AT ONCE — each person's full workings, for the download that prints the
+   * payslips four to a sheet, to be cut apart.
    *
    * THE REGISTER IS NOT THIS. `/owner/salary/export` is one document for the owner's
    * file: a row per person and a grand total. This is thirty documents, each for the
@@ -1650,6 +1677,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           companyCode: company.companyCode,
           timezone: company.timezone,
           logoUrl: company.logoKey ? await signPhoto(req, company.logoKey) : null,
+          address: await fetchCompanyAddress(client, company.id),
         },
         slips,
       };
@@ -1713,6 +1741,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           // The payslip is a document that leaves the product — printed, saved as a PDF,
           // emailed on. The company's own mark belongs on it.
           logoUrl: company.logoKey ? await signPhoto(req, company.logoKey) : null,
+          address: await fetchCompanyAddress(client, company.id),
         },
         ...salary,
       };
@@ -3613,8 +3642,13 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
        * most three calls and none of them can reject.
        */
       const keys = new Map(rows.map((row) => [row.user_id, row.photo_key]));
+      /*
+       * `?top=5` is the dashboard asking for its short list. It is cut AFTER the ranking,
+       * so the five on the dashboard are the first five here and can never disagree.
+       */
+      const top = /^\d{1,3}$/.test(query.top ?? '') ? Number(query.top) : ranked.length;
       const withPhotos = await Promise.all(
-        ranked.map(async (row, index) => {
+        ranked.slice(0, top).map(async (row, index) => {
           const key = index < 3 && row.ranked ? keys.get(row.userId) : null;
           return { ...row, photoUrl: key ? await signPhoto(req, key) : null };
         }),

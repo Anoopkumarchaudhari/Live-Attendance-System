@@ -447,6 +447,31 @@ describe('THE DoD: an employee sees only their own rows', () => {
     expect(body.to >= body.today).toBe(true);
   });
 
+  it('sends what the alerts and an opened day are drawn from', async () => {
+    const res = await h.inject({
+      method: 'GET',
+      url: '/api/me/dashboard?period=2026-07',
+      headers: as(staff.priya.token),
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json() as {
+      decidedLeave: unknown[];
+      upcomingHolidays: { daysAway: number }[];
+      shift: { start: string; fullDayMinutes: number } | null;
+      calendar: { workedMinutes: number; overtimeMinutes: number; isLate: boolean }[];
+    };
+    expect(Array.isArray(body.decidedLeave)).toBe(true);
+    for (const holiday of body.upcomingHolidays) {
+      expect(holiday.daysAway).toBeGreaterThanOrEqual(0);
+    }
+    if (body.shift) expect(body.shift.start).toMatch(/^\d{2}:\d{2}/);
+    for (const day of body.calendar) {
+      expect(typeof day.workedMinutes).toBe('number');
+      expect(typeof day.overtimeMinutes).toBe('number');
+      expect(typeof day.isLate).toBe('boolean');
+    }
+  });
+
   it('refuses a dashboard span that ends before it starts', async () => {
     const res = await h.inject({
       method: 'GET',

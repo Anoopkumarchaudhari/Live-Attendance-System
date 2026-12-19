@@ -11,8 +11,12 @@ import {
   bandOf,
   compact,
   shares,
+  shiftMonth,
   summarise,
+  upcomingItems,
   viewOf,
+  weakestWeekday,
+  weekdayRates,
   type CalendarDay,
 } from '../lib/monthCalendar';
 
@@ -207,5 +211,72 @@ describe('counts that fit in a cell', () => {
   it('shortens the counts of a very large company', () => {
     expect(compact(100_000).length).toBeLessThanOrEqual(4);
     expect(compact(98_200).length).toBeLessThanOrEqual(6);
+  });
+});
+
+describe('what the month says besides its days', () => {
+  it('adds up late arrivals', () => {
+    const month = summarise(
+      [
+        day('2026-10-05', { present: 9, absent: 1, late: 3 }),
+        day('2026-10-06', { present: 10, late: 2 }),
+      ],
+      TODAY,
+    );
+    expect(month.late).toBe(5);
+  });
+
+  it('weighs a weekday by the people on it, and leaves out days nobody was due', () => {
+    const rates = weekdayRates(
+      [
+        day('2026-09-28', { present: 90, absent: 10 }),
+        day('2026-10-05', { present: 1, absent: 9 }),
+        day('2026-10-04', { isWeekOff: true }),
+        day(TODAY, { present: 1, absent: 99 }),
+      ],
+      TODAY,
+    );
+    expect(rates).toEqual([{ weekday: 1, rate: 83, days: 2 }]);
+  });
+
+  it('names a weak weekday only when it is a pattern', () => {
+    const rate = (weekday: number, value: number, days: number) => ({ weekday, rate: value, days });
+    expect(weakestWeekday([rate(1, 74, 2), rate(2, 95, 2)])?.weekday).toBe(1);
+    // One bad Monday is a bad day.
+    expect(weakestWeekday([rate(1, 74, 1), rate(2, 95, 2)])).toBeNull();
+    // Two points apart is not a difference.
+    expect(weakestWeekday([rate(1, 93, 2), rate(2, 95, 2)])).toBeNull();
+  });
+
+  it('lists what is coming, soonest first, and a fortnight of leave once', () => {
+    const items = upcomingItems(
+      {
+        days: [
+          day('2026-10-07', { leave: 4 }),
+          day('2026-10-09', { leave: 1 }),
+          day('2026-10-10', { leave: 1 }),
+          day('2026-10-11', { isWeekOff: true }),
+          day('2026-10-12', { leave: 1 }),
+          day('2026-10-13', { leave: 3 }),
+        ],
+        holidays: [{ date: '2026-10-20', name: 'Dussehra' }],
+        renewals: [
+          { date: '2026-10-12', name: 'Domain' },
+          { date: '2026-10-01', name: 'Already gone' },
+        ],
+      },
+      TODAY,
+    );
+    expect(items.map((i) => `${i.date} ${i.text}`)).toEqual([
+      '2026-10-09 1 on leave',
+      '2026-10-12 Domain expires',
+      '2026-10-13 3 on leave',
+      '2026-10-20 Dussehra',
+    ]);
+  });
+
+  it('moves by whole months across a year end', () => {
+    expect(shiftMonth('2026-12', 1)).toBe('2027-01');
+    expect(shiftMonth('2026-01', -1)).toBe('2025-12');
   });
 });

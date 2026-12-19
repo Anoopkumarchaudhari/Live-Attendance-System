@@ -5,6 +5,7 @@ import { runActivityRollup } from './activityRollup.job.js';
 import { runCloseOpenShifts } from './closeOpenShifts.job.js';
 import { runMarkAbsent } from './markAbsent.job.js';
 import { runPurgePhotos } from './purgePhotos.job.js';
+import { runSubscriptionReminders } from './subscriptionReminders.job.js';
 import { runSweepOrphanPhotos } from './sweepOrphanPhotos.job.js';
 import { previousPeriod, runPayrollSnapshot } from './payrollSnapshot.job.js';
 import { purgeOtpChallenges } from '../services/otp.service.js';
@@ -41,10 +42,10 @@ export interface SchedulerDeps {
   /** The company's own local dates are derived inside each job. */
   now?: () => Date;
   /**
-   * Optional, and closeOpenShifts is the only job that wants one: it is the only one
-   * that has something to TELL somebody. Left out — as the tests leave it out — the
-   * sweep still runs and still closes days; only the nudge and the owner's heads-up go
-   * quiet, which is the right way round for a courtesy.
+   * Optional, for the two jobs that have something to TELL somebody: closeOpenShifts and
+   * subscriptionReminders. Left out — as the tests leave it out — the sweep still closes
+   * days and the reminders are still written to Notifications; only the buzz goes quiet,
+   * which is the right way round for a courtesy.
    */
   push?: Push;
   /**
@@ -67,7 +68,8 @@ export interface Scheduler {
       | 'sweepOrphanPhotos'
       | 'payrollSnapshot'
       | 'cleanOtp'
-      | 'activityRollup',
+      | 'activityRollup'
+      | 'subscriptionReminders',
   ): Promise<unknown>;
 }
 
@@ -111,6 +113,11 @@ const SCHEDULES = {
    * match nothing at all for most of the day.
    */
   closeOpenShifts: '*/15 * * * *',
+  /**
+   * 03:30 UTC — nine in the morning in India, when somebody can act on it. A push about a
+   * lapsing domain at midnight is one that is swiped away half asleep.
+   */
+  subscriptionReminders: '30 3 * * *',
 } as const;
 
 export function startScheduler(deps: SchedulerDeps): Scheduler {
@@ -203,6 +210,15 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
       });
       return results;
     },
+
+    async subscriptionReminders() {
+      const results = await runSubscriptionReminders(pool, now(), log, push);
+      log('subscriptionReminders complete', {
+        companies: results.length,
+        raised: results.reduce((sum, r) => sum + r.raised, 0),
+      });
+      return results;
+    },
   } as const;
 
   /**
@@ -241,6 +257,10 @@ export function startScheduler(deps: SchedulerDeps): Scheduler {
     activityRollup: (r: { days: number }[]) => ({
       companies: r.length,
       days: r.reduce((sum, x) => sum + x.days, 0),
+    }),
+    subscriptionReminders: (r: { raised: number }[]) => ({
+      companies: r.length,
+      raised: r.reduce((sum, x) => sum + x.raised, 0),
     }),
   } as Partial<Record<keyof typeof jobs, (result: never) => unknown>>;
 

@@ -2,7 +2,6 @@
 
 import { formatMoney } from "../../lib/useApi";
 import { formatDate, weekdayShort } from "../../lib/dates";
-import { SignatureLine } from "./PayslipDocument";
 import type { SalaryPayload, SalaryTotals } from "./SalaryBreakdown";
 
 /**
@@ -14,7 +13,7 @@ import type { SalaryPayload, SalaryTotals } from "./SalaryBreakdown";
  * a document you hand to that person, and thirty of them stapled together is a sheaf
  * where every employee can read every colleague's salary. Individual slips are their
  * own download — one at a time from the drill-down, or as a stack from the same menu
- * as this (PayslipStackDocument), each slip on its own sheet so it can be handed out.
+ * as this (PayslipStackDocument), four to a sheet and cut apart to be handed out.
  *
  * THE EXCEPTIONS TABLE is what makes the register answerable. "4 half days" satisfies
  * an accountant and nobody else; four dates, each with a line saying why, is what an
@@ -453,6 +452,28 @@ function Summary({
       <span className={`block ${strong ? "text-lg font-bold" : "text-base font-semibold"}`}>
         {value}
       </span>
+    </div>
+  );
+}
+
+/**
+ * One ruled line with its role and name under it.
+ *
+ * The salary slips carried a pair of these too, until they were redrawn to fit four to a
+ * page; the register is the document that is still signed by hand.
+ */
+function SignatureLine({ role, name }: { role: string; name: string }) {
+  return (
+    <div>
+      {/*
+       * The gap ABOVE the rule is the part that matters — 2.5rem is roughly what a
+       * signature needs at print size. A block that leaves no room to sign is a block
+       * nobody can use, however correctly it is labelled.
+       */}
+      <div className="h-10" />
+      <div className="border-t border-[#101920]" />
+      <p className="mt-1 text-xs font-semibold uppercase tracking-wide">{role}</p>
+      <p className="text-xs text-[#4a5a66]">{name}</p>
     </div>
   );
 }

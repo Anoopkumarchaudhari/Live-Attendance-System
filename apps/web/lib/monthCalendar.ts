@@ -21,6 +21,8 @@ export interface CalendarDay {
   leave: number;
   /** People with a check-in on the day, whatever it was later classified as. */
   checkedIn?: number;
+  /** Of those, how many arrived after the shift start. */
+  late?: number;
   isWeekOff: boolean;
   holidayName: string | null;
   holidayType?: string | null;
@@ -123,6 +125,8 @@ export interface MonthSummary {
   absences: number;
   halfDays: number;
   leave: number;
+  /** Late arrivals, counted the same way: one person late three times is three. */
+  late: number;
   /** The working day with the lowest rate — the one worth opening first. */
   lowest: { date: string; rate: number } | null;
   /** The two totals the rate is made of, for anything that wants to say "x of y". */
@@ -148,6 +152,7 @@ export function summarise(days: readonly CalendarDay[], today: string): MonthSum
   let absences = 0;
   let halfDays = 0;
   let leave = 0;
+  let late = 0;
   let lowest: MonthSummary['lowest'] = null;
 
   for (const day of days) {
@@ -160,6 +165,7 @@ export function summarise(days: readonly CalendarDay[], today: string): MonthSum
     absences += day.absent;
     halfDays += day.halfDay;
     leave += day.leave;
+    late += day.late ?? 0;
 
     // Strictly lower, so a tie keeps the EARLIER day — the first time it happened.
     if (view.rate !== null && (lowest === null || view.rate < lowest.rate)) {
@@ -173,6 +179,7 @@ export function summarise(days: readonly CalendarDay[], today: string): MonthSum
     absences,
     halfDays,
     leave,
+    late,
     lowest: workingDays >= 2 ? lowest : null,
     attended,
     expected,
@@ -213,4 +220,114 @@ const COMPACT = new Intl.NumberFormat('en-IN', { notation: 'compact', maximumFra
 /** Small numbers exactly, large ones compactly. */
 export function compact(value: number): string {
   return value < 10_000 ? String(value) : COMPACT.format(value);
+}
+
+// ---------------------------------------------------------------------------
+// What the month says besides its days
+// ---------------------------------------------------------------------------
+
+export interface WeekdayRate {
+  /** 0 = Sunday, as everywhere else. */
+  weekday: number;
+  rate: number;
+  /** How many finished working days the rate is made of. */
+  days: number;
+}
+
+/**
+ * Attendance by day of the week — "are Mondays the problem?", which a grid of thirty
+ * cells holds and does not say.
+ *
+ * Total in over total expected, like the month's own rate, so a weekday is weighted by
+ * the people on it. Weekdays nobody worked are left out rather than drawn as zero: a
+ * Sunday off is not a Sunday nobody came.
+ */
+export function weekdayRates(days: readonly CalendarDay[], today: string): WeekdayRate[] {
+  const totals = new Map<number, { attended: number; expected: number; days: number }>();
+  for (const day of days) {
+    const view = viewOf(day, today);
+    if (view.kind !== 'working' || view.expected === 0) continue;
+    const weekday = new Date(`${day.date}T00:00:00Z`).getUTCDay();
+    const sum = totals.get(weekday) ?? { attended: 0, expected: 0, days: 0 };
+    sum.attended += view.attended;
+    sum.expected += view.expected;
+    sum.days += 1;
+    totals.set(weekday, sum);
+  }
+  return [...totals.entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([weekday, sum]) => ({
+      weekday,
+      rate: Math.min(100, Math.round((sum.attended / sum.expected) * 100)),
+      days: sum.days,
+    }));
+}
+
+/** Below this gap the weekdays are the same, and naming a "worst" one invents a pattern. */
+export const WEEKDAY_GAP = 5;
+
+/**
+ * The weekday worth mentioning, or null. Needs two weekdays, two of that weekday, and a
+ * gap to the best one: a single bad Tuesday is a bad day, not a Tuesday problem.
+ */
+export function weakestWeekday(rates: readonly WeekdayRate[]): WeekdayRate | null {
+  const seen = rates.filter((r) => r.days >= 2);
+  if (seen.length < 2) return null;
+  const best = Math.max(...seen.map((r) => r.rate));
+  const worst = seen.reduce((low, r) => (r.rate < low.rate ? r : low));
+  return best - worst.rate >= WEEKDAY_GAP ? worst : null;
+}
+
+export type UpcomingKind = 'holiday' | 'renewal' | 'leave';
+
+export interface UpcomingItem {
+  date: string;
+  kind: UpcomingKind;
+  text: string;
+}
+
+/**
+ * What is already known about the days ahead, soonest first: holidays, subscriptions
+ * running out, and days with people on approved leave.
+ *
+ * RUNS OF LEAVE ARE ONE LINE. Somebody away for a fortnight puts a count on ten cells,
+ * and ten lines reading "1 on leave" would push the holiday behind them off the list;
+ * the first day of an unbroken run with the same count stands for the run. A week off or
+ * a holiday in the middle does not break it — nobody is recorded on leave on those.
+ */
+export function upcomingItems(
+  input: {
+    days: readonly CalendarDay[];
+    holidays: readonly { date: string; name: string }[];
+    renewals: readonly { date: string; name: string }[];
+  },
+  today: string,
+  limit = 6,
+): UpcomingItem[] {
+  const items = new Map<string, UpcomingItem>();
+  const add = (item: UpcomingItem) => {
+    if (item.date >= today) items.set(`${item.date}|${item.kind}|${item.text}`, item);
+  };
+
+  for (const h of input.holidays) add({ date: h.date, kind: 'holiday', text: h.name });
+  for (const r of input.renewals) add({ date: r.date, kind: 'renewal', text: `${r.name} expires` });
+
+  let running = 0;
+  for (const day of input.days) {
+    if (day.date <= today || day.isWeekOff || day.holidayName) continue;
+    if (day.leave > 0 && day.leave !== running) {
+      add({ date: day.date, kind: 'leave', text: `${compact(day.leave)} on leave` });
+    }
+    running = day.leave;
+  }
+
+  return [...items.values()]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.kind.localeCompare(b.kind))
+    .slice(0, limit);
+}
+
+/** 'YYYY-MM' moved by whole months — what the arrows beside the month's name do. */
+export function shiftMonth(month: string, by: number): string {
+  const [year = 2000, m = 1] = month.split('-').map(Number);
+  return new Date(Date.UTC(year, m - 1 + by, 1)).toISOString().slice(0, 7);
 }

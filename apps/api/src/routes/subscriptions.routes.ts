@@ -14,6 +14,7 @@ import { localDateFor } from '../services/company.service.js';
 import { diff, writeAudit } from '../services/audit.service.js';
 import { delegateActorName } from '../services/delegateAccess.service.js';
 import { decryptField, encryptField } from '../services/crypto.service.js';
+import { clearStaleSubscriptionAlerts } from '../services/subscriptionAlerts.service.js';
 import {
   deleteSubscription,
   fetchRenewals,
@@ -185,6 +186,8 @@ export async function subscriptionRoutes(
       if (!before) throw notFound();
 
       await updateSubscription(client, { id, userId: tenant.userId, body, password });
+      // A date that has moved takes its "about to expire" alert off the bell with it.
+      await clearStaleSubscriptionAlerts(client);
       const after = await reread(client, id, today);
 
       const changed = diff(auditable(before), auditable(after));
@@ -224,6 +227,7 @@ export async function subscriptionRoutes(
     await fastify.withTenant(tenant, async (client) => {
       const removed = await deleteSubscription(client, id);
       if (!removed) throw notFound();
+      await clearStaleSubscriptionAlerts(client);
 
       await writeAudit(client, tenant.companyId, {
         ...(await actorIn(client, req)),
@@ -336,6 +340,7 @@ export async function subscriptionRoutes(
           `The new expiry date cannot be before it was bought, on ${result.purchaseDate}.`,
         );
       }
+      await clearStaleSubscriptionAlerts(client);
 
       await writeAudit(client, tenant.companyId, {
         ...(await actorIn(client, req)),

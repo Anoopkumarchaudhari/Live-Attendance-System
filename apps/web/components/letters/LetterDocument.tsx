@@ -818,7 +818,7 @@ interface PartProps {
  * DIAGONAL, AND REPEATED — the payslip's watermark, on purpose. A company's payslips and
  * its letters leave the building in the same envelope, and a mark that slants across one
  * and not the other reads as two different companies' paper. Same angle, same rows of
- * the name, same faintness (see `.payslip-watermark` in globals.css).
+ * the name, same faintness.
  *
  * NOT THE PAYSLIP'S CLASSES, though, for two reasons. Its size is in rem, and this sheet
  * is drawn in millimetres and points so that it prints the size it was designed at; and

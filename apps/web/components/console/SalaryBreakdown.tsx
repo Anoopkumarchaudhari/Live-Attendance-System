@@ -3,6 +3,7 @@
 import { Card } from "../ui/primitives";
 import { formatMoney } from "../../lib/useApi";
 import { formatWorkedDuration } from "../../lib/dates";
+import type { CardAddress } from "../../lib/employeeCard";
 
 /**
  * The salary summary, shared by the employee's own screen and the owner's drill-down.
@@ -20,9 +21,9 @@ import { formatWorkedDuration } from "../../lib/dates";
  * easier to believe.
  *
  * So it now says what was counted and what it comes to: the days, the allowance, the
- * PF, the total. THE WORKINGS HAVE NOT GONE ANYWHERE — the slip this screen downloads
- * still carries them line by line (PayslipDocument), and that is the right home for
- * them: it is the copy somebody keeps, and the one a disagreement is settled from.
+ * PF, the total. The slip this screen downloads (PayslipDocument) sets the same figures
+ * out as earnings against deductions. The daily rate and the full-day count are in the
+ * response (`unitSalary`, `fullDays`) and printed on neither.
  * Nothing here recomputes anything either way; every figure is the server's.
  */
 
@@ -86,6 +87,8 @@ export interface SalaryPayload {
     timezone: string;
     /** A short-lived signed link, or null when the company has set no logo. */
     logoUrl: string | null;
+    /** Absent from an API older than this bundle, and from a response cached before it. */
+    address?: CardAddress;
   };
   from: string;
   to: string;

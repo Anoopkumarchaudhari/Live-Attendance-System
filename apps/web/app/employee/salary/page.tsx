@@ -10,14 +10,14 @@ import {
   periodQuery,
 } from '../../../components/console/PeriodFilter';
 import { SalaryOverview, type SalaryPayload } from '../../../components/console/SalaryBreakdown';
-import { PayslipDocument } from '../../../components/console/PayslipDocument';
+import { PayslipSheet } from '../../../components/console/PayslipDocument';
+import { PrintSheet } from '../../../components/console/PrintSheet';
 
 /**
  * §9 Salary — what this period comes to.
  *
- * A SUMMARY: the days counted, the allowance, the PF and the total. The line-by-line
- * workings are on the slip the button downloads, not on this screen — see
- * SalaryBreakdown for why.
+ * A SUMMARY: the days counted, the allowance, the PF and the total — see
+ * SalaryBreakdown for why it is not the arithmetic.
  *
  * The employee sees the same figures their employer does, from the same endpoint
  * shape and the same engine. Nothing here recomputes anything.
@@ -102,9 +102,9 @@ export default function EmployeeSalaryPage() {
        * in the DOM, and keeping it mounted here means the printed sheet is built from
        * the very data on screen rather than from a second fetch that could differ.
        */}
-      <div className="hidden print:block">
-        <PayslipDocument data={data} />
-      </div>
+      <PrintSheet>
+        <PayslipSheet data={data} />
+      </PrintSheet>
     </div>
   );
 }

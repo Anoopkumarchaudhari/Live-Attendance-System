@@ -1,322 +1,186 @@
-"use client";
+'use client';
 
-import { formatMoney } from "../../lib/useApi";
-import { formatDate, formatWorkedDuration } from "../../lib/dates";
-import type { SalaryPayload } from "./SalaryBreakdown";
+import { formatMoney } from '../../lib/useApi';
+import { formatDate, formatWorkedDuration } from '../../lib/dates';
+import { addressLinesOf } from '../../lib/employeeCard';
+import { amountInWords, slipFigures } from '../../lib/payslip';
+import { LetterPrintPage } from '../letters/LetterPrintPage';
+import { periodHeading } from './PayrollRegisterDocument';
+import type { SalaryPayload } from './SalaryBreakdown';
 
 /**
- * The downloadable payslip.
+ * One person's salary slip.
  *
  * PRINTED, NOT GENERATED. The browser's own "Save as PDF" is the download path, so
  * there is no PDF library in the bundle, no server-side renderer to keep in step with
  * this markup, and no second copy of the figures that could disagree with the screen.
- * It costs one extra step in the print dialog and buys a document that always matches
- * what the person just read.
  *
- * ONE PERSON PER INSTANCE, and it carries no id — <PayrollRegisterDocument> renders one
- * of these per employee into a single download, so anything unique-by-definition here
- * would be duplicated thirty times over. The print rules key off `.payslip` instead.
+ * THE SAME SLIP AT EVERY SIZE. It is drawn in `em` (`.slip` in globals.css) and the sheet
+ * around it picks the size: alone on a page here, or four to a page in
+ * <PayslipStackDocument>. It carries no id, because there are four of it on one sheet.
  *
- * THE WATERMARK is the company's own name, repeated diagonally across the page and
- * printed rather than screened out — `print-color-adjust: exact` is what stops a
- * browser helpfully dropping backgrounds. It marks the sheet as this company's record
- * without obscuring a single figure, which is why it is set at low opacity behind the
- * content rather than over it.
+ * ONLY WHAT THE PRODUCT KNOWS. The usual payslip template has boxes for HRA, professional
+ * tax, TDS and insurance. Nothing here records those, and a printed ₹0.00 beside "Tax
+ * Deducted at Source" is a statement about somebody's tax that nobody made.
  */
-
-function today(): string {
-  return formatDate(new Date().toISOString());
-}
-
-/** A MONTH, not a date, so it is named rather than written dd-mm-yyyy. */
-function monthName(period: string): string {
-  return new Date(`${period}-01T00:00:00Z`).toLocaleDateString("en-GB", {
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  });
-}
-
 export function PayslipDocument({ data }: { data: SalaryPayload }) {
-  const single = data.months.length === 1;
-  const heading =
-    single && data.months[0]
-      ? monthName(data.months[0].period)
-      : `${formatDate(data.from)} to ${formatDate(data.to)}`;
+  const { company, employee, totals } = data;
+  const figures = slipFigures(data);
+  const address = company.address ? addressLinesOf(company.address).join(', ') : '';
+  // The salary in force at the end of the period, as the register prints it.
+  const monthlySalary = data.months[data.months.length - 1]?.monthlySalary ?? null;
+  const money = (amount: string | undefined) => formatMoney(amount ?? null);
 
   return (
-    <div className="payslip relative overflow-hidden bg-white p-10 text-[#101920]">
-      {/*
-       * The diagonal watermark. aria-hidden and pointer-events-none: it is decoration
-       * on a document whose content is already fully readable without it.
-       */}
-      <div
-        aria-hidden="true"
-        className="payslip-watermark pointer-events-none absolute inset-0 select-none"
-      >
-        {Array.from({ length: 7 }, (_, row) => (
-          <div key={row} className="payslip-watermark-row">
-            {Array.from({ length: 3 }, (_, col) => (
-              <span key={col}>{data.company.name}</span>
-            ))}
-          </div>
-        ))}
-      </div>
+    <article className="slip">
+      <header className="slip-head">
+        {company.logoUrl && <img src={company.logoUrl} alt="" className="slip-logo" />}
+        <div>
+          <h1 className="slip-company">{company.name}</h1>
+          {address && <p className="slip-address">{address}</p>}
+          <p className="slip-title">{slipTitle(data.from, data.to)}</p>
+        </div>
+      </header>
 
-      <div className="relative">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#101920] pb-4">
-          <div className="flex items-start gap-3">
-            {/*
-             * The company's own logo on its own document, when it has one.
-             *
-             * `print-color-adjust: exact` is inherited from `.payslip` — without it a
-             * browser drops backgrounds on print, and a logo with light artwork would
-             * come out of the printer as a blank square. Fixed height, auto width and
-             * object-contain: a wordmark and a round badge both have to sit on this line
-             * without either being stretched.
-             */}
-            {data.company.logoUrl && (
-              <img
-                src={data.company.logoUrl}
-                alt=""
-                className="h-12 w-auto max-w-[140px] shrink-0 object-contain"
-              />
+      <section className="slip-summary">
+        <dl className="slip-facts">
+          <Fact label="Employee Name" value={employee.name} />
+          <Fact label="Employee ID" value={employee.employeeCode} />
+          <Fact label="Department" value={employee.department} />
+          <Fact
+            label="Joined"
+            value={employee.joiningDate ? formatDate(employee.joiningDate) : null}
+          />
+          <Fact label="Monthly Salary" value={formatMoney(monthlySalary)} />
+          <Fact label="Issued" value={formatDate(new Date().toISOString())} />
+        </dl>
+
+        <div className="slip-net">
+          <p className="slip-net-amount">{money(figures?.net)}</p>
+          <p className="slip-muted">Total Net Pay</p>
+          {/* The counts the salary screen shows, under the names it shows them by. */}
+          <dl className="slip-days">
+            <Days label="Present" value={totals.presentDays} />
+            <Days label="Half day" value={totals.halfDays} />
+            <Days label="Absent" value={totals.absentDays} />
+            <Days label="Leave" value={totals.leaveDays} />
+            <Days label="Paid leave" value={totals.paidLeaveDays} />
+            <Days label="Week offs" value={totals.weekOffDays} />
+            <Days label="Holidays" value={totals.holidayDays} />
+          </dl>
+        </div>
+      </section>
+
+      <section>
+        <h2 className="slip-section-title">Income Details</h2>
+        <div className="slip-money">
+          <div className="slip-side">
+            <Row kind="head" label="Earnings" value="Amount" />
+            <Row label="Earned Salary" value={money(figures?.earnings.salary)} />
+            <Row label="Allowance" value={money(figures?.earnings.allowance)} />
+            <Row
+              label={
+                totals.overtimeMinutes > 0
+                  ? `Overtime (${formatWorkedDuration(totals.overtimeMinutes)})`
+                  : 'Overtime'
+              }
+              value={money(figures?.earnings.overtime)}
+            />
+            {figures?.earnings.other && (
+              <Row label="Other Additions" value={money(figures.earnings.other)} />
             )}
-            <div>
-              <h1 className="text-2xl font-bold uppercase tracking-wide">
-                {data.company.name}
-              </h1>
-              <p className="mt-1 text-sm text-[#4a5a66]">
-                Company code {data.company.companyCode}
-              </p>
-            </div>
+            <Row kind="total" label="Gross Earnings" value={money(figures?.gross)} />
           </div>
-          <div className="text-right">
-            <p className="text-lg font-semibold uppercase tracking-wide">Salary slip</p>
-            <p className="text-sm text-[#4a5a66]">{heading}</p>
-            <p className="text-sm text-[#4a5a66]">Issued {today()}</p>
-          </div>
-        </header>
-
-        <section className="mt-5 grid grid-cols-2 gap-x-8 gap-y-1 text-sm">
-          <Line label="Employee" value={data.employee.name} />
-          <Line label="Employee ID" value={data.employee.employeeCode ?? "—"} />
-          <Line label="Department" value={data.employee.department ?? "—"} />
-          <Line label="Joined" value={data.employee.joiningDate ?? "—"} />
-        </section>
-
-        <section className="mt-6">
-          <h2 className="border-b border-[#c9d2d8] pb-1 text-sm font-semibold uppercase tracking-wide">
-            Attendance
-          </h2>
-          <div className="mt-2 grid grid-cols-4 gap-3 text-sm">
-            <Stat label="Present" value={data.totals.presentDays} />
-            <Stat label="Half day" value={data.totals.halfDays} />
-            <Stat label="Absent" value={data.totals.absentDays} />
-            <Stat label="Leave" value={data.totals.leaveDays} />
-            <Stat label="Paid leave" value={data.totals.paidLeaveDays} />
-            <Stat label="Week offs" value={data.totals.weekOffDays} />
-            <Stat label="Holidays" value={data.totals.holidayDays} />
-            {/* Hours, not days: overtime is the one attendance figure measured by the
-                clock, and it is here because the money for it is in the table below. */}
-            <Stat label="Overtime" value={formatWorkedDuration(data.totals.overtimeMinutes)} />
-          </div>
-        </section>
-
-        {data.months.map((month) => (
-          <section key={month.period} className="mt-6">
-            <h2 className="border-b border-[#c9d2d8] pb-1 text-sm font-semibold uppercase tracking-wide">
-              {monthName(month.period)} — how it is calculated
-            </h2>
-
-            {month.monthlySalary === null ? (
-              <p className="mt-2 text-sm">No salary was configured for this month.</p>
-            ) : (
-              <table className="mt-2 w-full text-sm">
-                <tbody>
-                  <Cell
-                    label={`Monthly salary`}
-                    value={formatMoney(month.monthlySalary)}
-                  />
-                  <Cell
-                    label={`Daily rate (salary ÷ ${month.daysInMonth} days)`}
-                    value={formatMoney(Number(month.unitSalary).toFixed(2))}
-                  />
-                  <Cell
-                    label={`Full days (${month.presentDays} present − ${month.halfDays} half + ${month.paidLeaveDays} paid leave + ${month.weekOffDays} week off + ${month.holidayDays} holiday)`}
-                    value={month.fullDays}
-                  />
-                  {month.weekOffDays > 0 && (
-                    <Cell
-                      label={`  of which week offs (${month.weekOffDays} days, paid)`}
-                      value={formatMoney(
-                        (month.weekOffDays * Number(month.unitSalary)).toFixed(2),
-                      )}
-                    />
-                  )}
-                  {month.holidayDays > 0 && (
-                    <Cell
-                      label={`  of which holidays (${month.holidayDays} days, paid)`}
-                      value={formatMoney(
-                        (month.holidayDays * Number(month.unitSalary)).toFixed(2),
-                      )}
-                    />
-                  )}
-                  <Cell label="Earned" value={formatMoney(month.grossEarned)} />
-                  <Cell label="Allowance" value={`+ ${formatMoney(month.allowance)}`} />
-                  {/*
-                   * How the overtime was priced is on the slip, because it is the line
-                   * most likely to be asked about: "by salary" is the daily rate spread
-                   * over a full day's hours, and a flat rate is the figure on the pay
-                   * record. Omitted entirely on a month with none, rather than a zero.
-                   */}
-                  {month.overtimeMinutes > 0 && (
-                    <Cell
-                      label={`Overtime (${formatWorkedDuration(month.overtimeMinutes)}${
-                        month.overtimeRate === null
-                          ? ", by salary"
-                          : ` at ${formatMoney(month.overtimeRate)}/hour`
-                      })`}
-                      value={`+ ${formatMoney(month.overtimePay)}`}
-                    />
-                  )}
-                  <Cell
-                    label={`PF (${month.pfPercent}% of earned)`}
-                    value={`− ${formatMoney(month.pfAmount)}`}
-                  />
-                  <tr className="border-t-2 border-[#101920]">
-                    <td className="py-2 font-semibold uppercase tracking-wide">Payable</td>
-                    <td className="py-2 text-right text-lg font-bold">
-                      {month.payable === null ? "—" : formatMoney(month.payable)}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+          <div className="slip-side">
+            <Row kind="head" label="Deductions" value="Amount" />
+            <Row
+              label={figures?.pfPercent ? `PF (${figures.pfPercent}%)` : 'PF'}
+              value={money(figures?.deductions.pf)}
+            />
+            {figures?.deductions.other && (
+              <Row label="Other Deductions" value={money(figures.deductions.other)} />
             )}
-          </section>
-        ))}
+            <Row kind="total" label="Total Deductions" value={money(figures?.totalDeductions)} />
+          </div>
+        </div>
+      </section>
 
-        {!single && (
-          <section className="mt-6 flex items-baseline justify-between border-t-2 border-[#101920] pt-3">
-            <span className="font-semibold uppercase tracking-wide">Total payable</span>
-            <span className="text-xl font-bold">
-              {data.totals.payable === null ? "—" : formatMoney(data.totals.payable)}
-            </span>
-          </section>
-        )}
-
-        <SignatureBlock company={data.company.name} employee={data.employee.name} />
-
-        <footer className="mt-6 border-t border-[#c9d2d8] pt-3 text-xs text-[#4a5a66]">
-          {/*
-           * THE WORDING CHANGED WITH THE LINES ABOVE IT. This read "no signature is
-           * required", which is now contradicted by two ruled lines on the same page —
-           * and a document that tells the reader to ignore its own signature block is
-           * worse than one with neither.
-           *
-           * What is still true is the part that matters: the FIGURES are computed from
-           * recorded attendance, not typed by anyone, so a signature attests to receipt
-           * rather than to arithmetic. Saying so is what stops a missing signature being
-           * read as a missing authorisation.
-           */}
-          <p>
-            Figures are computed from recorded attendance between{" "}
-            {formatDate(data.from)} and {formatDate(data.to)}. Signatures below
-            acknowledge receipt of this statement; they do not alter the figures.
+      <section className="slip-payable">
+        <p className="slip-section-title">Total Net Payable</p>
+        <p className="slip-muted">Gross Earnings − Total Deductions</p>
+        <p className="slip-net-amount">{money(figures?.net)}</p>
+        <p className="slip-muted italic">
+          {figures
+            ? `Amount In Words: ${amountInWords(figures.net)}`
+            : 'No salary has been set for this period.'}
+        </p>
+        {figures?.clamped && (
+          <p className="slip-muted">
+            Deductions came to more than the earnings, so the payable was held at zero.
           </p>
-        </footer>
-      </div>
-    </div>
+        )}
+      </section>
+
+      <footer className="slip-foot">– This is a system-generated document. –</footer>
+    </article>
   );
 }
 
-/**
- * Two ruled lines to be signed by hand, once the sheet is on paper.
- *
- * NOTHING IS STORED AND NOTHING IS CAPTURED. These are rules on a printed document, in
- * the place a payslip has carried them for as long as payslips have existed — the
- * employer on the left because they issue it, the employee on the right because they
- * receive it.
- *
- * NAMED UNDER EACH RULE. A bare line labelled "Employee" leaves the reader of a filed
- * copy to work out which employee, and the whole worth of a signed slip is that it is
- * evidence months later. The names come from the same payload the figures do, so they
- * cannot disagree with the header of the page they are on.
- *
- * IT IS A <section>, and that is load-bearing rather than semantic tidiness: the print
- * rules already carry `.payslip section { break-inside: avoid }`, so being one is what
- * stops a rule landing on one sheet and the name it belongs to on the next. A <div>
- * here would print correctly right up until a slip grew long enough to break.
- *
- * NO DATE FIELD BESIDE THEM. The sheet already carries its issue date in the header and
- * the period it covers in the footer; a third date, hand-written, is one more thing to
- * disagree with the other two.
- */
-function SignatureBlock({
-  company,
-  employee,
-}: {
-  company: string;
-  employee: string;
-}) {
+/** One slip on a sheet of its own, for the person downloading just theirs. */
+export function PayslipSheet({ data }: { data: SalaryPayload }) {
   return (
-    <section className="mt-10 grid grid-cols-2 gap-12">
-      <SignatureLine role="For the employer" name={company} />
-      <SignatureLine role="Received by" name={employee} />
-    </section>
+    <>
+      <LetterPrintPage />
+      <div className="slip-sheet slip-sheet-one">
+        <PayslipDocument data={data} />
+      </div>
+    </>
   );
 }
 
-/**
- * One ruled line with its role and name under it.
- *
- * EXPORTED, because the payroll register signs off too — "Checked by" over the company —
- * and two documents printed from the same screen with signature blocks built to
- * different measurements is the kind of difference nobody notices until both are on a
- * desk side by side. One recipe, so the rule length, the space above it and the label
- * sizing can only ever change together.
- */
-export function SignatureLine({ role, name }: { role: string; name: string }) {
+/** "Payslip for the Month of October 2026" — or the year, or the two dates. */
+function slipTitle(from: string, to: string): string {
+  const heading = periodHeading(from, to);
+  if (heading.startsWith('Year')) return `Payslip for the ${heading}`;
+  // Two dates start with a digit; only a whole calendar month starts with its name.
+  return /^\d/.test(heading)
+    ? `Payslip for ${heading}`
+    : `Payslip for the Month of ${heading}`;
+}
+
+function Fact({ label, value }: { label: string; value: string | null }) {
+  return (
+    <>
+      <dt>{label}</dt>
+      <dd>
+        <span>{value || '—'}</span>
+      </dd>
+    </>
+  );
+}
+
+function Days({ label, value }: { label: string; value: number }) {
   return (
     <div>
-      {/*
-       * The gap ABOVE the rule is the part that matters — 2.5rem is roughly what a
-       * signature needs at print size. A block that leaves no room to sign is a block
-       * nobody can use, however correctly it is labelled.
-       */}
-      <div className="h-10" />
-      <div className="border-t border-[#101920]" />
-      <p className="mt-1 text-xs font-semibold uppercase tracking-wide">{role}</p>
-      <p className="text-xs text-[#4a5a66]">{name}</p>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
     </div>
   );
 }
 
-function Line({ label, value }: { label: string; value: string }) {
+function Row({
+  label,
+  value,
+  kind,
+}: {
+  label: string;
+  value: string;
+  kind?: 'head' | 'total';
+}) {
   return (
-    <p>
-      <span className="text-[#4a5a66]">{label}: </span>
-      <span className="font-medium">{value}</span>
+    <p className={kind ? `slip-row slip-row-${kind}` : 'slip-row'}>
+      <span>{label}</span>
+      <span>{value}</span>
     </p>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: number | string }) {
-  return (
-    <div className="border border-[#c9d2d8] px-2 py-1.5">
-      <span className="block text-[10px] uppercase tracking-wide text-[#4a5a66]">
-        {label}
-      </span>
-      <span className="text-base font-semibold">{value}</span>
-    </div>
-  );
-}
-
-function Cell({ label, value }: { label: string; value: string }) {
-  return (
-    <tr className="border-b border-[#e3e9ed]">
-      <td className="py-1.5">{label}</td>
-      <td className="py-1.5 text-right font-medium">{value}</td>
-    </tr>
   );
 }

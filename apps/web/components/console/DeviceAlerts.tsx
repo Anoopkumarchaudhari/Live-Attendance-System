@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { authedFetch, formatTime, useApi } from "../../lib/useApi";
 import { useLiveReload } from "../../lib/live";
 import { formatDate } from "../../lib/dates";
@@ -11,9 +12,9 @@ import { NOTICES_CHANGED_EVENT } from "./NoticeBanner";
  * The alerts at the top of the owner's Notifications screen — migration 0032.
  *
  * WHAT IS LISTED HERE is what the system noticed by itself, as opposed to the board
- * below it, which is what the owner wrote. Today that is one thing in two forms: a
- * phone that signed in to several staff accounts one after another, and a phone that
- * recorded attendance for several people on the same day.
+ * below it, which is what the owner wrote. Two things so far: one phone used for several
+ * staff accounts (signing in, or recording attendance), and a subscription about to run
+ * out.
  *
  * WHY IT EXISTS AS A LIST AT ALL. The same alert goes out as a push, and a push reaches
  * a device that granted permission, was installed and had signal — and then it is gone.
@@ -29,6 +30,9 @@ import { NOTICES_CHANGED_EVENT } from "./NoticeBanner";
  * refused: these are addressed to the owner (0032's `recipient_or_sender`), so the
  * query is `silent` and a refusal is simply an empty section.
  */
+
+/** The nightly look at what is running out writes these; every other kind is about a phone. */
+const SUBSCRIPTION_KIND = "subscription_expiry";
 
 interface AlertPerson {
   userId: string;
@@ -88,6 +92,7 @@ export function DeviceAlerts() {
 
   const timezone = data?.timezone ?? "UTC";
   const unread = notifications.filter((item) => !item.readAt).length;
+  const aboutPhones = notifications.some((item) => item.kind !== SUBSCRIPTION_KIND);
 
   const markRead = async (id: string | "all") => {
     setMarking(id);
@@ -116,12 +121,15 @@ export function DeviceAlerts() {
       title="Alerts"
       {...(unread > 0 ? { meta: `${unread} new` } : {})}
     >
-      <p className="max-w-3xl text-body text-ink2">
-        The same phone was used for more than one account. That can be two people sharing
-        a handset, or one person recording attendance for others — the app cannot tell
-        which, so nothing was blocked. Ask the people named. If it keeps happening, turn
-        on the face check in Rules.
-      </p>
+      {/* Only beside an alert it explains: over a lapsed domain it would be nonsense. */}
+      {aboutPhones && (
+        <p className="max-w-3xl text-body text-ink2">
+          Where the same phone was used for more than one account, that can be two people
+          sharing a handset, or one person recording attendance for others — the app cannot
+          tell which, so nothing was blocked. Ask the people named. If it keeps happening,
+          turn on the face check in Rules.
+        </p>
+      )}
 
       {unread > 1 && (
         <div className="mt-3">
@@ -166,6 +174,15 @@ export function DeviceAlerts() {
                     {formatDate(item.data?.workDate ?? item.updatedAt, timezone)}
                     {item.data?.device ? ` · phone ${item.data.device}` : ""}
                   </p>
+                  {item.kind === SUBSCRIPTION_KIND && (
+                    <Link
+                      href="/owner/subscriptions"
+                      className="mt-1 inline-flex min-h-[44px] items-center text-label text-brand-ink hover:underline"
+                    >
+                      Open Subscriptions
+                      <span aria-hidden="true">&nbsp;›</span>
+                    </Link>
+                  )}
                 </div>
 
                 {!item.readAt && (

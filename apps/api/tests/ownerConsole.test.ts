@@ -2347,14 +2347,19 @@ describe('the holiday calendar', () => {
 
 /**
  * The stack of slips: every person's workings in one response, for the download that
- * prints them one to a sheet. Each slip must be what the drill-down would have shown
+ * prints them four to a sheet. Each slip must be what the drill-down would have shown
  * for that person — the stack is a shortcut for pressing that button thirty times,
  * not a second way of computing pay.
  */
 describe('GET /owner/salary/slips', () => {
   interface SlipsBody {
     period: { from: string; to: string };
-    company: { name: string; companyCode: string; logoUrl: string | null };
+    company: {
+      name: string;
+      companyCode: string;
+      logoUrl: string | null;
+      address: Record<string, string | null>;
+    };
     slips: {
       employee: { id: string; name: string };
       from: string;
@@ -2394,6 +2399,13 @@ describe('GET /owner/salary/slips', () => {
     // The letterhead once, for the stack; never a company block per slip.
     expect(body.company.name).toBeTruthy();
     expect(body.company).toHaveProperty('logoUrl');
+    expect(Object.keys(body.company.address).sort()).toEqual([
+      'city',
+      'line1',
+      'line2',
+      'pincode',
+      'state',
+    ]);
     expect(body.period).toEqual({ from: '2026-07-01', to: '2026-07-31' });
   });
 
@@ -2511,6 +2523,33 @@ describe('§8.3 the redesigned dashboard', () => {
     }
     expect(typeof body.kpis.todaysPayout).toBe('string');
     expect(body.payroll === null || typeof body.payroll.net === 'string').toBe(true);
+  });
+
+  it('covers the whole month, so days still to come are on the calendar', async () => {
+    const body = (await load()) as DashboardBody & {
+      period: { from: string; to: string };
+      calendar: { date: string; late: number }[];
+      latestArrivals: { name: string; isLate: boolean }[];
+    };
+    expect(body.period.from).toBe(`${body.today.slice(0, 7)}-01`);
+    expect(body.period.to.slice(0, 7)).toBe(body.today.slice(0, 7));
+    expect(body.calendar.at(-1)?.date).toBe(body.period.to);
+    for (const day of body.calendar) expect(typeof day.late).toBe('number');
+    expect(body.latestArrivals.length).toBeLessThanOrEqual(6);
+  });
+
+  it('cuts the leaderboard short without changing who is on top', async () => {
+    const rows = async (query: string) => {
+      const res = await h.inject({
+        method: 'GET',
+        url: `/api/owner/leaderboard${query}`,
+        headers: auth(),
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return (res.json().rows as { userId: string }[]).map((row) => row.userId);
+    };
+    const all = await rows('');
+    expect(await rows('?top=1')).toEqual(all.slice(0, 1));
   });
 
   it('rolls the roster up by department with a fourteen-day trend', async () => {

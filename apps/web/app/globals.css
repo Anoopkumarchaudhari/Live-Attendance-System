@@ -1506,38 +1506,270 @@
       transparent 2px 6px
     );
   }
+}
 
-  /* -------------------------------------------------------------------------
-   * The payslip's diagonal watermark.
-   *
-   * Plain CSS rather than Tailwind utilities because it is one cohesive piece of
-   * typography — rotated, repeated, clipped — and splitting it across a dozen
-   * arbitrary-value classes would make it unreadable and no shorter.
-   *
-   * Behind the content at low opacity, never over it: a watermark that obscures a
-   * figure on a payslip has defeated the document.
-   * ---------------------------------------------------------------------- */
-  .payslip-watermark {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-around;
-    transform: rotate(-30deg) scale(1.6);
-    transform-origin: center;
-    opacity: 0.06;
-    z-index: 0;
-  }
+/* ---------------------------------------------------------------------------
+ * The salary slip, and the sheet it is printed on.
+ *
+ * ONE SLIP, TWO SIZES. Four to an A4 sheet when the owner prints the roster, one to a
+ * sheet when somebody downloads their own. Everything inside `.slip` is measured in
+ * `em`, so the sheet sets one font size and the whole slip follows — there is no second
+ * layout to keep in step with the first.
+ *
+ * HARD-CODED COLOURS, not tokens: the tokens flip with the reader's theme and this is
+ * always ink on white paper.
+ * ------------------------------------------------------------------------ */
+.slip-sheet {
+  position: relative;
+  display: grid;
+  width: 210mm;
+  /* A millimetre under A4, for the reason `.letter-sheet` is: a sheet exactly as tall as
+     the paper is one rounding error from feeding a blank page after itself. */
+  height: 296mm;
+  overflow: hidden;
+  background: #ffffff;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+}
 
-  .payslip-watermark-row {
-    display: flex;
-    justify-content: space-around;
-    gap: 2rem;
-    white-space: nowrap;
-    font-weight: 700;
-    font-size: 1.5rem;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    color: #101920;
-  }
+.slip-sheet-one {
+  font-size: 12pt;
+}
+
+/* Two across, two down. Fixed tracks, so a long name in one slip cannot move the line
+   the other three are cut along. */
+.slip-sheet-four {
+  grid-template-columns: 105mm 105mm;
+  grid-template-rows: 148mm 148mm;
+  font-size: 7.6pt;
+}
+
+.slip {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  /* The least there can be between sections. On a quarter sheet whatever height is left
+     is shared out between them, so a short slip breathes and a long one still fits. */
+  gap: 0.75em;
+  justify-content: space-between;
+  overflow: hidden;
+  /* Clear of the few millimetres a home printer cannot reach, and of the cut. */
+  padding: 7mm;
+  color: #1b1f22;
+  line-height: 1.35;
+}
+
+.slip-sheet-one .slip {
+  gap: 1.3em;
+  justify-content: flex-start;
+  padding: 14mm;
+}
+
+.slip-head {
+  display: flex;
+  align-items: center;
+  gap: 1.2em;
+  border-bottom: 0.2em solid #dcdfe1;
+  padding-bottom: 0.9em;
+}
+
+.slip-logo {
+  width: auto;
+  max-width: 8.5em;
+  height: 4.6em;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
+.slip-company {
+  font-size: 1.3em;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.slip-address,
+.slip-muted {
+  color: #565f65;
+}
+
+/* A QUARTER SHEET CANNOT GROW. The free-text fields are held to two lines, because what
+   they would push past the cut is the foot of the slip — the amount being paid. */
+.slip-company,
+.slip-address,
+.slip-facts dd span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.slip-title {
+  margin-top: 0.25em;
+  font-size: 1.08em;
+  font-weight: 700;
+}
+
+.slip-summary {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1em;
+  border-bottom: 0.2em solid #dcdfe1;
+  padding-bottom: 0.9em;
+}
+
+.slip-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: start;
+  gap: 0.3em 0.7em;
+}
+
+.slip-facts dt,
+.slip-days dt {
+  color: #565f65;
+  white-space: nowrap;
+}
+
+.slip-facts dd {
+  display: flex;
+  gap: 0.3em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.slip-facts dd::before {
+  content: ':';
+}
+
+.slip-net {
+  background: #eef7f1;
+  padding: 0.7em 0.9em;
+}
+
+.slip-net-amount {
+  color: #1e7b34;
+  font-size: 1.55em;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.slip-days {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.35em 1.1em;
+  margin-top: 0.6em;
+}
+
+.slip-days div {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.4em;
+}
+
+.slip-days dd {
+  font-weight: 600;
+}
+
+.slip-section-title {
+  margin-bottom: 0.4em;
+  font-weight: 700;
+}
+
+.slip-money {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1em;
+}
+
+/* Each side is a column with its total pinned to the foot, so "Gross Earnings" and
+   "Total Deductions" sit on one line however many rows are above them. */
+.slip-side {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  border: 0.15em solid #dcdfe1;
+}
+
+.slip-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6em;
+  border-bottom: 1px solid #eceeef;
+  padding: 0.33em 0.6em;
+}
+
+.slip-row span:last-child {
+  white-space: nowrap;
+}
+
+.slip-row-head,
+.slip-row-total {
+  border-bottom: 0;
+  background: #f1f2f3;
+  font-weight: 700;
+}
+
+.slip-row-total {
+  margin-top: auto;
+}
+
+.slip-payable {
+  background: #eef7f1;
+  padding: 0.7em 0.9em;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.slip-foot {
+  border-top: 0.2em solid #dcdfe1;
+  padding-top: 0.7em;
+  color: #565f65;
+  text-align: center;
+}
+
+/*
+ * WHERE TO CUT. Two dashed lines through the middle of the sheet, each with a pair of
+ * scissors at the end a person starts from. Drawn over the slips rather than as their
+ * borders: two neighbouring borders are two lines, and the cut goes down neither.
+ */
+.slip-cut {
+  position: absolute;
+  color: #565f65;
+}
+
+.slip-cut-across {
+  top: 148mm;
+  right: 0;
+  left: 0;
+  border-top: 1px dashed currentColor;
+}
+
+.slip-cut-down {
+  top: 0;
+  left: 105mm;
+  border-left: 1px dashed currentColor;
+}
+
+/* White behind the scissors, so the dashes stop at them. In from the edge by more than a
+   printer's dead margin, or the mark is the one thing on the sheet that is not printed. */
+.slip-cut svg {
+  position: absolute;
+  width: 5mm;
+  height: 5mm;
+  background: #ffffff;
+  padding: 0.4mm;
+}
+
+.slip-cut-across svg {
+  top: calc(-2.5mm - 0.5px);
+  left: 7mm;
+}
+
+.slip-cut-down svg {
+  top: 7mm;
+  left: calc(-2.5mm - 0.5px);
+  transform: rotate(90deg);
 }
 
 /* ---------------------------------------------------------------------------
@@ -1647,10 +1879,8 @@
   }
 
   /*
-   * BY CLASS, NOT BY ID. The payroll download renders one <PayslipDocument> per person
-   * in a single document, and an id is by definition unique — thirty elements sharing
-   * `#payslip` is invalid markup that browsers resolve by styling only the first, so
-   * the second employee's slip onwards printed unstyled.
+   * What the payroll register and the attendance sheet share. The salary slips have a
+   * recipe of their own — `.slip`, above.
    */
   .payslip {
     width: 100%;
@@ -1664,19 +1894,16 @@
   }
 
   /* -------------------------------------------------------------------------
-   * A stack of payslips — one person to a sheet.
-   *
-   * Each slip in the stack is a different person's document, handed to a different
-   * person, so each starts a fresh page: the foot of one person's pay must never
-   * share a sheet with the next person's name. The last slip does NOT ask for a
-   * break after itself, or the printer ends on a blank sheet — the same rule the
-   * letters follow.
+   * Salary slips — one sheet of paper per `.slip-sheet`, whether it holds one slip or
+   * four. The last does NOT ask for a break after itself, or the printer ends on a
+   * blank sheet — the same rule the letters follow.
    * ---------------------------------------------------------------------- */
-  .payslip-stack .payslip-sheet {
+  .slip-sheet {
     break-after: page;
+    break-inside: avoid;
   }
 
-  .payslip-stack .payslip-sheet:last-child {
+  .slip-sheet:last-child {
     break-after: auto;
   }
 
@@ -1732,8 +1959,7 @@
   }
 
   /* Without this, browsers drop background graphics when printing "to save ink" —
-     and the watermark IS a background graphic, so the mark would vanish from the
-     one artefact it exists to mark. */
+     and the tints on these sheets are background graphics. */
   .payslip,
   .payslip * {
     -webkit-print-color-adjust: exact;

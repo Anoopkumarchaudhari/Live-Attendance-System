@@ -23,7 +23,7 @@ import {
 } from '../services/storage.service.js';
 import { fetchAttendanceEvidence } from '../db/queries/evidence.queries.js';
 import { endOfMonth, localDayOfWeek, unrecordedDay } from '../services/attendance.service.js';
-import { localDateFor } from '../services/company.service.js';
+import { fetchCompanyAddress, localDateFor } from '../services/company.service.js';
 import { loadRules, rulesForUser, type RulesCache } from '../services/rules.service.js';
 import { computeSalary, resolveSalaryRange } from '../services/salary.service.js';
 import { createLeaveRequest, fetchLeaveRequests } from '../db/queries/leave.queries.js';
@@ -873,6 +873,7 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       const { rows: calendar } = await client.query(
         `SELECT d.day::text AS work_date,
                 a.day_status, a.first_in, a.last_out,
+                a.worked_minutes, a.overtime_minutes, a.is_late,
                 h.name AS holiday_name,
                 u.joining_date::text AS joining_date,
                 EXISTS (SELECT 1 FROM leave_requests l
@@ -891,6 +892,19 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       const weekOffDays = new Set(personal?.weekOffDays ?? []);
 
       const leave = await fetchLeaveRequests(client, tenant.userId);
+
+      const { rows: upcoming } = await client.query<{
+        date: string;
+        name: string;
+        days_away: number;
+      }>(
+        `SELECT holiday_date::text AS date, name, (holiday_date - $1::date) AS days_away
+           FROM holidays
+          WHERE holiday_date >= $1::date
+          ORDER BY holiday_date
+          LIMIT 3`,
+        [today],
+      );
 
       return {
         today,
@@ -911,6 +925,37 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
             }
           : null,
         pendingLeave: leave.filter((l) => l.status === 'pending'),
+        /**
+         * Answers from the last week: the news somebody asked for and may not have been
+         * told, if they never allowed notifications on this phone.
+         */
+        decidedLeave: leave
+          .filter(
+            (l) =>
+              (l.status === 'approved' || l.status === 'rejected') &&
+              l.decidedAt !== null &&
+              Date.now() - new Date(l.decidedAt).getTime() < 7 * 24 * 60 * 60 * 1000,
+          )
+          .slice(0, 3)
+          .map((l) => ({
+            id: l.id,
+            fromDate: l.fromDate,
+            toDate: l.toDate,
+            status: l.status,
+          })),
+        upcomingHolidays: upcoming.map((row) => ({
+          date: row.date,
+          name: row.name,
+          daysAway: Number(row.days_away),
+        })),
+        /** What THIS person is judged by (0039), so the screen can say "shift starts". */
+        shift: personal
+          ? {
+              start: personal.workdayStart,
+              fullDayMinutes: personal.minFullDayMinutes,
+              paidLeavePerMonth: personal.paidLeavePerMonth,
+            }
+          : null,
         totals: {
           presentDays: totals.presentDays,
           halfDays: totals.halfDays,
@@ -967,6 +1012,10 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
             holidayName,
             firstIn: row.first_in ? new Date(row.first_in).toISOString() : null,
             lastOut: row.last_out ? new Date(row.last_out).toISOString() : null,
+            // The rest of the day's record, for the panel a tapped date opens.
+            workedMinutes: Number(row.worked_minutes ?? 0),
+            overtimeMinutes: Number(row.overtime_minutes ?? 0),
+            isLate: row.is_late === true && row.first_in !== null,
           };
         }),
       };
@@ -1960,6 +2009,7 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
           companyCode: company.companyCode,
           timezone: company.timezone,
           logoUrl: await signCompanyLogo(req, company.logoKey),
+          address: await fetchCompanyAddress(client, company.id),
         },
         // The company's own today, for the month picker's ceiling — see the owner's route.
         today: localDateFor(company.timezone),

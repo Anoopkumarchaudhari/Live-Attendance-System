@@ -24,7 +24,17 @@ import {
   type NowData,
   type NowTile,
 } from "../../../components/console/dashboard/NowSheet";
-import { NeedsYou, type NeedsYouData } from "../../../components/console/dashboard/NeedsYou";
+import { AlertsPanel } from "../../../components/console/dashboard/AlertsPanel";
+import { FeatureHub } from "../../../components/console/dashboard/FeatureHub";
+import {
+  LatestArrivals,
+  TopFive,
+  type LatestArrival,
+} from "../../../components/console/dashboard/PeopleCards";
+import type { Renewal } from "../../../components/console/calendarMarks";
+import { ownerAlerts, type AttentionData, type NeedsYouData } from "../../../lib/alerts";
+import { ownerFeatures } from "../../../lib/features";
+import { areaOf } from "../../../lib/delegateNav";
 import {
   DepartmentsCard,
   noDepartments,
@@ -41,9 +51,9 @@ import { Card, Skeleton } from "../../../components/ui/primitives";
  *
  * Imported statically it put 116 kB into this route's first load — 251 kB against
  * 103–153 kB for every other page in the console, on the screen an owner opens most
- * mornings. Nothing above the chart card needs it: the Now sheet, the needs-you list
- * and the period row are all rendered from the same one response, and they are what
- * the page is actually for.
+ * mornings. Nothing above the chart card needs it: the Now sheet, the alerts, the
+ * calendar and the screens are all rendered from the same one response, and they are
+ * what the page is actually for.
  *
  * `ssr: false` because Recharts measures its container to lay out. The skeleton is the
  * same height as the chart it replaces, so the page below it does not jump when the
@@ -70,10 +80,18 @@ const AttendanceRateChart = dynamic(
 );
 
 /**
- * §8.3 — the owner dashboard, rebuilt around five questions, in this order: who is in
- * right now, who is missing and is that normal, what needs my decision, how is the
- * period going, what will it cost. One period governs everything below the Now sheet;
- * the sheet itself is always this minute.
+ * §8.3 — the owner dashboard, in the order an owner asks: who is in right now, what needs
+ * me, how is the month going and what is coming, where do I go next, and then the detail
+ * — the trend, the arrivals, the departments, the ranking and the money.
+ *
+ * IT IS THE WAY IN TO EVERYTHING ELSE. Each alert opens the screen that settles it, the
+ * calendar's days ahead open Holidays, Requests and Subscriptions, and the sheet of
+ * screens carries one live figure each. A delegate sees only the parts and the links for
+ * the screens they were given; the server decides that (`areas`, and nulls in
+ * `attention`), not this page.
+ *
+ * ONE PERIOD governs the calendar and everything under it. The Now sheet and the alerts
+ * are always this minute.
  */
 
 interface Dashboard {
@@ -83,9 +101,15 @@ interface Dashboard {
   weekOffDays: number[];
   /** False for a delegate without the Payroll area: every money field is then empty. */
   money: boolean;
+  /** The screens a delegate may open; null for an owner, who may open them all. */
+  areas: string[] | null;
   workdayStart: string | null;
   now: NowData;
   needsYou: NeedsYouData;
+  attention: AttentionData;
+  latestArrivals: LatestArrival[];
+  /** Subscriptions that run out inside the period. */
+  renewals: Renewal[];
   /** Only for a single-day period; the month is drawn as a trend instead. */
   arrivals: ArrivalSlot[] | null;
   attendanceMix: {
@@ -227,9 +251,9 @@ export default function DashboardPage() {
         <Skeleton className="h-11 w-72" />
         <NowSheetSkeleton />
         <div className="grid gap-6 xl:grid-cols-5">
-          <Skeleton className="h-48 rounded-card xl:col-span-2" />
-          <Skeleton className="h-48 rounded-card xl:col-span-3" />
           <Skeleton className="h-96 rounded-card xl:col-span-5" />
+          <Skeleton className="h-48 rounded-card xl:col-span-3" />
+          <Skeleton className="h-48 rounded-card xl:col-span-2" />
         </div>
         <span role="status" className="sr-only">
           Loading the dashboard…
@@ -255,6 +279,24 @@ export default function DashboardPage() {
   const multiDay = data.period.from !== data.period.to;
   const showDepartments = !noDepartments(data.departments);
   const showPayroll = data.money && data.payroll !== null;
+
+  const may = (href: string) =>
+    data.areas === null || data.areas.includes(areaOf(href) ?? "");
+  const linkFor = (href: string) => (may(href) ? href : null);
+  const alerts = ownerAlerts(data.needsYou, data.attention, data.areas);
+  const features = ownerFeatures({
+    areas: data.areas,
+    now: data.now,
+    workdayStart: data.workdayStart,
+    needsYou: data.needsYou,
+    attention: data.attention,
+    net: data.payroll?.net ?? null,
+  });
+  // Ranked by the month; over a year or a custom range there is no one month to rank.
+  const rankedMonth =
+    data.period.from.slice(0, 7) === data.period.to.slice(0, 7) && may("/owner/leaderboard")
+      ? data.period.from.slice(0, 7)
+      : null;
 
   const calendarTitle =
     shown.mode === "day" ? "The day" : shown.mode === "year" ? "The year" : "Calendar";
@@ -286,7 +328,7 @@ export default function DashboardPage() {
         </p>
       )}
 
-      <div className="print:hidden">
+      <div className="grid grid-cols-1 items-stretch gap-6 print:hidden xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         {data.now.headcount === 0 ? (
           <EmptyRoster />
         ) : (
@@ -297,23 +339,62 @@ export default function DashboardPage() {
             }
           />
         )}
+        {/* Its top edge lines up with the sheet beside it, which has a heading above it. */}
+        <AlertsPanel alerts={alerts} className="xl:mt-6" />
       </div>
 
-      {/*
-       * ONE GRID, TWO ORDERS. On a phone the needs-you list comes first, then the
-       * calendar, then the chart; from xl the needs-you list and the chart share a row
-       * above the calendar. `order-*` does the reshuffle without two copies of anything.
-       */}
-      <div className="grid gap-6 xl:grid-cols-5">
-        {/* `self-start`: a list of at most six lines beside a chart card; stretched to
-            the chart's height it was mostly empty panel. */}
-        <Card title="Needs you" className="order-1 print:hidden xl:col-span-2 xl:self-start">
-          <NeedsYou needs={data.needsYou} />
-        </Card>
+      <Card title={calendarTitle}>
+        {shown.mode === "day" && shown.from === shown.to ? (
+          <DaySheet
+            date={shown.from}
+            timezone={data.timezone}
+            money={data.money}
+            reloadKey={reloads}
+          />
+        ) : shown.mode === "year" ? (
+          <YearCalendar
+            days={data.calendar}
+            today={data.today}
+            onPickMonth={(month) => setPeriod(monthPeriod(month))}
+          />
+        ) : (
+          <MonthCalendar
+            days={data.calendar}
+            timezone={data.timezone}
+            today={data.today}
+            topDepartments={topDepartments}
+            renewals={data.renewals}
+            holidays={data.attention.holidays}
+            onMonth={(month) => setPeriod(monthPeriod(month))}
+            linkFor={linkFor}
+          />
+        )}
+      </Card>
 
+      {features.length > 0 && (
+        <section aria-labelledby="screens-heading" className="print:hidden">
+          <h2
+            id="screens-heading"
+            className="mb-3 font-display text-body font-semibold uppercase tracking-wide text-brand-ink"
+          >
+            All screens
+          </h2>
+          <FeatureHub features={features} />
+        </section>
+      )}
+
+      {/*
+       * THE DETAIL, TWO TO A ROW. Which cards appear depends on the company and on who is
+       * looking, so the grid packs them and a last odd one takes the whole row rather
+       * than leaving a hole beside it.
+       *
+       * `grid-cols-1` IS NOT REDUNDANT: without a column of its own a phone's grid is as
+       * wide as its widest card wants to be, and one long name pushed all five off the
+       * side of the screen.
+       */}
+      <div className="grid grid-cols-1 gap-6 print:hidden xl:grid-cols-2 xl:[&>*:last-child:nth-child(odd)]:col-span-2">
         <Card
-          title={data.arrivals ? "Today by the hour" : "Attendance trend"}
-          className="order-3 print:hidden xl:order-2 xl:col-span-3"
+          title={data.arrivals ? "The day by the hour" : "Attendance trend"}
           actions={
             data.arrivals ? undefined : (
               <Segmented
@@ -342,36 +423,16 @@ export default function DashboardPage() {
           )}
         </Card>
 
-        <Card title={calendarTitle} className="order-2 xl:order-3 xl:col-span-5">
-          {shown.mode === "day" && shown.from === shown.to ? (
-            <DaySheet
-              date={shown.from}
-              timezone={data.timezone}
-              money={data.money}
-              reloadKey={reloads}
-            />
-          ) : shown.mode === "year" ? (
-            <YearCalendar
-              days={data.calendar}
-              today={data.today}
-              onPickMonth={(month) => setPeriod(monthPeriod(month))}
-            />
-          ) : (
-            <MonthCalendar
-              days={data.calendar}
-              timezone={data.timezone}
-              today={data.today}
-              topDepartments={topDepartments}
-            />
-          )}
+        <Card title="Latest arrivals" meta="Today">
+          <LatestArrivals
+            people={data.latestArrivals}
+            timezone={data.timezone}
+            canOpenLive={may("/owner/live")}
+          />
         </Card>
 
         {showDepartments && (
-          <Card
-            title="Departments"
-            meta="Worst first"
-            className={`order-4 print:hidden ${showPayroll ? "xl:col-span-3" : "xl:col-span-5"}`}
-          >
+          <Card title="Departments" meta="Worst first">
             <DepartmentsCard
               rows={data.departments}
               multiDay={multiDay}
@@ -388,11 +449,14 @@ export default function DashboardPage() {
           </Card>
         )}
 
+        {rankedMonth && (
+          <Card title="Top five" meta="Leaderboard">
+            <TopFive month={rankedMonth} />
+          </Card>
+        )}
+
         {showPayroll && data.payroll && (
-          <Card
-            title="Payroll"
-            className={`order-5 print:hidden ${showDepartments ? "xl:col-span-2" : "xl:col-span-5"}`}
-          >
+          <Card title="Payroll">
             <PayrollHeadline
               net={data.payroll.net}
               previousNet={data.payroll.previousNet}

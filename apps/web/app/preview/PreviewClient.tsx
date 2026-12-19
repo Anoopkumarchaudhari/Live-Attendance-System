@@ -32,7 +32,17 @@ import { StatusFilter } from "../../components/console/StatusFilter";
 import { OvertimeFilter } from "../../components/console/OvertimeFilter";
 import { DownloadMenu } from "../../components/console/DownloadMenu";
 import { EmptyRoster, NowSheet, NowSheetSkeleton } from "../../components/console/dashboard/NowSheet";
-import { NeedsYou } from "../../components/console/dashboard/NeedsYou";
+import { AlertsPanel } from "../../components/console/dashboard/AlertsPanel";
+import { FeatureHub } from "../../components/console/dashboard/FeatureHub";
+import { LatestArrivals, TopList } from "../../components/console/dashboard/PeopleCards";
+import { employeeAlerts, ownerAlerts, type AttentionData } from "../../lib/alerts";
+import { employeeFeatures, ownerFeatures } from "../../lib/features";
+import { PersonalCalendar, type PersonalDay } from "../../components/console/PersonalCalendar";
+import {
+  AttendanceRing,
+  HoursChart,
+  TodayCard,
+} from "../../components/console/dashboard/EmployeePanels";
 import { DepartmentsCard } from "../../components/console/dashboard/DepartmentsCard";
 import { YearCalendar } from "../../components/console/dashboard/YearCalendar";
 import { DaySheet } from "../../components/console/dashboard/DaySheet";
@@ -304,6 +314,49 @@ const EVIDENCE: Record<"clean" | "expired" | "flagged", DayEvidence> = {
     ],
   },
 };
+
+const NEEDS = { pendingJoins: 1, pendingLeave: 3, lateNoReason: 2, deviceAlerts: 1, unsetSalary: 4 };
+const ATTENTION: AttentionData = {
+  photoRequests: 2,
+  checkoutAnswers: 1,
+  subscriptions: {
+    expired: 1,
+    dueSoon: 2,
+    next: [
+      { id: "a", name: "Office internet", expiryDate: "2026-03-12", daysLeft: -12, autoRenew: false },
+      { id: "b", name: "Company domain", expiryDate: "2026-03-27", daysLeft: 3, autoRenew: false },
+      { id: "c", name: "Accounting software", expiryDate: "2026-04-15", daysLeft: 22, autoRenew: true },
+    ],
+  },
+  holidays: [{ date: "2026-03-30", name: "Company day", daysAway: 6 }],
+};
+
+/** One person's month: mostly present, with one of each other thing. Today is the 24th. */
+const OWN_MONTH: PersonalDay[] = Array.from({ length: 31 }, (_, i) => {
+  const n = i + 1;
+  const date = `2026-03-${String(n).padStart(2, "0")}`;
+  const isWeekOff = new Date(`${date}T00:00:00Z`).getUTCDay() === 0;
+  const blank = { date, dayStatus: null, isWeekOff, holidayName: null, firstIn: null, lastOut: null };
+  if (n === 6) return { ...blank, unrecorded: null, holidayName: "Holi" };
+  if (n === 2) return { ...blank, unrecorded: "before_joining" as const };
+  if (isWeekOff) return { ...blank, unrecorded: n > 24 ? ("upcoming" as const) : null };
+  if (n > 24) return { ...blank, unrecorded: "upcoming" as const };
+  if (n === 24) return { ...blank, dayStatus: "absent", unrecorded: null };
+  if (n === 11) return { ...blank, dayStatus: "absent", unrecorded: null };
+  if (n === 17 || n === 18) return { ...blank, dayStatus: "leave", unrecorded: null };
+  const late = n % 7 === 0;
+  const overtimeMinutes = n % 5 === 0 ? 75 : 0;
+  return {
+    ...blank,
+    dayStatus: late ? "half_day" : "present",
+    unrecorded: null,
+    firstIn: `${date}T0${late ? 6 : 3}:${late ? "20" : "58"}:00.000Z`,
+    lastOut: `${date}T${overtimeMinutes ? 13 : 12}:45:00.000Z`,
+    workedMinutes: (late ? 385 : 490 + (n % 4) * 9) + overtimeMinutes,
+    overtimeMinutes,
+    isLate: late,
+  };
+});
 
 const CALENDAR: CalendarDay[] = Array.from({ length: 28 }, (_, i) => {
   const day = i + 1;
@@ -858,6 +911,67 @@ function Gallery() {
         </div>
       </Section>
 
+      <Section title="§9 — Employee dashboard panels">
+        <div className="grid gap-6 lg:grid-cols-2">
+          <TodayCard
+            status={{ dayStatus: "absent", liveStatus: "not_started", firstIn: null, lastOut: null, workedMinutes: 0 }}
+            notCheckedIn
+            shift={{ start: "09:30", fullDayMinutes: 480, paidLeavePerMonth: 2 }}
+            timezone={PREVIEW_ZONE}
+          />
+          <AlertsPanel
+            alerts={employeeAlerts({
+              today: CALENDAR_TODAY,
+              notCheckedIn: true,
+              pendingLeave: [{ id: "p", fromDate: "2026-03-30", toDate: "2026-03-31" }],
+              decidedLeave: [{ id: "d", fromDate: "2026-03-17", toDate: "2026-03-18", status: "approved" }],
+              upcomingHolidays: [{ date: "2026-03-30", name: "Company day", daysAway: 6 }],
+              notices: { unread: 2, announcement: null, checkoutAsk: { workDate: "2026-03-23" } },
+            })}
+          />
+        </div>
+        <div className="mt-6">
+          <Card title="Your calendar">
+            <PersonalCalendar
+              days={OWN_MONTH}
+              today={CALENDAR_TODAY}
+              timezone={PREVIEW_ZONE}
+              asked={[{ fromDate: "2026-03-30", toDate: "2026-03-31" }]}
+              holidays={[
+                { date: "2026-04-03", name: "Good Friday", daysAway: 10 },
+                { date: "2026-05-01", name: "Labour Day", daysAway: 38 },
+              ]}
+              onMonth={() => undefined}
+            />
+          </Card>
+        </div>
+        <div className="mt-6">
+          <FeatureHub
+            features={employeeFeatures({
+              liveStatus: null,
+              shiftStart: "09:30",
+              workedMinutes: 9120,
+              lateDays: 2,
+              payable: "18420.00",
+              unread: 2,
+              nextHoliday: { date: "2026-04-03", name: "Good Friday", daysAway: 10 },
+            })}
+          />
+        </div>
+        <div className="mt-6 grid gap-6 xl:grid-cols-2">
+          <Card title="Attendance for March 2026">
+            <AttendanceRing
+              totals={{ presentDays: 14, halfDays: 2, absentDays: 1, leaveDays: 2, paidLeaveDays: 2 }}
+              lateDays={2}
+              leaveAllowance={2}
+            />
+          </Card>
+          <Card title="Hours worked each day">
+            <HoursChart days={OWN_MONTH} today={CALENDAR_TODAY} fullDayMinutes={480} />
+          </Card>
+        </div>
+      </Section>
+
       <Section title="§8.3 — Dashboard panels">
         <h3 className="mb-2 text-h2 text-brand-ink">The Now sheet</h3>
         <NowSheet
@@ -872,6 +986,7 @@ function Gallery() {
             absent: 9,
             onLeave: 2,
             halfDay: 0,
+            late: 5,
             deltas: { checkedIn: 3, checkedOut: 0, absent: 2, onLeave: 1, halfDay: -1 },
           }}
           onOpen={() => undefined}
@@ -884,14 +999,67 @@ function Gallery() {
         </div>
 
         <div className="mt-8 grid gap-6 xl:grid-cols-2">
-          <Card title="Needs you">
-            <NeedsYou
-              needs={{ pendingJoins: 1, pendingLeave: 3, lateNoReason: 2, deviceAlerts: 1, unsetSalary: 4 }}
+          <AlertsPanel alerts={ownerAlerts(NEEDS, ATTENTION, null)} />
+          <AlertsPanel
+            alerts={ownerAlerts(
+              { pendingJoins: 0, pendingLeave: 0, lateNoReason: 0, deviceAlerts: 0, unsetSalary: null },
+              { photoRequests: 0, checkoutAnswers: 0, subscriptions: null, holidays: [] },
+              null,
+            )}
+          />
+          <Card title="Latest arrivals" meta="Today">
+            <LatestArrivals
+              timezone={PREVIEW_ZONE}
+              canOpenLive
+              people={[
+                { id: "1", name: "Priya Nair", department: "Sales", firstIn: "2026-03-24T04:41:00.000Z", isLate: true },
+                { id: "2", name: "Himanshu Verma", department: "Floor", firstIn: "2026-03-24T03:58:00.000Z", isLate: false },
+                { id: "3", name: "Meera Das", department: null, firstIn: "2026-03-24T03:52:00.000Z", isLate: false },
+              ]}
             />
           </Card>
-          <Card title="Needs you · nothing waiting">
-            <NeedsYou
-              needs={{ pendingJoins: 0, pendingLeave: 0, lateNoReason: 0, deviceAlerts: 0, unsetSalary: null }}
+          <Card title="Top five" meta="Leaderboard">
+            <TopList
+              rows={[
+                { userId: "1", name: "Meera Das", department: "Admin", score: 97.4, ranked: true },
+                { userId: "2", name: "Himanshu Verma", department: "Floor", score: 94, ranked: true },
+                { userId: "3", name: "Priya Nair", department: "Sales", score: 88.2, ranked: true },
+                { userId: "4", name: "Venkata Subramaniam Ramanathan Iyer", department: "Sales", score: 81, ranked: true },
+                { userId: "5", name: "Asha", department: null, score: 62.5, ranked: true },
+              ]}
+            />
+          </Card>
+        </div>
+
+        <div className="mt-6">
+          <FeatureHub
+            features={ownerFeatures({
+              areas: null,
+              now: { headcount: 48, live: 31, late: 5 },
+              workdayStart: "09:30",
+              needsYou: NEEDS,
+              attention: ATTENTION,
+              net: "412300.50",
+            })}
+          />
+        </div>
+
+        <div className="mt-6">
+          <Card title="Calendar · the days ahead">
+            <MonthCalendar
+              days={CALENDAR.map((d) => ({
+                ...d,
+                late: d.date < CALENDAR_TODAY ? Number(d.date.slice(-2)) % 4 : 0,
+                leave: d.date === "2026-03-26" || d.date === "2026-03-27" ? 2 : d.leave,
+              }))}
+              timezone={PREVIEW_ZONE}
+              today={CALENDAR_TODAY}
+              onMonth={() => undefined}
+              renewals={[
+                { date: "2026-03-12", name: "Office internet", autoRenew: false },
+                { date: "2026-03-27", name: "Company domain", autoRenew: false },
+              ]}
+              holidays={[{ date: "2026-04-03", name: "Good Friday" }]}
             />
           </Card>
         </div>

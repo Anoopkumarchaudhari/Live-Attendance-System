@@ -189,7 +189,10 @@ describe('the three ticks', () => {
     const both = await setCheck({ requireFacePunch: true, requireQrPunch: true });
     expect(both.statusCode, both.body).toBe(400);
     expect(both.json().error.code).toBe('CHECK_METHOD_INVALID');
-    expect(both.json().error.message).toContain('cannot both be on');
+    // Required together is refused; the sentence points at "Card or phone" (0044), which
+    // is how the two sit side by side as alternatives.
+    expect(both.json().error.message).toContain('cannot both be required');
+    expect(both.json().error.message).toContain('Card or phone');
 
     const none = await setCheck({ requireFacePunch: false, requireLocationPunch: false, requireQrPunch: false });
     expect(none.statusCode, none.body).toBe(400);
