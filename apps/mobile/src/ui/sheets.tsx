@@ -3,7 +3,7 @@ import { Modal, StyleSheet, Text, View } from 'react-native';
 import { LateReasonText } from '@liveattendance/shared';
 import { Banner, Body, Button, Field, Title } from './components';
 import { formatTime, formatWorkDate, localDateOf } from './format';
-import { colors, radius, space } from './theme';
+import { colors, fonts, radius, space } from './theme';
 
 /** A panel that slides up from the bottom, over a dimmed screen. */
 export function Sheet({
@@ -196,7 +196,7 @@ const styles = StyleSheet.create({
     gap: space.md,
   },
   clock: { alignItems: 'center', gap: space.xs },
-  time: { fontSize: 36, fontWeight: '700', color: colors.ink },
+  time: { fontSize: 36, fontFamily: fonts.bodyBold, color: colors.ink },
   steps: { flexDirection: 'row', gap: space.sm },
   step: { flex: 1 },
 });

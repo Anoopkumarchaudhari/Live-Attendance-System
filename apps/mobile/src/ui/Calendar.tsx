@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { colors, radius, space } from './theme';
+import { colors, fonts, radius, space } from './theme';
 
 /**
  * A month to tap dates on: the first tap is the first day, the second the last. Tapping
@@ -114,11 +114,11 @@ function monthName(month: string): string {
 const styles = StyleSheet.create({
   wrap: { gap: space.sm },
   head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  month: { fontSize: 17, fontWeight: '700', color: colors.ink },
+  month: { fontSize: 17, fontFamily: fonts.bodyBold, color: colors.ink },
   nav: { paddingHorizontal: space.md, paddingVertical: space.xs },
-  navText: { fontSize: 26, color: colors.brand },
+  navText: { fontFamily: fonts.body, fontSize: 26, color: colors.brand },
   week: { flexDirection: 'row' },
-  weekday: { width: `${100 / 7}%`, textAlign: 'center', color: colors.ink3, fontWeight: '600' },
+  weekday: { width: `${100 / 7}%`, textAlign: 'center', color: colors.ink3, fontFamily: fonts.bodySemi },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   cell: {
     width: `${100 / 7}%`,
@@ -128,8 +128,8 @@ const styles = StyleSheet.create({
   },
   chosen: { backgroundColor: '#DCE7F3' },
   edge: { backgroundColor: colors.brand, borderRadius: radius.md },
-  day: { fontSize: 16, color: colors.ink },
-  marked: { color: colors.absent, fontWeight: '700' },
-  today: { textDecorationLine: 'underline', fontWeight: '700' },
+  day: { fontFamily: fonts.body, fontSize: 16, color: colors.ink },
+  marked: { color: colors.absent, fontFamily: fonts.bodyBold },
+  today: { textDecorationLine: 'underline', fontFamily: fonts.bodyBold },
   edgeText: { color: colors.onFill },
 });

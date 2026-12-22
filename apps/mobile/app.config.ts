@@ -12,8 +12,8 @@ import type { ExpoConfig } from 'expo/config';
  *     UP. Android refuses to install a build whose code isn't higher than the
  *     installed one, which is what makes the in-app update (phase 2) safe.
  */
-const VERSION = '1.0.0';
-const VERSION_CODE = 1;
+const VERSION = '1.0.2';
+const VERSION_CODE = 3;
 
 /**
  * Fixed forever once the first .apk reaches staff. Android treats a different ID as a
@@ -73,6 +73,25 @@ const config: ExpoConfig = {
   plugins: [
     'expo-router',
     'expo-secure-store',
+    /*
+     * The website's two faces (apps/web/app/layout.tsx), built into the app so its
+     * headings and labels read the same as the website's. One file per weight: Android
+     * picks a custom font by file name and ignores fontWeight. Licence: assets/fonts/OFL.txt.
+     */
+    [
+      'expo-font',
+      {
+        fonts: [
+          './assets/fonts/Barlow_400Regular.ttf',
+          './assets/fonts/Barlow_500Medium.ttf',
+          './assets/fonts/Barlow_600SemiBold.ttf',
+          './assets/fonts/Barlow_700Bold.ttf',
+          './assets/fonts/BarlowCondensed_400Regular.ttf',
+          './assets/fonts/BarlowCondensed_600SemiBold.ttf',
+          './assets/fonts/BarlowCondensed_700Bold.ttf',
+        ],
+      },
+    ],
     [
       'expo-location',
       {

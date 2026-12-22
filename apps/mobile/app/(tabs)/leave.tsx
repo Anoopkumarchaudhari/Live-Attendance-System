@@ -4,10 +4,10 @@ import { LeaveRequestCreate, type LeaveType } from '@liveattendance/shared';
 import { api } from '../../src/api/client';
 import { messageOf } from '../../src/api/errors';
 import { useApiData } from '../../src/api/useApiData';
-import { Banner, Body, Button, Card, Field, Loading, Screen, Title } from '../../src/ui/components';
+import { Banner, Body, Button, Card, Field, Loading, PageTitle, Screen } from '../../src/ui/components';
 import { RangeCalendar } from '../../src/ui/Calendar';
 import { formatWorkDate } from '../../src/ui/format';
-import { colors, radius, space } from '../../src/ui/theme';
+import { colors, fonts, radius, space } from '../../src/ui/theme';
 
 /** GET /me/leave (LeaveRequestRow, the fields shown here). */
 interface LeaveRequest {
@@ -56,7 +56,7 @@ export default function Leave() {
 
   return (
     <Screen onRefresh={refresh} refreshing={requests.loading}>
-      <Title>Leave</Title>
+      <PageTitle>Leave</PageTitle>
       {sent ? <Banner tone="success">{sent}</Banner> : null}
 
       {applying ? (
@@ -231,13 +231,13 @@ function dayCount(from: string, to: string): string {
 }
 
 const styles = StyleSheet.create({
-  section: { fontSize: 18, fontWeight: '700', color: colors.ink, marginTop: space.sm },
-  heading: { fontSize: 18, fontWeight: '700', color: colors.ink },
-  status: { fontSize: 16, fontWeight: '700' },
+  section: { fontSize: 18, fontFamily: fonts.bodyBold, color: colors.ink, marginTop: space.sm },
+  heading: { fontSize: 18, fontFamily: fonts.bodyBold, color: colors.ink },
+  status: { fontSize: 16, fontFamily: fonts.bodyBold },
   holiday: { flexDirection: 'row', gap: space.md },
-  holidayDate: { width: 110, fontSize: 16, color: colors.ink2 },
-  holidayName: { flex: 1, fontSize: 16, color: colors.ink, fontWeight: '600' },
-  past: { color: colors.ink3, fontWeight: '400' },
+  holidayDate: { width: 110, fontFamily: fonts.body, fontSize: 16, color: colors.ink2 },
+  holidayName: { flex: 1, fontSize: 16, color: colors.ink, fontFamily: fonts.bodySemi },
+  past: { color: colors.ink3, fontFamily: fonts.body },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
   chip: {
     minHeight: 44,
@@ -249,6 +249,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   chipOn: { backgroundColor: colors.brand, borderColor: colors.brand },
-  chipText: { fontSize: 16, color: colors.ink, fontWeight: '600' },
+  chipText: { fontSize: 16, color: colors.ink, fontFamily: fonts.bodySemi },
   chipTextOn: { color: colors.onFill },
 });

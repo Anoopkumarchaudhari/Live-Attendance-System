@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import logoMark from '../assets/logo.png';
 import { messageOf } from '../src/api/errors';
 import { WEB_URL } from '../src/config';
 import { useSession } from '../src/session/SessionContext';
-import { Banner, Body, Button, Card, Field, Screen, Title } from '../src/ui/components';
-import { colors, space } from '../src/ui/theme';
+import { Banner, Button, Card, Credits, Field, Screen, Title } from '../src/ui/components';
+import { colors, fonts, space } from '../src/ui/theme';
 
 /**
  * Email and password: the same account as the website's staff sign-in. The server
@@ -38,9 +39,12 @@ export default function SignIn() {
 
   return (
     <Screen>
-      <View style={styles.header}>
-        <Text style={styles.brand}>Vision</Text>
-        <Body muted>Check in and out of work from your phone.</Body>
+      <View style={styles.hero}>
+        <View style={styles.brandRow}>
+          <Image source={logoMark} style={styles.mark} resizeMode="contain" />
+          <Text style={styles.brand}>VISION</Text>
+        </View>
+        <Text style={styles.tagline}>Check in and out of work from your phone.</Text>
       </View>
 
       <Card>
@@ -82,13 +86,32 @@ export default function SignIn() {
           <Text style={styles.link}>New here? Join your company on the website</Text>
         </Pressable>
       </View>
+
+      <View style={styles.foot}>
+        <Credits />
+      </View>
     </Screen>
   );
 }
 
 const styles = StyleSheet.create({
-  header: { gap: space.xs, marginTop: space.xxl },
-  brand: { fontSize: 36, fontWeight: '800', color: colors.checkin },
+  // The navy band of the website's header, carried down behind the mark.
+  hero: {
+    backgroundColor: colors.nav,
+    marginHorizontal: -space.lg,
+    marginTop: -space.lg,
+    paddingHorizontal: space.xl,
+    paddingTop: space.xxl,
+    paddingBottom: space.xxl,
+    gap: space.sm,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+  },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: space.md },
+  mark: { width: 46, height: 34 },
+  brand: { fontFamily: fonts.displaySemi, fontSize: 34, letterSpacing: 7, color: colors.onFill },
+  tagline: { fontFamily: fonts.body, fontSize: 16, color: colors.navMuted },
   links: { gap: space.md, alignItems: 'center' },
-  link: { color: colors.brand, fontSize: 16, fontWeight: '600', paddingVertical: space.xs },
+  link: { color: colors.brandInk, fontSize: 16, fontFamily: fonts.bodySemi, paddingVertical: space.xs },
+  foot: { flexGrow: 1, justifyContent: 'flex-end' },
 });

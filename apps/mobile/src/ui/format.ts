@@ -49,3 +49,37 @@ export const DAY_STATUS_LABEL: Record<string, string> = {
   holiday: 'Holiday',
   weekend: 'Week off',
 };
+
+const MONEY = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  maximumFractionDigits: 2,
+});
+
+/** '45000.00' → '₹45,000'. Null means "not set", shown as a dash, never as zero. */
+export function formatMoney(value: string | null): string {
+  if (value === null) return '—';
+  return MONEY.format(Number(value));
+}
+
+/** A rule's '09:30' (company time, 24-hour) → '9:30 AM'. */
+export function formatHhMm(value: string | null | undefined): string {
+  if (!value) return '—';
+  const match = /^(\d{1,2}):(\d{2})/.exec(value);
+  if (!match) return value;
+  const hour = Number(match[1]);
+  const hour12 = hour % 12 === 0 ? 12 : hour % 12;
+  return `${hour12}:${match[2]} ${hour < 12 ? 'AM' : 'PM'}`;
+}
+
+/** 442 → '07:22', the website's hours-and-minutes figure. */
+export function formatClock(minutes: number): string {
+  const safe = Math.max(0, Math.round(minutes));
+  return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`;
+}
+
+/** '2027-01-26' → '26-01-2027', as the website writes a date. */
+export function formatDmy(date: string): string {
+  const [y, m, d] = date.split('-');
+  return `${d}-${m}-${y}`;
+}

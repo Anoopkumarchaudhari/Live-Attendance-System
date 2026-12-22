@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, AppState, Linking, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Alert, AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { WifiEvidence } from '@liveattendance/shared';
 import { useRouter } from 'expo-router';
 import { api } from '../../src/api/client';
@@ -34,10 +34,13 @@ import { currentWifi } from '../../src/wifi/currentWifi';
 import { useAutoCheckIn } from '../../src/wifi/useAutoCheckIn';
 import { useSession, useUser } from '../../src/session/SessionContext';
 import { UpdateCard } from '../../src/update/UpdateViews';
-import { Banner, Body, Button, Card, Loading, Screen, Title } from '../../src/ui/components';
+import { Banner, Body, Button, Card, Link, Loading, Screen, Small } from '../../src/ui/components';
+import { Icon } from '../../src/ui/icons';
+import { useShellNotices } from '../../src/ui/shell';
+import { distanceMetres, useLiveFix } from '../../src/punch/useLiveFix';
 import { formatMinutes, formatTime, formatWorkDate, localDateOf } from '../../src/ui/format';
 import { LeaveTimeSheet, ReasonSheet } from '../../src/ui/sheets';
-import { colors, space } from '../../src/ui/theme';
+import { alpha, colors, fonts, radius, space } from '../../src/ui/theme';
 
 type Note = { tone: 'error' | 'success' | 'warn' | 'info'; text: string; action?: 'settings' | 'website' };
 
@@ -64,7 +67,9 @@ export default function Today() {
   const { state: session } = useSession();
   const attendance = useApiData<AttendanceResponse>('/me/attendance');
   const rules = useApiData<MyRules>('/me/rules');
-  const notices = useApiData<Notices>('/me/notices');
+  // The header's bell reads the same notices: one request for both (src/ui/shell.tsx).
+  const shell = useShellNotices();
+  const notices = { data: shell.notices, reload: shell.reloadNotices };
   const queue = useOutbox(user.id);
   useOutboxDrain(user.id, queue.pending.length);
 
@@ -346,19 +351,15 @@ export default function Today() {
   if (!attendance.data && attendance.loading) return <Loading />;
 
   const mode = rules.data ? punchMode(rules.data) : 'phone';
-  const firstName = user.name.split(' ')[0] ?? user.name;
   const info = notices.data;
+  const fence = rules.data?.geofence;
+  const office =
+    fence && fence.lat !== null && fence.lng !== null && rules.data?.requireLocationPunch !== false
+      ? { lat: fence.lat, lng: fence.lng, radius: fence.radiusM, label: fence.label, strict: fence.strict }
+      : null;
 
   return (
     <Screen onRefresh={refresh} refreshing={attendance.loading}>
-      <View style={styles.header}>
-        <Title>Hello, {firstName}</Title>
-        <Body muted>
-          {user.companyName}
-          {attendance.data ? ` · ${formatWorkDate(attendance.data.today)}` : ''}
-        </Body>
-      </View>
-
       {session.kind === 'signedIn' && session.offline ? (
         <Banner tone="warn">You are offline. You can still check in: it is saved on this phone.</Banner>
       ) : null}
@@ -366,12 +367,23 @@ export default function Today() {
         <Banner tone="error">{messageOf(attendance.error)}</Banner>
       ) : null}
 
+      {note ? (
+        <View style={styles.note}>
+          <Banner tone={note.tone}>{note.text}</Banner>
+          {note.action === 'settings' ? (
+            <Button label="Open settings" variant="secondary" onPress={() => void Linking.openSettings()} />
+          ) : null}
+          {note.action === 'website' ? (
+            <Button label="Open the website" variant="secondary" onPress={() => void Linking.openURL(WEB_URL)} />
+          ) : null}
+        </View>
+      ) : null}
+
       {info?.announcement ? (
-        <Card>
-          <Text style={styles.urgent}>Important notice</Text>
+        <Card title="Important notice">
           <Text style={styles.heading}>{info.announcement.title}</Text>
           <Body>{info.announcement.body}</Body>
-          <Body muted>From {info.announcement.writtenBy}</Body>
+          <Small>From {info.announcement.writtenBy}</Small>
           <Button
             label="I have read this"
             variant="secondary"
@@ -399,7 +411,7 @@ export default function Today() {
           <Text style={styles.heading}>
             You did not check out on {formatWorkDate(info.checkoutAsk.workDate)}
           </Text>
-          <Body>Tell your manager what time you left, so the day is counted correctly.</Body>
+          <Body muted>Tell your manager what time you left, so the day is counted correctly.</Body>
           <Button
             label="Tell what time I left"
             onPress={() => info.checkoutAsk && setAsking({ kind: 'leftAt', ask: info.checkoutAsk })}
@@ -418,20 +430,8 @@ export default function Today() {
       ))}
 
       {today ? (
-        <Card>
-          <DayStatus today={today} timezone={user.timezone} now={now} />
-
-          {queue.pending.length > 0 ? (
-            <View style={styles.note}>
-              <Banner tone="info">
-                {queue.pending.length === 1
-                  ? '1 punch is saved on this phone'
-                  : `${queue.pending.length} punches are saved on this phone`}{' '}
-                and will be sent by itself when you have signal.
-              </Banner>
-              <Button label="Send now" variant="secondary" onPress={() => void flush(user.id)} />
-            </View>
-          ) : null}
+        <View style={styles.punchCard}>
+          <DayHeader today={today} timezone={user.timezone} now={now} />
 
           {mode === 'scan_only' ? (
             <Banner tone="info">
@@ -446,63 +446,87 @@ export default function Today() {
               </Banner>
               <Button label="Open the website" onPress={() => void Linking.openURL(WEB_URL)} />
             </>
-          ) : today.kind === 'not_started' ? (
-            <Button
-              label="CHECK IN"
-              variant="checkin"
-              tall
-              busy={busy === 'in'}
-              disabled={busy !== null}
-              onPress={() => void punch('in')}
-            />
-          ) : today.kind === 'live' ? (
-            <Button
-              label={
-                cooldownMs > 0 ? `Check out in ${Math.ceil(cooldownMs / 1000)} s` : 'CHECK OUT'
-              }
-              variant="checkout"
-              tall
-              disabled={cooldownMs > 0 || busy !== null}
-              busy={busy === 'out'}
-              onPress={confirmCheckOut}
-            />
-          ) : null}
-
-          {todayRow?.lateReason ? (
-            <View style={styles.note}>
-              <Body muted>Your reason for being late: {todayRow.lateReason.text}</Body>
-              {todayRow.lateReason.editable ? (
-                <Button
-                  label="Change reason"
-                  variant="secondary"
-                  onPress={() =>
-                    todayRow.lateReason &&
-                    setAsking({ kind: 'editLate', attendanceId: todayRow.id, text: todayRow.lateReason.text })
-                  }
-                />
-              ) : null}
+          ) : today.kind === 'leave' ? (
+            <View style={styles.noPunch}>
+              <Body muted>No punch needed today</Body>
             </View>
-          ) : null}
-        </Card>
-      ) : null}
+          ) : (
+            <View style={styles.tiles}>
+              <PunchTile
+                direction="in"
+                label="Check in"
+                enabled={today.kind === 'not_started' && busy === null}
+                busy={busy === 'in'}
+                onPress={() => void punch('in')}
+              />
+              <PunchTile
+                direction="out"
+                label="Check out"
+                enabled={today.kind === 'live' && cooldownMs <= 0 && busy === null}
+                busy={busy === 'out'}
+                onPress={confirmCheckOut}
+              />
+            </View>
+          )}
 
-      {note ? (
-        <View style={styles.note}>
-          <Banner tone={note.tone}>{note.text}</Banner>
-          {note.action === 'settings' ? (
-            <Button label="Open settings" variant="secondary" onPress={() => void Linking.openSettings()} />
+          {today.kind === 'live' && cooldownMs > 0 ? (
+            <Small>
+              Just recorded a punch. You can check out in {Math.ceil(cooldownMs / 1000)} s — this stops a
+              double tap from ending your day by mistake.
+            </Small>
           ) : null}
-          {note.action === 'website' ? (
-            <Button label="Open the website" variant="secondary" onPress={() => void Linking.openURL(WEB_URL)} />
+
+          {queue.pending.length > 0 ? (
+            <View style={styles.note}>
+              <View style={styles.pendingLine}>
+                <View style={[styles.dot, { backgroundColor: colors.warnSoft }]} />
+                <Small>
+                  {queue.pending.length === 1
+                    ? '1 punch saved on this phone'
+                    : `${queue.pending.length} punches saved on this phone`}
+                  , sending when you are back online.
+                </Small>
+              </View>
+              <Button label="Send now" variant="secondary" onPress={() => void flush(user.id)} />
+            </View>
           ) : null}
         </View>
       ) : null}
 
-      <Button
-        label={info && info.unread > 0 ? `Notices (${info.unread} new)` : 'Notices'}
-        variant="secondary"
-        onPress={() => router.push('/announcements')}
-      />
+      {todayRow?.lateReason ? (
+        <Card title="Your reason for being late">
+          <Body>{todayRow.lateReason.text}</Body>
+          {todayRow.lateReason.editable ? (
+            <Button
+              label="Change reason"
+              variant="secondary"
+              fit
+              onPress={() =>
+                todayRow.lateReason &&
+                setAsking({ kind: 'editLate', attendanceId: todayRow.id, text: todayRow.lateReason.text })
+              }
+            />
+          ) : null}
+        </Card>
+      ) : null}
+
+      {rules.data && mode === 'phone' ? (
+        <Body muted>
+          {rules.data.requireLocationPunch === false
+            ? 'One tap records your attendance — no camera, and no location check.'
+            : 'One tap records your attendance — no camera. Your location is still checked against the office area.'}
+        </Body>
+      ) : null}
+      {rules.data?.phoneWithCard && mode === 'phone' ? (
+        <Body muted>No phone with you? Your ID card works too — have it scanned at the gate instead.</Body>
+      ) : null}
+
+      {office && mode === 'phone' ? <WhereYouAre office={office} /> : null}
+
+      <Card title="Leave">
+        <Body muted>Your employer decides. Nothing changes until they approve it.</Body>
+        <Button label="Request leave" variant="danger" fit onPress={() => router.navigate('/leave')} />
+      </Card>
 
       {/* Never in the middle of a punch: only once nothing is in flight or being asked. */}
       {busy === null && asking === null ? <UpdateCard /> : null}
@@ -542,35 +566,204 @@ export default function Today() {
   );
 }
 
-function DayStatus({ today, timezone, now }: { today: TodayState; timezone: string; now: number }) {
+/**
+ * The top of the punch card, as the website's PunchCard writes it: a small label, one
+ * big figure, one line under it.
+ */
+function DayHeader({ today, timezone, now }: { today: TodayState; timezone: string; now: number }) {
   switch (today.kind) {
     case 'not_started':
-      return <Body>You have not checked in today.</Body>;
+      return <Block eyebrow="Today" headline="Not started" detail="Your day begins when you check in." />;
     case 'leave':
-      return <Body>You are on leave today.</Body>;
+      return <Block eyebrow="Today" headline="On leave" detail="Your leave was approved for today." />;
     case 'live': {
       const worked = (now - new Date(today.firstIn).getTime()) / 60_000;
       return (
-        <View style={styles.status}>
-          <Text style={[styles.big, { color: colors.present }]}>Working</Text>
-          <Body>
-            Checked in {today.overnight ? `${formatWorkDate(today.workDate)}, ` : ''}at{' '}
-            {formatTime(today.firstIn, timezone)} · {formatMinutes(worked)} so far
-          </Body>
-        </View>
+        <Block
+          eyebrow={today.overnight ? `Working since ${formatWorkDate(today.workDate)}` : 'Working since'}
+          headline={formatTime(today.firstIn, timezone).toUpperCase()}
+          detail={
+            <View style={styles.pendingLine}>
+              <View style={[styles.dot, { backgroundColor: colors.presentSoft }]} />
+              <Text style={styles.blockDetail}>{formatMinutes(worked)} worked</Text>
+            </View>
+          }
+        />
       );
     }
     case 'checked_out':
       return (
-        <View style={styles.status}>
-          <Text style={[styles.big, { color: colors.checkin }]}>Day complete</Text>
-          <Body>
-            {formatTime(today.firstIn, timezone)} – {formatTime(today.lastOut, timezone)} ·{' '}
-            {formatMinutes(today.workedMinutes)}
-          </Body>
-        </View>
+        <Block
+          eyebrow="Day complete"
+          headline={formatMinutes(today.workedMinutes)}
+          detail={`${formatTime(today.firstIn, timezone).toUpperCase()} → ${formatTime(today.lastOut, timezone).toUpperCase()}`}
+        />
       );
   }
+}
+
+function Block({ eyebrow, headline, detail }: { eyebrow: string; headline: string; detail: ReactNode }) {
+  return (
+    <View style={styles.block}>
+      <Text style={styles.blockEyebrow}>{eyebrow}</Text>
+      <Text style={styles.blockHeadline}>{headline}</Text>
+      {typeof detail === 'string' ? <Text style={styles.blockDetail}>{detail}</Text> : detail}
+    </View>
+  );
+}
+
+/**
+ * One of the two square punch buttons. Both are always drawn, so nothing moves; the one
+ * that can't be pressed now is white with its icon faded, as on the website.
+ */
+function PunchTile({
+  direction,
+  label,
+  enabled,
+  busy,
+  onPress,
+}: {
+  direction: 'in' | 'out';
+  label: string;
+  enabled: boolean;
+  busy: boolean;
+  onPress: () => void;
+}) {
+  const fill = direction === 'in' ? colors.checkin : colors.checkout;
+  const on = enabled || busy;
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled: !enabled, busy }}
+      onPress={enabled && !busy ? onPress : undefined}
+      style={({ pressed }) => [
+        styles.tile,
+        on
+          ? { backgroundColor: fill, borderColor: alpha(fill, 0.55) }
+          : { backgroundColor: colors.raised, borderColor: colors.line },
+        pressed && enabled && { opacity: 0.88 },
+      ]}
+    >
+      <View style={[styles.tileIcon, on && styles.tileIconOn]}>
+        {busy ? (
+          <ActivityIndicator color={colors.onFill} />
+        ) : (
+          <Icon name="live" size={34} strokeWidth={1.8} color={on ? colors.onFill : alpha(fill, 0.45)} />
+        )}
+      </View>
+      <Text style={[styles.tileLabel, { color: on ? colors.onFill : colors.ink3 }]}>
+        {busy ? 'Recording…' : label}
+      </Text>
+    </Pressable>
+  );
+}
+
+/**
+ * "Where you are": the office's allowed circle, the office in the middle and this phone
+ * beside it, as the website's GeofenceCard draws it. Shown only while Live is open.
+ */
+function WhereYouAre({
+  office,
+}: {
+  office: { lat: number; lng: number; radius: number; label: string | null; strict: boolean };
+}) {
+  const { fix, problem, allow } = useLiveFix(true);
+  const distance = fix ? distanceMetres(fix, office) : null;
+  const inside = distance !== null && distance <= office.radius;
+  const RADIUS_PX = 56;
+  const offset = distance === null ? 0 : Math.min(distance / office.radius, 1.6) * RADIUS_PX;
+  const halo = fix ? Math.min((fix.accuracy / office.radius) * RADIUS_PX * 2, 150) : 0;
+
+  return (
+    <View style={styles.whereCard}>
+      <View>
+        <Text style={styles.whereTitle}>Where you are</Text>
+        {office.label ? <Small>{office.label}</Small> : null}
+      </View>
+      <View style={styles.whereRow}>
+        <View style={styles.map}>
+          <View
+            style={[
+              styles.area,
+              inside
+                ? { borderColor: colors.present, backgroundColor: alpha(colors.presentSoft, 0.12) }
+                : { borderColor: colors.line, backgroundColor: alpha(colors.weekoff, 0.12) },
+            ]}
+          />
+          {distance !== null && halo > 0 ? (
+            <View
+              style={[
+                styles.halo,
+                {
+                  width: halo,
+                  height: halo,
+                  borderRadius: halo / 2,
+                  marginLeft: -halo / 2 + offset,
+                  marginTop: -halo / 2,
+                },
+              ]}
+            />
+          ) : null}
+          <View style={styles.officeDot} />
+          {distance !== null ? (
+            <View
+              style={[
+                styles.youDot,
+                { backgroundColor: inside ? colors.present : colors.warn, marginLeft: -8 + offset },
+              ]}
+            />
+          ) : null}
+        </View>
+        <View style={styles.whereText}>
+          {distance === null ? (
+            problem ? (
+              <>
+                <Text style={styles.whereNone}>No location</Text>
+                <Small color={colors.warn}>
+                  {problem === 'denied'
+                    ? 'Allow location to see how far you are from the office.'
+                    : 'Location is off on this phone. Turn it on to see how far you are.'}
+                </Small>
+                {problem === 'denied' ? (
+                  <Link label="Allow location" onPress={() => void allow()} />
+                ) : (
+                  <Link label="Open settings" onPress={() => void Linking.openSettings()} />
+                )}
+              </>
+            ) : (
+              <>
+                <Text style={styles.whereNone}>Locating…</Text>
+                <Small>Waiting for a GPS fix. This can take a few seconds indoors.</Small>
+              </>
+            )
+          ) : (
+            <>
+              <Text style={[styles.whereDistance, { color: inside ? colors.present : colors.warn }]}>
+                {Math.round(distance)} m
+              </Text>
+              <Body muted>
+                {inside
+                  ? 'Inside the allowed area.'
+                  : office.strict
+                    ? `${Math.round(distance - office.radius)} m too far to punch.`
+                    : `${Math.round(distance - office.radius)} m outside the area — a punch is recorded, and flagged for your employer.`}
+              </Body>
+              <Small>
+                Allowed radius {office.radius} m{fix ? ` · accuracy ± ${Math.round(fix.accuracy)} m` : ''}
+              </Small>
+            </>
+          )}
+        </View>
+      </View>
+      {fix && fix.accuracy > office.radius ? (
+        <Banner tone="warn">
+          Your phone is only accurate to ± {Math.round(fix.accuracy)} m right now, which is wider than the{' '}
+          {office.radius} m radius — step outside or near a window for a better fix.
+        </Banner>
+      ) : null}
+    </View>
+  );
 }
 
 /**
@@ -646,10 +839,94 @@ function successNote(
 }
 
 const styles = StyleSheet.create({
-  header: { gap: space.xs },
-  status: { gap: space.xs },
-  big: { fontSize: 22, fontWeight: '700' },
-  heading: { fontSize: 18, fontWeight: '700', color: colors.ink },
-  urgent: { fontSize: 14, fontWeight: '700', color: colors.absent, textTransform: 'uppercase' },
+  heading: { fontFamily: fonts.bodySemi, fontSize: 18, color: colors.ink },
   note: { gap: space.sm },
+  punchCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.cardLine,
+    padding: 20,
+    gap: 20,
+  },
+  block: { gap: 4 },
+  blockEyebrow: {
+    fontFamily: fonts.body,
+    fontSize: 14,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    color: colors.ink3,
+  },
+  blockHeadline: { fontFamily: fonts.bodySemi, fontSize: 40, lineHeight: 46, color: colors.ink },
+  blockDetail: { fontFamily: fonts.body, fontSize: 17, color: colors.ink2 },
+  pendingLine: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  tiles: { flexDirection: 'row', gap: space.md },
+  tile: {
+    flex: 1,
+    height: 128,
+    borderRadius: radius.lg,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: space.sm,
+  },
+  tileIcon: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
+  tileIconOn: { backgroundColor: 'rgba(255,255,255,0.10)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)' },
+  tileLabel: { fontFamily: fonts.bodyBold, fontSize: 17, letterSpacing: 1, textTransform: 'uppercase' },
+  noPunch: {
+    height: 112,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.raised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  whereCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.cardLine,
+    padding: 20,
+    gap: space.lg,
+  },
+  whereTitle: { fontFamily: fonts.bodySemi, fontSize: 20, color: colors.brandInk },
+  whereRow: { flexDirection: 'row', alignItems: 'center', gap: space.lg },
+  map: { width: 150, height: 150 },
+  area: {
+    position: 'absolute',
+    left: 19,
+    top: 19,
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+    borderWidth: 2,
+  },
+  halo: { position: 'absolute', left: '50%', top: '50%', backgroundColor: alpha(colors.brand, 0.12) },
+  officeDot: {
+    position: 'absolute',
+    left: '50%',
+    top: '50%',
+    width: 10,
+    height: 10,
+    marginLeft: -5,
+    marginTop: -5,
+    borderRadius: 5,
+    backgroundColor: colors.brand,
+  },
+  youDot: {
+    position: 'absolute',
+    left: '50%',
+    top: '50%',
+    width: 16,
+    height: 16,
+    marginTop: -8,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: colors.surface,
+  },
+  whereText: { flex: 1, gap: 4 },
+  whereNone: { fontFamily: fonts.bodySemi, fontSize: 24, color: colors.ink2 },
+  whereDistance: { fontFamily: fonts.bodySemi, fontSize: 38, lineHeight: 44 },
 });

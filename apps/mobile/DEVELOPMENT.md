@@ -64,9 +64,12 @@ apps/mobile/
 │  ├─ index.tsx          sends you to sign-in, pending or home
 │  ├─ sign-in.tsx
 │  ├─ pending.tsx        signed in, waiting for owner approval
-│  ├─ announcements.tsx  every notice from the company
-│  ├─ auto-checkin.tsx   setting up automatic check-in (app closed)
-│  └─ (tabs)/            today (check in/out), history, leave, profile
+│  └─ (tabs)/            the signed-in shell: navy header + tab bar (website layout)
+│     ├─ index.tsx       Live: check in/out, where you are, leave
+│     ├─ dashboard.tsx   today, alerts, calendar, all screens, the month in figures
+│     ├─ attendance.tsx  the month's days
+│     ├─ payroll.tsx     the month's pay
+│     └─ rules, holidays, announcements, leave, profile, auto-checkin (from More)
 ├─ src/
 │  ├─ api/               fetch wrapper, token refresh, errors
 │  ├─ session/           secure storage + session state
@@ -75,9 +78,10 @@ apps/mobile/
 │  ├─ update/            "Update now": version check, download, install
 │  ├─ wifi/              read the Wi-Fi, check in by itself on office Wi-Fi
 │  ├─ auto/              app closed: geofence + periodic task, notifications, setup
-│  └─ ui/                shared components, sheets, calendar, colours
+│  └─ ui/                theme (website tokens), components, shell, icons, sheets
 ├─ index.ts              entry: defines the background tasks, then starts the router
-├─ assets/icon.png       the app icon (the website's maskable icon)
+├─ assets/              icon.png (the website's maskable icon), logo.png (header mark),
+│                        fonts/ (Barlow + Barlow Condensed, the website's faces; OFL)
 ├─ plugins/              Expo config plugins: release signing, CMake for Windows long paths,
 │                        no R8 code shrinking
 ├─ scripts/              new-signing-key.ps1 (once), build-apk.ps1 (every release)
@@ -613,6 +617,37 @@ Checks run:
   with the steps on the page;
 - `vision-1.0.1.apk`, published from the console, installs over it from the in-app
   "Update now" with the sign-in kept.
+
+### 1.0.1: The website's look
+
+Staff use both the website and the app, so the app now looks like the website does on a
+phone (apps/web/components/console/AppShell.tsx), screen by screen:
+
+- **Shell** (`src/ui/shell.tsx`, `app/(tabs)/_layout.tsx`): the navy header with the VISION
+  mark, the bell (unread count from `/me/notices`, re-read every minute), the person's name
+  in the display face and their company beneath; the navy tab bar Dashboard, Attendance,
+  **Live** (the raised disc), Payroll, More. More opens the website's Menu sheet: Rules,
+  Holidays, Notifications, Leave, Profile, Automatic check-in, Reset password, Sign out.
+  Screens sit on the light sheet with rounded top corners. Live opens first, as the
+  website's installed app does.
+- **Type and colour** (`src/ui/theme.ts`): the website's light tokens, and its two faces,
+  Barlow and Barlow Condensed, built into the app by the `expo-font` plugin. On Android a
+  custom font is chosen by file name, so each weight is its own `fontFamily`; `fontWeight`
+  is not used.
+- **Live**: the website's PunchCard (eyebrow, big time, "7h 11m worked", the two square
+  tiles, the faded one white), the "Where you are" card (a GPS watch that runs only while
+  Live is on screen with the app in front, and never asks for permission by itself), and
+  the Leave card.
+- **Dashboard**, **Attendance**, **Payroll**, **Rules**, **Holidays**: the website's screens
+  and wording on the same endpoints (`/me/dashboard`, `/me/attendance?from=`,
+  `/me/salary?period=`, `/me/rules`, `/me/holidays`). The printable salary slip stays on the
+  website: Payroll's "Download slip" opens it there.
+- **Credits**: "By Anoop Kumar" and "By JB Crownstone PVT LTD" under the sign-in form, at
+  the foot of the Menu sheet and on Profile.
+- New native dependencies: `react-native-svg` (the website's icons, the attendance ring) and
+  `expo-font`. A new APK is needed; no server change.
+- Not carried over yet: the dark theme and the Appearance switch, the Period filter's
+  Day/Year/Custom spans (the app moves a month at a time), and push-notification settings.
 
 ## Running it
 

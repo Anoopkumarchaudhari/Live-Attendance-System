@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AppState, Linking, Platform, StyleSheet, Text, View } from 'react-native';
 import * as IntentLauncher from 'expo-intent-launcher';
-import { useRouter } from 'expo-router';
-import { messageOf } from '../src/api/errors';
-import { useApiData } from '../src/api/useApiData';
+import { messageOf } from '../../src/api/errors';
+import { useApiData } from '../../src/api/useApiData';
 import {
   askForBackgroundLocation,
   askForNotifications,
@@ -11,11 +10,11 @@ import {
   turnAutoOff,
   turnAutoOn,
   type AutoStatus,
-} from '../src/auto/setup';
-import { punchMode, type MyRules } from '../src/punch/today';
-import { useUser } from '../src/session/SessionContext';
-import { Banner, Body, Button, Card, Loading, Screen, Title } from '../src/ui/components';
-import { colors, space } from '../src/ui/theme';
+} from '../../src/auto/setup';
+import { punchMode, type MyRules } from '../../src/punch/today';
+import { useUser } from '../../src/session/SessionContext';
+import { Banner, Body, Button, Card, Loading, PageTitle, Screen } from '../../src/ui/components';
+import { colors, fonts, space } from '../../src/ui/theme';
 
 /**
  * Setting up automatic check-in with the app closed (phase 5).
@@ -31,7 +30,6 @@ import { colors, space } from '../src/ui/theme';
  */
 export default function AutoCheckInSetup() {
   const user = useUser();
-  const router = useRouter();
   const rules = useApiData<MyRules>('/me/rules');
   const [status, setStatus] = useState<AutoStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -101,8 +99,7 @@ export default function AutoCheckInSetup() {
 
   return (
     <Screen>
-      <Button label="‹ Back" variant="secondary" onPress={() => router.back()} />
-      <Title>Automatic check-in</Title>
+      <PageTitle>Automatic check-in</PageTitle>
       <Body>
         When you arrive at work on a working day, Vision checks you in by itself, even with the
         app closed, and tells you with a notification. You still check out yourself.
@@ -261,11 +258,11 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     textAlignVertical: 'center',
     lineHeight: 28,
-    fontWeight: '700',
+    fontFamily: fonts.bodyBold,
     color: colors.onFill,
     backgroundColor: colors.brand,
     overflow: 'hidden',
   },
   badgeDone: { backgroundColor: colors.present },
-  stepTitle: { fontSize: 18, fontWeight: '700', color: colors.ink, flexShrink: 1 },
+  stepTitle: { fontSize: 18, fontFamily: fonts.bodyBold, color: colors.ink, flexShrink: 1 },
 });

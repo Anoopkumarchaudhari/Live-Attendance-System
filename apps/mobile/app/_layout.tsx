@@ -11,7 +11,8 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <UpdateProvider>
         <SessionProvider>
-          <StatusBar style="dark" />
+          {/* White icons: every screen has the navy band at the top. */}
+          <StatusBar style="light" />
           <RootNavigator />
         </SessionProvider>
       </UpdateProvider>
@@ -58,8 +59,6 @@ function RootNavigator() {
       </Stack.Protected>
       <Stack.Protected guard={approved}>
         <Stack.Screen name="(tabs)" />
-        <Stack.Screen name="announcements" />
-        <Stack.Screen name="auto-checkin" />
       </Stack.Protected>
     </Stack>
   );
