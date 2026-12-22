@@ -195,6 +195,15 @@ export const OWNER_ONLY_ROUTES: readonly string[] = [
   'PUT /owner/company/logo',
   'DELETE /owner/company/logo',
   'GET /owner/audit',
+  // Office Wi-Fi (0046, officeWifi.routes.ts). Owner-only like the rest of the company's
+  // own settings: a trusted router lets a phone skip the location check, so who may add
+  // one is the owner's decision alone.
+  'GET /owner/office-wifi',
+  'PUT /owner/office-wifi/settings',
+  'POST /owner/office-wifi/networks',
+  'DELETE /owner/office-wifi/networks/:id',
+  'POST /owner/office-wifi/networks/:id/access-points',
+  'DELETE /owner/office-wifi/networks/:id/access-points/:bssid',
 ];
 
 /**

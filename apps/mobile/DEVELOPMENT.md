@@ -119,9 +119,9 @@ App
 - Checked: `pnpm typecheck` (all packages), ESLint on every changed file, `expo-doctor` 20/20,
   the Android JS bundle builds (`bundle:android`, 1,261 modules, with `@liveattendance/shared`
   inside it), and `tests/deviceCookie.test.ts` passes (19 tests).
+- `apps/api/tests/auth.test.ts`, including `native sessions (the Vision app)`: 60 / 60 pass
+  (run 2026-12-22 with Docker).
 - Not checked yet:
-  - The native-session tests in `apps/api/tests/auth.test.ts` (`native sessions (the Vision
-    app)`). They need Docker for PostgreSQL.
   - Everything in the list below, which needs JDK 17 + the Android SDK and a USB phone.
 
 **Definition of done**
@@ -204,8 +204,8 @@ change means a new `.apk` until one is chosen. The in-app prompt makes that one 
     - The checksum constraint holds.
   - `fetchFileFacts` against a local file server: an `.apk`, an HTML page, a 404 and an
     unreachable host.
-- Not checked yet: `tests/appReleases.test.ts`, the route tests, which need Docker. Also
-  installing 1.0.1 over 1.0.0 on a real phone.
+- `tests/appReleases.test.ts`, the route tests: 11 / 11 pass (run 2026-12-22 with Docker).
+- Not checked yet: installing 1.0.1 over 1.0.0 on a real phone.
 
 **How to ship a build**
 1. In `app.config.ts`, raise `VERSION` (e.g. `1.0.1`) and `VERSION_CODE` (e.g. `2`).
@@ -357,7 +357,9 @@ Checks run:
   them; trusted after three people; the hotspot stays untrusted; the cache load; forgetting;
   learning stops at 200 addresses per name; removing a name removes everything under it.
 - Pure checks of the matcher, the address schema and the app's Wi-Fi reading.
-- **Not run (need Docker):** `tests/officeWifi.test.ts`, the end-to-end punch cases.
+- `tests/officeWifi.test.ts`, with the end-to-end punch cases: 23 / 23 pass (run
+  2026-12-22 with Docker). `tests/delegates.test.ts` (41 / 41) now lists the six office
+  Wi-Fi routes as owner-only (`OWNER_ONLY_ROUTES`).
 - **Not yet on a real phone.**
 
 **Done when (on a phone):** opening Vision on a saved office Wi-Fi records a check-in in about
