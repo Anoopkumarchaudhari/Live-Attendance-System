@@ -1,6 +1,11 @@
 import { LRUCache } from 'lru-cache';
 import type { PoolClient } from 'pg';
-import { RULE_SECTIONS, type RuleSection } from '@liveattendance/shared';
+import {
+  MAX_OFFICE_NETWORKS,
+  RULE_SECTIONS,
+  WIFI_TRUST_AFTER_PEOPLE,
+  type RuleSection,
+} from '@liveattendance/shared';
 import type { DerivationRules } from './attendance.service.js';
 import type { GeofenceRules } from './geo.service.js';
 import { localBus, type CacheBus } from './cacheBus.js';
@@ -99,6 +104,16 @@ export interface CompanyRules extends DerivationRules {
    * Off (card only) unless the owner chooses it.
    */
   phoneWithCard: boolean;
+  /** 0046 — office Wi-Fi counts as being at the office; the app checks in by itself on it. */
+  wifiPunch: boolean;
+  /** 0046 — the office area is checked at check-out too. On unless the owner turns it off. */
+  checkoutLocation: boolean;
+  /**
+   * 0046 — the office's Wi-Fi names and the access points trusted on them. Loaded only
+   * while `wifiPunch` is on (empty otherwise), so a company that does not use it pays
+   * nothing for it. Company-wide: groups do not have their own Wi-Fi.
+   */
+  officeWifi: OfficeWifi;
   geofence: GeofenceRules & { label: string | null };
   empIdPrefix: string;
   empIdStart: number;
@@ -124,6 +139,18 @@ export interface EffectiveRules extends Omit<CompanyRules, 'overrides'> {
   /** The sections whose values came from a variant rather than the default. */
   customised: RuleSection[];
 }
+
+/**
+ * Plain arrays, not Maps: an office has a handful of names and routers, and a cache
+ * entry that is plain data can be logged, compared and copied without surprises.
+ */
+export interface OfficeWifi {
+  networks: { id: string; ssid: string; label: string | null }[];
+  /** Access points trusted (0046): added by the owner, or seen with enough people. */
+  trusted: { networkId: string; bssid: string }[];
+}
+
+export const NO_OFFICE_WIFI: OfficeWifi = { networks: [], trusted: [] };
 
 export type RulesCache = LRUCache<string, CompanyRules>;
 
@@ -157,6 +184,8 @@ interface RulesRow {
   require_location_punch: boolean;
   require_qr_punch: boolean;
   phone_with_card: boolean;
+  wifi_punch: boolean;
+  checkout_location: boolean;
   emp_id_prefix: string;
   emp_id_start: number;
   emp_id_next: number;
@@ -268,7 +297,12 @@ export function overrideValues(row: OverrideRow): RuleSectionValues[RuleSection]
   }
 }
 
-function toRules(row: RulesRow, timezone: string, overrides: RuleOverride[]): CompanyRules {
+function toRules(
+  row: RulesRow,
+  timezone: string,
+  overrides: RuleOverride[],
+  officeWifi: OfficeWifi,
+): CompanyRules {
   return {
     companyId: row.company_id,
     weekOffDays: row.week_off_days,
@@ -292,6 +326,9 @@ function toRules(row: RulesRow, timezone: string, overrides: RuleOverride[]): Co
     requireLocationPunch: row.require_location_punch,
     requireQrPunch: row.require_qr_punch,
     phoneWithCard: row.phone_with_card,
+    wifiPunch: row.wifi_punch,
+    checkoutLocation: row.checkout_location,
+    officeWifi,
     empIdPrefix: row.emp_id_prefix,
     empIdStart: row.emp_id_start,
     empIdNext: row.emp_id_next,
@@ -327,7 +364,8 @@ export async function queryRules(
             absent_after::text, min_full_day_minutes, min_half_day_minutes,
             geofence_label, geofence_lat, geofence_lng, geofence_radius_m,
             geofence_strict, require_face_punch, require_location_punch, require_qr_punch,
-            phone_with_card, emp_id_prefix, emp_id_start, emp_id_next,
+            phone_with_card, wifi_punch, checkout_location,
+            emp_id_prefix, emp_id_start, emp_id_next,
             default_pf_percent, default_allowance, paid_leave_per_month, auto_absent_hour,
             night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,
             overtime_needs_approval, checkout_reminder_minutes
@@ -377,7 +415,54 @@ export async function queryRules(
     return toOverride(override, members.get(override.id) ?? new Set());
   });
 
-  return toRules(row, timezone, overrides);
+  return toRules(
+    row,
+    timezone,
+    overrides,
+    row.wifi_punch ? await queryOfficeWifi(client, companyId) : NO_OFFICE_WIFI,
+  );
+}
+
+/**
+ * The office Wi-Fi names and the access points trusted on them (0046). Trusted is: added
+ * by the owner, or sighted with WIFI_TRUST_AFTER_PEOPLE different people. Counted here,
+ * at cache fill, so the punch path only looks a value up.
+ */
+async function queryOfficeWifi(client: PoolClient, companyId: string): Promise<OfficeWifi> {
+  const { rows: networks } = await client.query<{
+    id: string;
+    company_id: string;
+    ssid: string;
+    label: string | null;
+  }>(
+    `SELECT id, company_id, ssid, label FROM office_networks ORDER BY created_at LIMIT $1`,
+    [MAX_OFFICE_NETWORKS],
+  );
+  for (const network of networks) {
+    if (network.company_id !== companyId) {
+      throw new Error(
+        `office_networks returned company ${network.company_id} under context ${companyId}.`,
+      );
+    }
+  }
+  if (networks.length === 0) return NO_OFFICE_WIFI;
+
+  const { rows: trusted } = await client.query<{ network_id: string; bssid: string }>(
+    `SELECT network_id, bssid FROM office_wifi_bssids
+     UNION
+     SELECT network_id, bssid FROM office_wifi_sightings
+      GROUP BY network_id, bssid
+     HAVING count(*) >= $1`,
+    [WIFI_TRUST_AFTER_PEOPLE],
+  );
+
+  const known = new Set(networks.map((network) => network.id));
+  return {
+    networks: networks.map(({ id, ssid, label }) => ({ id, ssid, label })),
+    trusted: trusted
+      .filter((row) => known.has(row.network_id))
+      .map((row) => ({ networkId: row.network_id, bssid: row.bssid })),
+  };
 }
 
 /** One row plus its member set, as the resolver holds it. */

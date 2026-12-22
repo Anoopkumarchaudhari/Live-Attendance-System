@@ -290,6 +290,8 @@ export async function fetchRoster(
             u.department, u.photo_key,
             u.face_enrolled_at, u.status, u.joining_date, u.phone,
             u.deactivated_at, u.deleted_at,
+            -- Only a lock still in force: an expired locked_until is history, not state.
+            CASE WHEN u.locked_until > now() THEN u.locked_until END AS locked_until,
             (SELECT c.monthly_salary FROM compensation c
               WHERE c.user_id = u.id AND c.effective_from <= $1
               ORDER BY c.effective_from DESC LIMIT 1) AS monthly_salary,
@@ -331,6 +333,11 @@ export async function fetchRoster(
     overtimeRate: row.overtime_rate as string | null,
     deactivatedAt: row.deactivated_at ? new Date(row.deactivated_at).toISOString() : null,
     deletedAt: row.deleted_at ? new Date(row.deleted_at).toISOString() : null,
+    /**
+     * Set while too many wrong passwords have the account locked. The owner is who gets
+     * the phone call — "it says my account is locked" — so the roster has to say so.
+     */
+    lockedUntil: row.locked_until ? new Date(row.locked_until).toISOString() : null,
   }));
 }
 

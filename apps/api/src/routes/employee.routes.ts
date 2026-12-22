@@ -1952,6 +1952,18 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       requireQrPunch: rules.requireQrPunch,
       // 0044 — with Card scan, whether their own Check In stays on the Live page too.
       phoneWithCard: rules.phoneWithCard,
+      /*
+       * 0046 — for the Vision app: whether office Wi-Fi counts, and the NAMES to look for,
+       * so it knows when opening on Wi-Fi should check in by itself. Never the access
+       * point addresses: those are what the server trusts, and the app has no use for
+       * them. Whether the network is really the office's is decided on the punch.
+       */
+      wifiPunch: rules.wifiPunch,
+      officeWifiNames: rules.wifiPunch ? rules.officeWifi.networks.map((n) => n.ssid) : [],
+      checkoutLocation: rules.checkoutLocation,
+      // For the app's own "Forgot to check out?", at the same moment the server's nudge
+      // would come: a full day plus this grace after the check-in. 0 means none.
+      checkoutReminderMinutes: rules.checkoutReminderMinutes,
       paidLeavePerMonth: rules.paidLeavePerMonth,
       defaultPfPercent: rules.defaultPfPercent,
       defaultAllowance: rules.defaultAllowance,

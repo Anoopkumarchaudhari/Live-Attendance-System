@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { env } from '../../../lib/env';
+import { AndroidApp } from '../../../components/pwa/AndroidApp';
 import { InstallGuide } from '../../../components/pwa/InstallGuide';
 
 /**
@@ -21,7 +22,7 @@ import { InstallGuide } from '../../../components/pwa/InstallGuide';
 
 export const metadata: Metadata = {
   title: `Get the app · ${env.NEXT_PUBLIC_APP_NAME}`,
-  description: `Install ${env.NEXT_PUBLIC_APP_NAME} on an iPhone, iPad, Android phone, Windows PC or Mac. No app store, no download.`,
+  description: `Install ${env.NEXT_PUBLIC_APP_NAME} on an iPhone, iPad, Android phone, Windows PC or Mac. No app store needed.`,
 };
 
 /** One reason the installed copy is better than the tab, each true on every platform. */
@@ -54,8 +55,8 @@ export default function InstallPage() {
         </h1>
         <p className="mt-3 max-w-2xl text-body text-ink2">
           {env.NEXT_PUBLIC_APP_NAME} installs straight from this page — on an iPhone, iPad,
-          Android phone, Windows PC or Mac. There is no app store listing and nothing to
-          download: the app you install is this website, kept on the device.
+          Android phone, Windows PC or Mac, with no app store account. Every device can
+          install this website as an app, kept on the device.
         </p>
       </header>
 
@@ -67,6 +68,13 @@ export default function InstallPage() {
        * page whose heading, benefits and footer are identical for everybody. The split
        * keeps the shell static and hands only the part that genuinely varies to the client.
        */}
+      {/*
+       * The Android app (apps/mobile), when a build has been published: its download on an
+       * Android phone, a QR code of this page on a computer. Before the first release it
+       * renders nothing and the page is exactly the website's install guide.
+       */}
+      <AndroidApp />
+
       <InstallGuide />
 
       <section className="mt-14">
@@ -95,7 +103,9 @@ export default function InstallPage() {
         </h2>
         <dl className="mt-5 space-y-5 text-body">
           <div>
-            <dt className="font-semibold text-ink">It is the same app as the website</dt>
+            <dt className="font-semibold text-ink">
+              Installed from the steps above, it is the same app as the website
+            </dt>
             <dd className="mt-1 text-ink2">
               Installing does not add code to your phone beyond what the website already runs.
               It gets no access it did not have in the browser.

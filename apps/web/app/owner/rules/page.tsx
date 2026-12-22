@@ -7,6 +7,7 @@ import { useAlert } from '../../../components/ui/AlertDialog';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
 import { formatWorkedHours, parseWorkedHours } from '../../../lib/dates';
 import { Chevron, RuleCard } from '../../../components/console/RuleCard';
+import { OfficeWifiCard } from '../../../components/console/OfficeWifiCard';
 import { Collapse } from '../../../components/motion/FormStep';
 import { Segmented } from '../../../components/ui/Segmented';
 import { EmployeePicker } from '../../../components/console/EmployeePicker';
@@ -772,6 +773,9 @@ export default function RulesPage() {
         </GroupList>
         {actionsFor('overtime')}
       </RuleCard>
+
+      {/* ---- 10. office Wi-Fi (0046): its own data and its own saves --- */}
+      <OfficeWifiCard number={RULE_CARDS.length + 1} />
 
       {/*
         SAVE ALL, for the owner who changed three rules and would rather press one button

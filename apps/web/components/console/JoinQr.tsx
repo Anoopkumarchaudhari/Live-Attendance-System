@@ -1,12 +1,12 @@
 "use client";
 
-import QRCode from "qrcode";
 import { useState } from "react";
 import { authedFetch, invalidate, useApi } from "../../lib/useApi";
 import { formatDate } from "../../lib/dates";
 import { useAlert } from "../ui/AlertDialog";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Drawer } from "../ui/Drawer";
+import { QrSvg, printQrPoster } from "../ui/QrSvg";
 
 /**
  * "QR to join" — the owner's half of joining by QR code (0042).
@@ -162,72 +162,12 @@ function JoinQrPanel() {
   );
 }
 
-/**
- * The QR drawn from the module matrix: one rect per run of dark modules in a row, so a
- * typical symbol is a few dozen nodes rather than hundreds. Dark on the surface colour,
- * which every scanner reads in both themes.
- */
-function QrSvg({ text, label }: { text: string; label: string }) {
-  const qr = QRCode.create(text, { errorCorrectionLevel: "M" });
-  const n = qr.modules.size;
-  const runs: { x: number; y: number; w: number }[] = [];
-  for (let y = 0; y < n; y += 1) {
-    let start = -1;
-    for (let x = 0; x <= n; x += 1) {
-      const dark = x < n && qr.modules.get(y, x) === 1;
-      if (dark && start < 0) start = x;
-      if (!dark && start >= 0) {
-        runs.push({ x: start, y, w: x - start });
-        start = -1;
-      }
-    }
-  }
-  // A two-module quiet zone, which scanners need to find the code's edges.
-  const pad = 2;
-  return (
-    <svg
-      aria-label={label}
-      role="img"
-      viewBox={`${-pad} ${-pad} ${n + pad * 2} ${n + pad * 2}`}
-      shapeRendering="crispEdges"
-      className="block h-auto w-full"
-    >
-      <rect x={-pad} y={-pad} width={n + pad * 2} height={n + pad * 2} fill="#ffffff" />
-      {runs.map((run, index) => (
-        <rect key={index} x={run.x} y={run.y} width={run.w} height="1" fill="#000000" />
-      ))}
-    </svg>
-  );
-}
-
-/**
- * A one-page poster in a window of its own. The console page itself is hidden from print
- * (`print:hidden` on the roster), and a poster wants nothing on it but the code, the
- * company's name and one line of instructions.
- */
-async function printPoster(url: string, companyName: string): Promise<void> {
-  const svg = await QRCode.toString(url, { type: "svg", errorCorrectionLevel: "M", margin: 2 });
-  const win = window.open("", "_blank", "width=720,height=900");
-  if (!win) return;
-  const escape = (value: string) =>
-    value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  win.document.write(`<!doctype html>
-<html><head><meta charset="utf-8"><title>Join ${escape(companyName)}</title>
-<style>
-  body { font-family: system-ui, sans-serif; text-align: center; margin: 48px; color: #111; }
-  h1 { font-size: 32px; margin: 0 0 8px; }
-  p { font-size: 18px; margin: 8px 0; }
-  .qr { width: 420px; height: 420px; margin: 24px auto; }
-  .qr svg { width: 100%; height: 100%; }
-  .link { font-family: ui-monospace, monospace; font-size: 13px; color: #555; word-break: break-all; }
-</style></head>
-<body>
-  <h1>Join ${escape(companyName)}</h1>
-  <p>Scan with your phone camera or Google Lens.</p>
-  <div class="qr">${svg}</div>
-  <p>Fill in your name, email and a password, then wait for approval.</p>
-  <p class="link">${escape(url)}</p>
-  <script>window.onload = function () { window.print(); };</script>
-</body></html>`);
-  win.document.close();
+/** A one-page poster: the code, the company's name and one line of instructions. */
+function printPoster(url: string, companyName: string): Promise<void> {
+  return printQrPoster({
+    url,
+    title: `Join ${companyName}`,
+    above: "Scan with your phone camera or Google Lens.",
+    below: "Fill in your name, email and a password, then wait for approval.",
+  });
 }

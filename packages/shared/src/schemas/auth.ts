@@ -115,6 +115,46 @@ export const LoginResponse = z.object({
   user: SessionUser,
 });
 
+/**
+ * THE VISION APP'S SESSION — apps/mobile/DEVELOPMENT.md, "How the app signs in".
+ *
+ * A native app has no cookie jar it can rely on across restarts, so a request that
+ * marks itself with `X-Vision-Client: native` gets the two long-lived values in the
+ * body instead, and keeps them in the phone's secure storage.
+ *
+ * THE EXCEPTION, NOT A SECOND DOOR. The website never sends the header, and a refresh
+ * that arrived with a COOKIE never answers with a body token whatever headers it
+ * carries — so a script injected into the website gains nothing by claiming to be the
+ * app: the long-lived token it would want is the one in the cookie, and that one never
+ * leaves it.
+ */
+export const NATIVE_CLIENT_HEADER = 'x-vision-client';
+export const NATIVE_CLIENT_VALUE = 'native';
+/**
+ * The phone's identity, sent back by the app on every request. Carries the same signed
+ * value the website's `la_device` cookie does and is verified by the same code, so the
+ * app cannot choose an identity either — see device.service.
+ */
+export const NATIVE_DEVICE_HEADER = 'x-vision-device';
+
+export const NativeLoginResponse = LoginResponse.extend({
+  refreshToken: z.string().min(1),
+  deviceToken: z.string().min(1),
+});
+
+/** Body of /auth/refresh and /auth/logout from the app. */
+export const NativeRefreshRequest = z.object({
+  refreshToken: z.string().min(1).max(4096),
+  include: z.literal('me').optional(),
+});
+
+export const NativeRefreshResponse = z.object({
+  accessToken: z.string(),
+  expiresIn: z.number().int().positive(),
+  refreshToken: z.string().min(1),
+  me: z.object({ user: SessionUser, today: z.string() }).optional(),
+});
+
 export const AccessTokenClaims = z.object({
   sub: Uuid,
   /**
@@ -269,6 +309,9 @@ export type OwnerLoginRequest = z.infer<typeof OwnerLoginRequest>;
 export type EmployeeLoginRequest = z.infer<typeof EmployeeLoginRequest>;
 export type LoginResponse = z.infer<typeof LoginResponse>;
 export type SessionUser = z.infer<typeof SessionUser>;
+export type NativeLoginResponse = z.infer<typeof NativeLoginResponse>;
+export type NativeRefreshRequest = z.infer<typeof NativeRefreshRequest>;
+export type NativeRefreshResponse = z.infer<typeof NativeRefreshResponse>;
 export type AccessTokenClaims = z.infer<typeof AccessTokenClaims>;
 export type RefreshTokenClaims = z.infer<typeof RefreshTokenClaims>;
 export type OnboardingTokenClaims = z.infer<typeof OnboardingTokenClaims>;

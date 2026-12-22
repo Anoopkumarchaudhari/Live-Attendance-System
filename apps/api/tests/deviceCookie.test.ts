@@ -20,12 +20,16 @@ import {
   deviceHash,
   deviceLabel,
 } from '../src/services/device.service.js';
+import { NATIVE_DEVICE_HEADER } from '@liveattendance/shared';
 
 const SECRET = 's'.repeat(64);
 
-/** Only `.cookies` is read, so only `.cookies` is modelled. */
-function requestWith(cookie?: string): FastifyRequest {
-  return { cookies: cookie ? { [DEVICE_COOKIE_NAME]: cookie } : {} } as unknown as FastifyRequest;
+/** Only `.cookies` and the app's device header are read, so only they are modelled. */
+function requestWith(cookie?: string, header?: string): FastifyRequest {
+  return {
+    cookies: cookie ? { [DEVICE_COOKIE_NAME]: cookie } : {},
+    headers: header ? { [NATIVE_DEVICE_HEADER]: header } : {},
+  } as unknown as FastifyRequest;
 }
 
 /** Records what would have been sent as Set-Cookie. */
@@ -177,5 +181,31 @@ describe('what is stored', () => {
 
   it('is shown to a person as six characters', () => {
     expect(deviceLabel('3fa9c1d2e4b5a6978877665544332211')).toBe('3fa9c1');
+  });
+});
+
+describe('the Vision app, which sends the value as a header', () => {
+  it('resolves to the same phone as the cookie it carries', () => {
+    const devices = createDevices(SECRET, true);
+    const minted = devices.resolve(requestWith());
+
+    const viaHeader = devices.resolve(requestWith(undefined, minted.cookie));
+    expect(viaHeader.known).toBe(true);
+    expect(viaHeader.hash).toBe(minted.hash);
+  });
+
+  it('is no more choosable than the cookie: an unsigned value is no identity', () => {
+    const devices = createDevices(SECRET, true);
+    const forged = devices.resolve(requestWith(undefined, 'AAAAAAAAAAAAAAAAAAAAAA.forged'));
+    expect(forged.known).toBe(false);
+  });
+
+  it('loses to the cookie when both arrive', () => {
+    const devices = createDevices(SECRET, true);
+    const fromCookie = devices.resolve(requestWith());
+    const fromHeader = devices.resolve(requestWith());
+
+    const both = devices.resolve(requestWith(fromCookie.cookie, fromHeader.cookie));
+    expect(both.hash).toBe(fromCookie.hash);
   });
 });

@@ -15,3 +15,5 @@ export * from './schemas/push.js';
 export * from './schemas/live.js';
 export * from './schemas/letters.js';
 export * from './schemas/subscriptions.js';
+export * from './schemas/appReleases.js';
+export * from './schemas/officeWifi.js';

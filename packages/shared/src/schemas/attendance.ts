@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ClientEventId, Coordinates, IsoDate, Uuid } from './common.js';
 import { CheckoutClaimStatus, DayStatus, LiveStatus, PunchType, ReviewReason } from '../enums.js';
 import { FaceCheck } from './employee.js';
+import { WifiEvidence } from './officeWifi.js';
 
 /**
  * Step 1 of the photo pipeline (§6.6). The response is ~200 bytes; the 80 KB image
@@ -104,6 +105,12 @@ export const PunchRequest = z.object({
    * verdict — see FaceCheck.
    */
   face: FaceCheck.optional(),
+  /**
+   * The Wi-Fi network the phone is on, from the Vision app (0046). A website cannot read
+   * it, so it never sends one. Evidence only: the server decides whether it is the
+   * office's, from access points it trusts, and a punch without it is judged by GPS.
+   */
+  wifi: WifiEvidence.optional(),
 });
 
 export const GeofenceRejection = z.object({

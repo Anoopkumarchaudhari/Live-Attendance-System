@@ -31,11 +31,14 @@ import { onboardingRoutes } from './routes/onboarding.routes.js';
 import { attendanceRoutes } from './routes/attendance.routes.js';
 import { syncRoutes } from './routes/sync.routes.js';
 import { ownerRoutes } from './routes/owner.routes.js';
+import { officeWifiRoutes } from './routes/officeWifi.routes.js';
 import { subscriptionRoutes } from './routes/subscriptions.routes.js';
 import { employeeRoutes } from './routes/employee.routes.js';
 import { pushRoutes } from './routes/push.routes.js';
 import { liveRoutes } from './routes/live.routes.js';
 import { devConsoleRoutes } from './routes/devConsole.routes.js';
+import { appRoutes } from './routes/app.routes.js';
+import { createAppReleases } from './services/appReleases.service.js';
 import { openOutbox } from './offline/sqlite.js';
 import { WriteRouter } from './offline/writeRouter.js';
 
@@ -257,17 +260,33 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
    */
   const devices = createDevices(env.JWT_SECRET, env.NODE_ENV === 'production');
 
+  /** The Vision app's releases and "Update now" (0045). Shared by the app and the console. */
+  const appReleases = createAppReleases(pool, env.JWT_SECRET, {
+    requireHttps: env.NODE_ENV === 'production',
+    log: (message, err) => app.log.warn({ err }, message),
+  });
+
   await app.register(
     async (instance) => {
+      // First, so its response hooks cover every route registered after it.
+      await appRoutes(instance, { appReleases, devices });
       await authRoutes(instance, { pool, env, mailer, companyCache, storage, devices, push });
       await onboardingRoutes(instance, { pool, env, mailer, push, companyCache });
-      await attendanceRoutes(instance, { writeRouter, rulesCache, storage, env, devices });
+      await attendanceRoutes(instance, {
+        writeRouter,
+        rulesCache,
+        storage,
+        env,
+        devices,
+        cacheBus,
+      });
       await syncRoutes(instance, {
         db: outbox,
         pool,
         instanceCount: env.API_INSTANCES,
         ...(redis ? { redis: redis.client } : {}),
       });
+      await officeWifiRoutes(instance, { rulesCache, cacheBus });
       await ownerRoutes(instance, {
         rulesCache,
         companyCache,
@@ -295,6 +314,7 @@ export async function buildServer(env: Env, overrides: BuildOverrides = {}): Pro
         companyCache,
         env,
         cacheBus,
+        appReleases,
       });
     },
     { prefix: '/api' },

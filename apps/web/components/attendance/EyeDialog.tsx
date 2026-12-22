@@ -275,7 +275,13 @@ function PunchPanel({
             }`}
           >
             <span aria-hidden="true">{punch.flagged ? "!" : "✓"}</span>
-            {punch.flagged ? "Outside the geofence" : "Inside the geofence"}
+            {/* 0046: a trusted office access point vouched for the place, so the
+                distance above is the phone's GPS guess, not what decided it. */}
+            {punch.source === "wifi"
+              ? "On office Wi-Fi"
+              : punch.flagged
+                ? "Outside the geofence"
+                : "Inside the geofence"}
           </span>
 
           <span

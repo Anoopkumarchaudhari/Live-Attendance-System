@@ -16,6 +16,9 @@ import {
   OwnerLoginRequest,
   OwnerLoginVerifyRequest,
   ResetPasswordRequest,
+  NATIVE_CLIENT_HEADER,
+  NATIVE_CLIENT_VALUE,
+  NativeRefreshRequest,
   type OtpPurpose,
 } from '@liveattendance/shared';
 
@@ -242,6 +245,13 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     req: FastifyRequest,
     user: LoginRow,
     companyId: string,
+    /**
+     * The Vision app's sign-in (see NativeLoginResponse). No cookie is set: the two
+     * long-lived values come back to the caller, which puts them in the body. Only the
+     * staff sign-in passes this — the app is for employees, and the owner and delegate
+     * sign-ins stay cookie-only.
+     */
+    native = false,
   ) {
     const device = devices.resolve(req);
 
@@ -274,12 +284,25 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       },
     );
 
+    if (native) {
+      return {
+        accessToken,
+        deviceHash: device.hash,
+        native: { refreshToken: refresh.token, deviceToken: device.cookie },
+      };
+    }
+
     reply.setCookie(REFRESH_COOKIE_NAME, refresh.token, refreshCookieOptions(isProduction));
     setSessionHint(reply, user.role);
     // LAST, after the two session cookies, so the refresh token stays the first
     // Set-Cookie on this response exactly as it was before the device cookie existed.
     devices.remember(reply, device);
-    return { accessToken, deviceHash: device.hash };
+    return { accessToken, deviceHash: device.hash, native: null };
+  }
+
+  /** Did this request come from the Vision app? See NATIVE_CLIENT_HEADER. */
+  function isNative(req: FastifyRequest): boolean {
+    return req.headers[NATIVE_CLIENT_HEADER] === NATIVE_CLIENT_VALUE;
   }
 
   /**
@@ -737,7 +760,13 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     }
 
     await recordSuccess(company.id, user.id);
-    const { accessToken, deviceHash } = await establishSession(reply, req, user, company.id);
+    const { accessToken, deviceHash, native } = await establishSession(
+      reply,
+      req,
+      user,
+      company.id,
+      isNative(req),
+    );
     await watchDeviceLogin(req, company, user.id, deviceHash);
 
     // A pending employee gets a real session on purpose — they need one to see the
@@ -746,6 +775,8 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       accessToken,
       expiresIn: ACCESS_TOKEN_TTL_SECONDS,
       user: await sessionUser(req, company.id, user),
+      // NativeLoginResponse — only for the app, which has no cookie to hold these.
+      ...(native ?? {}),
     };
   });
 
@@ -768,8 +799,20 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       req.body !== null &&
       (req.body as { include?: unknown }).include === 'me';
 
+    /*
+     * THE COOKIE, OR — FOR THE VISION APP ONLY — THE BODY.
+     *
+     * `fromBody` decides everything about the answer: a session restored from the body
+     * is answered in the body and sets no cookie, and one restored from the cookie is
+     * answered exactly as it always was. The cookie is read FIRST and wins, so no
+     * combination of headers turns a browser's httpOnly token into one script can read.
+     */
     const cookie = req.cookies[REFRESH_COOKIE_NAME];
-    if (!cookie) {
+    const nativeBody =
+      !cookie && isNative(req) ? NativeRefreshRequest.safeParse(req.body) : undefined;
+    const fromBody = nativeBody?.success === true;
+    const presented = cookie ?? (nativeBody?.success ? nativeBody.data.refreshToken : undefined);
+    if (!presented) {
       // No session, so no hint may survive: it is what routes the browser away from the
       // landing page, and one left behind here is what makes a redirect loop.
       clearSessionHint(reply);
@@ -778,7 +821,7 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
 
     let claims;
     try {
-      claims = verifyRefreshToken(env.JWT_SECRET, cookie);
+      claims = verifyRefreshToken(env.JWT_SECRET, presented);
     } catch (e) {
       if (e instanceof TokenError) {
         clearSessionHint(reply);
@@ -904,21 +947,19 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
     }
 
     /*
-     * RENEWED on every restore, so the hint expires with the session rather than
-     * outliving it — the console is opened far more often than it is signed into, and a
+     * RENEWED on every restore (a browser's; the app has no hint), so the hint expires
+     * with the session rather than outliving it — the console is opened far more often than it is signed into, and a
      * hint that lapsed first would put a signed-in person back on the landing page.
      *
      * The role is re-read from the row above, so an account changed from employee to
      * owner starts being routed to the owner console at the next refresh.
      */
-    setSessionHint(reply, subject.role === 'employee' ? 'employee' : 'owner');
-
-    // The cookie half of the sliding expiry — same jti, fresh expiry. See renewRefreshToken.
-    reply.setCookie(
-      REFRESH_COOKIE_NAME,
-      renewRefreshToken(env.JWT_SECRET, claims).token,
-      refreshCookieOptions(isProduction),
-    );
+    // The token half of the sliding expiry — same jti, fresh expiry. See renewRefreshToken.
+    const renewed = renewRefreshToken(env.JWT_SECRET, claims).token;
+    if (!fromBody) {
+      setSessionHint(reply, subject.role === 'employee' ? 'employee' : 'owner');
+      reply.setCookie(REFRESH_COOKIE_NAME, renewed, refreshCookieOptions(isProduction));
+    }
 
     // Exactly the body /auth/me returns, built by the same two functions from the rows read
     // above — so the console cannot see a different session depending on which answered.
@@ -955,14 +996,19 @@ export async function authRoutes(fastify: FastifyInstance, opts: Options): Promi
       }),
       expiresIn: ACCESS_TOKEN_TTL_SECONDS,
       ...(me ? { me } : {}),
+      // NativeRefreshResponse. Only ever for a token that ARRIVED in the body.
+      ...(fromBody ? { refreshToken: renewed } : {}),
     };
   });
 
   fastify.post('/auth/logout', async (req, reply) => {
+    // The app signs out by sending the token it holds; the browser's is in its cookie.
     const cookie = req.cookies[REFRESH_COOKIE_NAME];
-    if (cookie) {
+    const nativeBody = !cookie && isNative(req) ? NativeRefreshRequest.safeParse(req.body) : null;
+    const presented = cookie ?? (nativeBody?.success ? nativeBody.data.refreshToken : undefined);
+    if (presented) {
       try {
-        const claims = verifyRefreshToken(env.JWT_SECRET, cookie);
+        const claims = verifyRefreshToken(env.JWT_SECRET, presented);
         await fastify.withTenant(
           { companyId: claims.companyId, userId: claims.sub, role: 'employee', today: '1970-01-01' },
           async (client) => {

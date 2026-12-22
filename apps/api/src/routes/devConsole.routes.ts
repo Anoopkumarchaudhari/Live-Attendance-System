@@ -21,6 +21,12 @@ import { deviceLabel } from '../services/device.service.js';
 import type { CacheBus } from '../services/cacheBus.js';
 import type { Metrics } from '../services/metrics.service.js';
 import { failedCount, pendingCount, readSyncState } from '../offline/sqlite.js';
+import type { AppReleases } from '../services/appReleases.service.js';
+import {
+  AppPlatform,
+  PublishAppReleaseRequest,
+  SetMinimumVersionRequest,
+} from '@liveattendance/shared';
 
 /**
  * The developer console API — CLAUDE.md Phase 10.
@@ -88,6 +94,8 @@ interface Options {
   metrics?: Metrics | undefined;
   companyCache: CompanyCache;
   env: Env;
+  /** The Vision app's releases (0045): the App releases page. */
+  appReleases: AppReleases;
 }
 
 const LoginRequest = z.object({
@@ -131,7 +139,8 @@ function windowDays(raw: string | undefined): number {
 }
 
 export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { consolePool, pool, outbox, redis, metrics, companyCache, env, cacheBus } = opts;
+  const { consolePool, pool, outbox, redis, metrics, companyCache, env, cacheBus, appReleases } =
+    opts;
 
   const sessions = createConsoleSessions();
   const isAllowedIp = parseAllowlist(env.DEV_CONSOLE_IP_ALLOWLIST);
@@ -1068,5 +1077,50 @@ export async function devConsoleRoutes(fastify: FastifyInstance, opts: Options):
 
     req.log.warn({ ip: req.ip, companyId: id }, 'developer console soft-deleted a company');
     return { ok: true, status: 'deleted' };
+  });
+
+  // -------------------------------------------------------------------------
+  // The Vision app's releases — apps/mobile/DEVELOPMENT.md, phase 2
+  // -------------------------------------------------------------------------
+
+  /*
+   * PLATFORM-WIDE, not a tenant's: a release is the same for every company, so these
+   * write no company's audit log. Each change is logged at warn instead, like the
+   * console's other writes, so it is in the journal with the address it came from.
+   */
+
+  fastify.get(`${base}/app-releases`, guarded, async () => ({
+    platforms: await appReleases.summary(),
+  }));
+
+  fastify.post(`${base}/app-releases`, guarded, async (req, reply) => {
+    const body = PublishAppReleaseRequest.parse(req.body);
+    const release = await appReleases.publish(body);
+    req.log.warn(
+      { ip: req.ip, platform: release.platform, versionCode: release.versionCode },
+      'developer console published an app release',
+    );
+    return reply.status(201).send({ release });
+  });
+
+  fastify.post(`${base}/app-releases/:id/withdraw`, guarded, async (req) => {
+    const { id } = req.params as { id: string };
+    const release = await appReleases.withdraw(id);
+    req.log.warn(
+      { ip: req.ip, platform: release.platform, versionCode: release.versionCode },
+      'developer console withdrew an app release',
+    );
+    return { release };
+  });
+
+  fastify.put(`${base}/app-platforms/:platform/minimum`, guarded, async (req) => {
+    const platform = AppPlatform.parse((req.params as { platform: string }).platform);
+    const { minimumVersionCode } = SetMinimumVersionRequest.parse(req.body);
+    await appReleases.setMinimum(platform, minimumVersionCode);
+    req.log.warn(
+      { ip: req.ip, platform, minimumVersionCode },
+      'developer console changed the minimum app version',
+    );
+    return { ok: true, platform, minimumVersionCode };
   });
 }

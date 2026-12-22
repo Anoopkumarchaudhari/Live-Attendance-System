@@ -85,6 +85,7 @@ export const DELEGATE_ROUTES: Readonly<Record<string, AreaRule>> = {
   'PATCH /owner/employees/:id/department': ['employees'],
   'PATCH /owner/employees/:id/joining-date': ['employees'],
   'PATCH /owner/employees/:id/status': ['employees'],
+  'POST /owner/employees/:id/unlock': ['employees'],
   'POST /owner/employees/:id/compensation': ['employees'],
 
   // Requests — join requests, leave, and photo changes, all decided on one screen.

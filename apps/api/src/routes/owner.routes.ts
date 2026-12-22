@@ -1256,6 +1256,91 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
     };
   });
 
+  /**
+   * Lifting a wrong-password lock, now.
+   *
+   * Five wrong passwords lock an account for minutes that double up to an hour, and
+   * until this existed the only ways out were waiting, Forgot password, or SQL on the
+   * server. The person locked out is at the door with a shift starting; the owner is
+   * who they call. So the owner can end the lock from the person's record, the same way
+   * they already could for a Designate Owner by setting a new password.
+   *
+   * IT DOES NOT TOUCH THE PASSWORD. A lock is nearly always somebody mistyping their own
+   * password, not a stranger guessing it, and making the owner choose a new one would
+   * leave the owner knowing it. If the owner suspects a stranger, Deactivate is the tool.
+   *
+   * The failure count is reset with the lock, or the very next mistype would re-lock
+   * the account at once — the doubling picks up from where the count stands.
+   *
+   * Employees only: the owner's own row is refused like the status route refuses it,
+   * and a pending or removed row has no sign-in worth unlocking.
+   */
+  fastify.post('/owner/employees/:id/unlock', owner, async (req) => {
+    const { tenant } = context(req);
+    const { id } = req.params as { id: string };
+    const who = await actor(req);
+
+    return fastify.withTenant(tenant, async (client) => {
+      const { rows } = await client.query<{
+        name: string;
+        failed_logins: number;
+        locked_until: Date | null;
+      }>(
+        `SELECT name, failed_logins,
+                CASE WHEN locked_until > now() THEN locked_until END AS locked_until
+           FROM users
+          WHERE id = $1 AND role = 'employee' AND status IN ('approved','inactive')
+          FOR UPDATE`,
+        [id],
+      );
+      const before = rows[0];
+      if (!before) {
+        throw new AppError(404, 'EMPLOYEE_NOT_FOUND', 'No such employee on this roster.');
+      }
+
+      const wasLocked = before.locked_until !== null;
+      if (!wasLocked && before.failed_logins === 0) {
+        // Nothing to undo, and nothing worth an audit row.
+        return {
+          ok: true,
+          unlocked: false,
+          message: `${before.name} was not locked. They can sign in with their password.`,
+        };
+      }
+
+      await client.query(
+        `UPDATE users SET failed_logins = 0, locked_until = NULL, updated_at = now()
+          WHERE id = $1`,
+        [id],
+      );
+
+      await writeAudit(client, tenant.companyId, {
+        actorId: who.id,
+        actorName: who.name,
+        actorRole: 'owner',
+        action: 'employee.unlock',
+        entity: 'users',
+        entityId: id,
+        before: {
+          failedLogins: before.failed_logins,
+          lockedUntil: before.locked_until ? before.locked_until.toISOString() : null,
+        },
+        after: { failedLogins: 0, lockedUntil: null },
+        ip: who.ip,
+        userAgent: who.userAgent,
+      });
+
+      return {
+        ok: true,
+        unlocked: wasLocked,
+        message: wasLocked
+          ? `${before.name} is unlocked and can sign in now with their usual password. ` +
+            'If they have forgotten it, they can use Forgot password on the sign-in page.'
+          : `${before.name} was not locked, and their count of wrong passwords has been reset.`,
+      };
+    });
+  });
+
   fastify.get('/owner/employees/:id/compensation', owner, async (req) => {
     const { tenant } = context(req);
     const { id } = req.params as { id: string };

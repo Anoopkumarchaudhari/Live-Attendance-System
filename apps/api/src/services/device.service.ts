@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import { NATIVE_DEVICE_HEADER } from '@liveattendance/shared';
 
 /**
  * Which browser a request came from — see migration 0032.
@@ -134,7 +135,17 @@ export function createDevices(secret: string, isProduction: boolean): Devices {
   }
 
   function resolve(req: FastifyRequest): DeviceIdentity {
-    const raw = req.cookies[DEVICE_COOKIE_NAME];
+    /*
+     * THE COOKIE, OR THE VISION APP'S HEADER CARRYING THE SAME SIGNED VALUE.
+     *
+     * The app keeps the value this service minted in the phone's secure storage and
+     * sends it back as a header, because a native cookie jar is not something a phone
+     * can be relied on to keep. It goes through `verify` exactly as the cookie does, so
+     * the header is no more choosable than the cookie: a value we did not sign is
+     * treated as no identity at all. The cookie wins when both arrive.
+     */
+    const header = req.headers[NATIVE_DEVICE_HEADER];
+    const raw = req.cookies[DEVICE_COOKIE_NAME] ?? (typeof header === 'string' ? header : undefined);
     const existing = verify(raw);
     if (existing && raw) return { hash: deviceHash(existing), cookie: raw, known: true };
 

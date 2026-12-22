@@ -1677,3 +1677,153 @@ describe('resetting your password from the console', () => {
     expect(hereAfter.statusCode, 'this device must stay signed in').toBe(200);
   });
 });
+
+/*
+ * THE VISION APP — apps/mobile/DEVELOPMENT.md, "How the app signs in".
+ *
+ * The app has no cookie jar it can rely on, so it is given its refresh token and device
+ * token in the body. The property every case below circles is the one that keeps that
+ * safe: a token that arrived as a COOKIE is never answered in a body, whatever the
+ * request claims to be.
+ */
+describe('native sessions (the Vision app)', () => {
+  const NATIVE = { 'x-vision-client': 'native' };
+
+  async function companyCode() {
+    const { rows } = await h.superuser.query(
+      `SELECT company_code FROM companies WHERE name = 'Alpha Works'`,
+    );
+    return rows[0].company_code as string;
+  }
+
+  async function nativeLogin(headers: Record<string, string> = {}) {
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      headers: { ...NATIVE, ...headers },
+      payload: {
+        email: 'priya@alpha.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: await companyCode(),
+      },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    return res;
+  }
+
+  it('hands the app its tokens in the body and sets no session cookie', async () => {
+    const res = await nativeLogin();
+    const body = res.json();
+
+    expect(body.accessToken).toBeTruthy();
+    expect(body.refreshToken).toBeTruthy();
+    expect(body.deviceToken).toBeTruthy();
+    expect(res.cookies.some((c) => c.name === 'la_refresh')).toBe(false);
+    expect(res.cookies.some((c) => c.name === 'la_session')).toBe(false);
+  });
+
+  it('leaves the website sign-in exactly as it was', async () => {
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: await companyCode(),
+      },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().refreshToken).toBeUndefined();
+    expect(res.json().deviceToken).toBeUndefined();
+    expect(res.cookies.some((c) => c.name === 'la_refresh' && c.httpOnly)).toBe(true);
+  });
+
+  it('refreshes from the body and answers in the body', async () => {
+    const { refreshToken } = (await nativeLogin()).json();
+
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      headers: NATIVE,
+      payload: { refreshToken, include: 'me' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json();
+    expect(body.accessToken).toBeTruthy();
+    expect(body.refreshToken).toBeTruthy();
+    expect(body.me.user.email).toBe('priya@alpha.test');
+    expect(res.cookies.some((c) => c.name === 'la_refresh')).toBe(false);
+  });
+
+  it('never answers a COOKIE token in the body, even when the request claims to be the app', async () => {
+    const web = await h.inject({
+      method: 'POST',
+      url: '/api/auth/login/employee',
+      payload: {
+        email: 'priya@alpha.test',
+        password: EMPLOYEE_PASSWORD,
+        companyCode: await companyCode(),
+      },
+    });
+    const cookie = web.cookies.find((c) => c.name === 'la_refresh');
+    if (!cookie) throw new Error('Login did not set a refresh cookie');
+
+    // What a script injected into the website would try.
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      headers: NATIVE,
+      cookies: { la_refresh: cookie.value },
+      payload: { refreshToken: 'anything' },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json().refreshToken).toBeUndefined();
+  });
+
+  it('ignores a body token from a caller that is not the app', async () => {
+    const { refreshToken } = (await nativeLogin()).json();
+    const res = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      payload: { refreshToken },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('signs out from the body, and the token stops working', async () => {
+    const { refreshToken } = (await nativeLogin()).json();
+
+    const out = await h.inject({
+      method: 'POST',
+      url: '/api/auth/logout',
+      headers: NATIVE,
+      payload: { refreshToken },
+    });
+    expect(out.statusCode, out.body).toBe(200);
+
+    const after = await h.inject({
+      method: 'POST',
+      url: '/api/auth/refresh',
+      headers: NATIVE,
+      payload: { refreshToken },
+    });
+    expect(after.statusCode).toBe(401);
+    expect(after.json().error.code).toBe('SESSION_REVOKED');
+  });
+
+  it('recognises the phone again from the device token it was given', async () => {
+    const first = (await nativeLogin()).json();
+    const second = (await nativeLogin({ 'x-vision-device': first.deviceToken })).json();
+    expect(second.deviceToken).toBe(first.deviceToken);
+
+    const jtiOf = (token: string) =>
+      (JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString()) as { jti: string })
+        .jti;
+    const { rows } = await h.superuser.query<{ device_hash: string }>(
+      `SELECT device_hash FROM refresh_sessions WHERE jti = ANY($1::uuid[])`,
+      [[jtiOf(first.refreshToken), jtiOf(second.refreshToken)]],
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.device_hash).toBe(rows[1]?.device_hash);
+  });
+});

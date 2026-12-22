@@ -8,11 +8,14 @@ import { localDateFor } from '../services/company.service.js';
 import { geofenceMessage, verifyPunch } from '../services/geo.service.js';
 import { localMinutes, parseHhMm, toRulesSnapshot } from '../services/attendance.service.js';
 import {
+  invalidateRules,
   loadRules,
   rulesForUser,
   staleRules,
   type RulesCache,
 } from '../services/rules.service.js';
+import { judgeWifi, recordSighting } from '../services/officeWifi.service.js';
+import type { CacheBus } from '../services/cacheBus.js';
 import {
   PhotoKeyError,
   assertKeyBelongsToCompany,
@@ -37,10 +40,12 @@ interface Options {
   env: Env;
   /** Which browser a punch came from — see device.service.ts and migration 0032. */
   devices: Devices;
+  /** To tell the other API instances when an office access point becomes trusted (0046). */
+  cacheBus?: CacheBus;
 }
 
 export async function attendanceRoutes(fastify: FastifyInstance, opts: Options): Promise<void> {
-  const { writeRouter, rulesCache, storage, env, devices } = opts;
+  const { writeRouter, rulesCache, storage, env, devices, cacheBus } = opts;
 
   /**
    * PER USER, never per IP (§11, §12.2).
@@ -232,9 +237,38 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
      * still recorded — an owner reading a disputed day can still see where the phone
      * was — but nothing is refused or flagged on them.
      */
-    const verdict = rules.requireLocationPunch
+    /*
+     * CHECK-OUT WITHOUT THE FENCE, when the owner says so (0046 `checkout_location`):
+     * somebody who walked out of the gate and then remembered still gets their check-out.
+     * The position is still recorded, as with Location off.
+     */
+    const fenceApplies =
+      rules.requireLocationPunch && (punchType === 'in' || rules.checkoutLocation);
+    const gps = fenceApplies
       ? verifyPunch(body.coords, rules.geofence)
       : verifyPunch(body.coords, { ...rules.geofence, lat: null, lng: null });
+
+    /*
+     * OFFICE WI-FI (0046). Only from the Vision app, and only when the owner turned it on.
+     * A trusted access point of an office name is a better "you are here" than an indoor
+     * GPS fix, so it answers the fence: a weak fix or a position outside the area does
+     * not refuse or flag the punch. The position is still recorded beside it. Judged from
+     * the cached rules, so it holds offline like the fence does.
+     *
+     * Anything short of trusted proves nothing and the punch is judged by GPS alone.
+     */
+    const wifi =
+      rules.wifiPunch && body.wifi ? judgeWifi(rules.officeWifi, body.wifi) : null;
+    const verdict =
+      wifi?.kind === 'trusted' && fenceApplies
+        ? {
+            ok: true as const,
+            flagged: false,
+            distance: gps.distance,
+            accuracy: gps.accuracy,
+            radius: gps.radius,
+          }
+        : gps;
     if (!verdict.ok) {
       throw new AppError(422, verdict.code, geofenceMessage(verdict), {
         distance: verdict.distance === null ? null : Math.round(verdict.distance),
@@ -657,7 +691,9 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
       // Travels with the punch so the explanation is as durable as the thing it
       // explains. The drain writes it against the day; the edit route owns it after.
       lateReason,
-      source: 'web',
+      // 'wifi' when a trusted office access point vouched for the place, so reports and
+      // the evidence panel can say how the punch was made.
+      source: wifi?.kind === 'trusted' ? 'wifi' : 'web',
       clientEventId: body.clientEventId,
       // Invariant 4: the rules that applied on THIS date, frozen now. A cutoff change
       // in August must not silently re-derive July.
@@ -669,6 +705,32 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
       { companyId: tenant.companyId, userId: tenant.userId, role: tenant.role },
       payload,
     );
+
+    /*
+     * LEARNING AN ACCESS POINT (0046): the office's Wi-Fi name, an access point not yet
+     * trusted, and GPS that puts the person inside the area with a good fix. After the
+     * punch is safe in the outbox, and never in its way: not awaited, and a failure (the
+     * database down) only means this one sighting is not counted.
+     */
+    if (wifi?.kind === 'named' && body.wifi) {
+      const place = verifyPunch(body.coords, rules.geofence);
+      if (place.ok && !place.flagged && place.distance !== null) {
+        const sighting = {
+          companyId: tenant.companyId,
+          networkId: wifi.networkId,
+          bssid: body.wifi.bssid,
+          userId: tenant.userId,
+        };
+        void fastify
+          .withTenant(tenant, (client) => recordSighting(client, sighting))
+          .then((trusted) => {
+            if (trusted) invalidateRules(rulesCache, tenant.companyId, cacheBus);
+          })
+          .catch((err: unknown) => {
+            req.log.warn({ err }, 'could not record an office Wi-Fi sighting');
+          });
+      }
+    }
 
     return {
       accepted: true,
@@ -693,6 +755,8 @@ export async function attendanceRoutes(fastify: FastifyInstance, opts: Options):
         distance: verdict.distance === null ? null : Math.round(verdict.distance),
         radius: verdict.radius,
       },
+      // The office Wi-Fi that vouched for the place, by the owner's name for it.
+      wifi: wifi?.kind === 'trusted' ? { network: wifi.name } : null,
     };
   }
 

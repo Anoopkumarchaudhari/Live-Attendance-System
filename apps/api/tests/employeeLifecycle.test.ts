@@ -522,6 +522,83 @@ describe('correcting the joining date', () => {
   });
 });
 
+/**
+ * The owner lifting a wrong-password lock — the "it says my account is locked" call.
+ * What matters: the lock really ends (the right password works at once), the password
+ * itself is untouched, the roster said it was locked beforehand, and it leaves a trail.
+ */
+describe('unlocking a wrong-password lock', () => {
+  let id = '';
+  const email = 'locked@lifecycle.test';
+
+  beforeAll(async () => {
+    id = await addApproved('Locked Out', email);
+  });
+
+  function unlock(target: string) {
+    return h.inject({
+      method: 'POST',
+      url: `/api/owner/employees/${target}/unlock`,
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+  }
+
+  it('shows the lock on the roster, then lets the right password in at once', async () => {
+    for (let i = 0; i < 6; i++) await signIn(email, 'not-the-right-password');
+    expect((await signIn(email)).statusCode).toBe(423);
+
+    const before = (await roster()).json().employees.find((e: { id: string }) => e.id === id);
+    expect(before.lockedUntil).not.toBeNull();
+
+    const res = await unlock(id);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({ ok: true, unlocked: true });
+
+    // The same password as before — unlocking does not change it.
+    expect((await signIn(email)).statusCode).toBe(200);
+
+    const after = (await roster()).json().employees.find((e: { id: string }) => e.id === id);
+    expect(after.lockedUntil).toBeNull();
+  });
+
+  it('resets the failure count, so one more mistype does not re-lock it', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT failed_logins, locked_until FROM users WHERE id = $1`,
+      [id],
+    );
+    expect(rows[0]).toEqual({ failed_logins: 0, locked_until: null });
+  });
+
+  it('records who unlocked it and what the lock was', async () => {
+    const { rows } = await h.superuser.query(
+      `SELECT actor_id, before, after FROM audit_log
+        WHERE entity_id = $1 AND action = 'employee.unlock'
+        ORDER BY at DESC LIMIT 1`,
+      [id],
+    );
+    expect(rows[0].actor_id).toBe(ownerId);
+    expect(rows[0].before.failedLogins).toBeGreaterThanOrEqual(5);
+    expect(rows[0].before.lockedUntil).not.toBeNull();
+    expect(rows[0].after).toEqual({ failedLogins: 0, lockedUntil: null });
+  });
+
+  it('says so, and writes nothing, when there was no lock', async () => {
+    const res = await unlock(id);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().unlocked).toBe(false);
+    const { rows } = await h.superuser.query(
+      `SELECT count(*)::int AS n FROM audit_log WHERE entity_id = $1 AND action = 'employee.unlock'`,
+      [id],
+    );
+    expect(rows[0].n).toBe(1);
+  });
+
+  it('will not touch the owner, or another company', async () => {
+    expect((await unlock(ownerId)).statusCode).toBe(404);
+    expect((await unlock('00000000-0000-0000-0000-000000000000')).statusCode).toBe(404);
+  });
+});
+
 describe('what it will not do', () => {
   it('will not remove the owner', async () => {
     const res = await setStatus(ownerId, 'deleted');

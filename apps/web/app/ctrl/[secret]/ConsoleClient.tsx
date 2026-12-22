@@ -5,6 +5,7 @@ import { ApiError, apiFetch } from "../../../lib/api";
 import { Button, Card } from "../../../components/ui/primitives";
 import { ThemeToggle } from "../../../components/console/ThemeToggle";
 import { RevealToggle } from "../../../components/ui/Form";
+import { AppReleasesPanel } from "./AppReleasesPanel";
 
 /**
  * The developer console's screen.
@@ -1312,7 +1313,7 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
    * a two-in-the-morning one — so they are a switch rather than two more panels stacked on
    * a page somebody opened to check a signup.
    */
-  const [view, setView] = useState<"tenants" | "monitoring" | "suspicious">("tenants");
+  const [view, setView] = useState<"tenants" | "monitoring" | "suspicious" | "releases">("tenants");
   /** The company whose detail is open, or null for the list. */
   const [selected, setSelected] = useState<Company | null>(null);
   /**
@@ -1434,6 +1435,18 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
           >
             {view === "monitoring" ? "Companies" : "Monitoring"}
           </button>
+          {/* The Vision app's builds and "Update now" — same toggle rule as the two above. */}
+          <button
+            type="button"
+            aria-pressed={view === "releases"}
+            onClick={() => {
+              setSelected(null);
+              setView(view === "releases" ? "tenants" : "releases");
+            }}
+            className="btn btn-secondary btn-sm"
+          >
+            {view === "releases" ? "Companies" : "App releases"}
+          </button>
           <ConsoleTheme />
           <button type="button" onClick={() => void signOut()} className="btn btn-ghost btn-sm">
             Sign out
@@ -1451,6 +1464,8 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
         <MonitoringPanel base={base} onSignedOut={onSignedOut} />
       ) : view === "suspicious" ? (
         <SuspiciousPanel base={base} onSignedOut={onSignedOut} />
+      ) : view === "releases" ? (
+        <AppReleasesPanel base={base} onSignedOut={onSignedOut} />
       ) : selected ? (
         <CompanyDetailPanel
           base={base}

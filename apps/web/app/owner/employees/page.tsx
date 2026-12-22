@@ -14,7 +14,7 @@ import { Segmented } from '../../../components/ui/Segmented';
 import { Button, Field, ListSkeleton } from '../../../components/ui/primitives';
 import { CONTROL } from '../../../components/ui/Form';
 import { authedFetch, formatMoney, useApi } from '../../../lib/useApi';
-import { formatDate } from '../../../lib/dates';
+import { formatDate, formatDateTime } from '../../../lib/dates';
 import { compensationInForce, hourlyBySalary } from '../../../lib/compensation';
 import { useLiveReload } from '../../../lib/live';
 
@@ -61,6 +61,20 @@ interface Employee {
   overtimeRate: string | null;
   deactivatedAt: string | null;
   deletedAt: string | null;
+  /** Set while too many wrong passwords have the account locked; null otherwise. */
+  lockedUntil: string | null;
+}
+
+/**
+ * Locked right now. Checked against the clock as well as the server's answer, because
+ * the roster may have been loaded before the lock ran out on its own.
+ */
+function isLocked(employee: Employee): boolean {
+  return (
+    employee.status !== 'deleted' &&
+    employee.lockedUntil !== null &&
+    new Date(employee.lockedUntil).getTime() > Date.now()
+  );
 }
 
 /**
@@ -346,6 +360,11 @@ export default function EmployeesPage() {
                           No photo — cannot check in
                         </span>
                       )}
+                      {isLocked(employee) && (
+                        <span className="mt-0.5 block text-label font-medium text-warn">
+                          Locked — open View to unlock
+                        </span>
+                      )}
                     </td>
                     <td className="px-5 py-3 text-ink3">{employee.department ?? '—'}</td>
                     <td className="px-5 py-3">
@@ -418,6 +437,11 @@ export default function EmployeesPage() {
                     {!employee.faceEnrolled && employee.status === 'approved' && (
                       <p className="mt-1 text-label font-medium text-warn">
                         No photo — cannot check in
+                      </p>
+                    )}
+                    {isLocked(employee) && (
+                      <p className="mt-1 text-label font-medium text-warn">
+                        Locked — open View to unlock
                       </p>
                     )}
                   </div>
@@ -696,14 +720,58 @@ function AccessSection({
     }
   }
 
+  async function unlock() {
+    setBusy('unlock');
+    try {
+      const result = await authedFetch<{ message: string }>(
+        `/owner/employees/${employee.id}/unlock`,
+        { method: 'POST' },
+      );
+      alert.show({ tone: 'success', title: 'Unlocked', message: result.message });
+      onChanged();
+    } catch (err) {
+      alert.showError(err);
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const removed = employee.status === 'deleted';
   const inactive = employee.status === 'inactive';
+  const locked = isLocked(employee);
 
   return (
     <section className="space-y-3 border-t border-line pt-5">
       <h3 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
         Access
       </h3>
+
+      {/*
+        FIRST, because it is the reason this drawer was opened. "It says my account is
+        locked" is a phone call the owner gets with somebody waiting at the door, and the
+        lock otherwise lifts only on its own — up to an hour — or through Forgot password.
+        Unlocking keeps their password as it is: they just sign in again.
+      */}
+      {locked && employee.lockedUntil && (
+        <div className="space-y-2 border border-warn/40 bg-warn-soft/10 p-3">
+          <p role="status" className="tnum text-body text-ink">
+            Locked until {formatDateTime(employee.lockedUntil)} — too many wrong passwords.
+            Even the right one is refused until then.
+          </p>
+          <Button
+            className="w-full"
+            disabled={busy !== null}
+            disabledReason="Finishing the last change."
+            onClick={unlock}
+          >
+            {busy === 'unlock' ? 'Unlocking…' : 'Unlock now'}
+          </Button>
+          <p className="text-label text-ink3">
+            Their password stays the same. If you think somebody else was guessing it,
+            Deactivate instead and ask them to reset their password.
+          </p>
+        </div>
+      )}
 
       {removed ? (
         <>
