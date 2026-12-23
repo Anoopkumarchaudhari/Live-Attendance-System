@@ -4,7 +4,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SessionProvider, useSession } from '../src/session/SessionContext';
 import { UpdateProvider, useUpdate } from '../src/update/UpdateContext';
 import { UpdateRequired } from '../src/update/UpdateViews';
-import { Body, Button, Loading, Screen, Title } from '../src/ui/components';
+import { Body, Button, Screen, Title } from '../src/ui/components';
+import { Opening } from '../src/ui/Opening';
 
 export default function RootLayout() {
   return (
@@ -34,7 +35,7 @@ function RootNavigator() {
   // be used for anything, and saying so beats a string of refusals.
   if (update.state.kind === 'required') return <UpdateRequired />;
 
-  if (state.kind === 'loading') return <Loading />;
+  if (state.kind === 'loading') return <Opening />;
 
   if (state.kind === 'unreachable') {
     return (

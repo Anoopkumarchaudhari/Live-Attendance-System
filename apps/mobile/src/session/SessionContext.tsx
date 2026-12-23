@@ -53,6 +53,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setState({ kind: 'signedIn', user: result.me.user, offline: false });
     } catch (err) {
       if (endsSession(err)) {
+        // Ended by the server (VIS-015): automatic check-in stops too, as on Sign out.
+        void turnAutoOff().catch(() => undefined);
         setState({ kind: 'signedOut' });
       } else if (cached) {
         // No signal, or the server is having a bad moment: open with the account we
@@ -66,7 +68,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     // A refresh anywhere in the app that proves the session is over lands here.
-    session.onEnded(() => setState({ kind: 'signedOut' }));
+    session.onEnded(() => {
+      void turnAutoOff().catch(() => undefined);
+      setState({ kind: 'signedOut' });
+    });
     void restore();
     return () => session.onEnded(null);
   }, [restore]);

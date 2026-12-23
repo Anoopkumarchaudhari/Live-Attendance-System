@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { Modal, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, StyleSheet, Text, View } from 'react-native';
 import { LateReasonText } from '@liveattendance/shared';
 import { Banner, Body, Button, Field, Title } from './components';
 import { formatTime, formatWorkDate, localDateOf } from './format';
@@ -17,9 +17,10 @@ export function Sheet({
 }) {
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      {/* The sheet rises above the keyboard, so its reason box stays in sight. */}
+      <KeyboardAvoidingView behavior="padding" style={styles.backdrop}>
         <View style={styles.sheet}>{children}</View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -86,8 +87,8 @@ export function ReasonSheet({
         maxLength={500}
       />
       {shown ? <Banner tone="error">{shown}</Banner> : null}
-      <Button label={submitLabel} variant="checkin" tall busy={busy} onPress={submit} />
-      <Button label="Cancel" variant="secondary" onPress={onCancel} />
+      <Button label={submitLabel} tall busy={busy} onPress={submit} />
+      <Button label="Cancel" variant="neutral" onPress={onCancel} />
     </Sheet>
   );
 }
@@ -173,7 +174,7 @@ export function LeaveTimeSheet({
       />
       {error ? <Banner tone="error">{error}</Banner> : null}
       <Button label="Send to my manager" busy={busy} onPress={() => onSubmit(iso, note.trim())} />
-      <Button label="Cancel" variant="secondary" onPress={onCancel} />
+      <Button label="Cancel" variant="neutral" onPress={onCancel} />
     </Sheet>
   );
 }

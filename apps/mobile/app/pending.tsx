@@ -38,7 +38,7 @@ export default function Pending() {
         </Body>
         {note ? <Banner tone="info">{note}</Banner> : null}
         <Button label="Check again" onPress={() => void checkAgain()} busy={busy} />
-        <Button label="Sign out" variant="secondary" onPress={() => void signOut()} />
+        <Button label="Sign out" variant="danger" onPress={() => void signOut()} />
       </Card>
     </Screen>
   );

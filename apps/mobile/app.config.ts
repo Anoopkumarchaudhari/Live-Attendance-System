@@ -12,8 +12,8 @@ import type { ExpoConfig } from 'expo/config';
  *     UP. Android refuses to install a build whose code isn't higher than the
  *     installed one, which is what makes the in-app update (phase 2) safe.
  */
-const VERSION = '1.0.2';
-const VERSION_CODE = 3;
+const VERSION = '1.0.8';
+const VERSION_CODE = 9;
 
 /**
  * Fixed forever once the first .apk reaches staff. Android treats a different ID as a
@@ -32,11 +32,12 @@ const config: ExpoConfig = {
   // on white people already see on the installed website, with the eye inside Android's
   // adaptive-icon safe area, so no launcher shape (circle, squircle) cuts it. 512 px is
   // more than Android draws (432 px at most); the iPhone build will want a 1024 version.
-  icon: './assets/icon.png',
+  // The golden iris (1.0.5), drawn for the Golden look. icon.png is the old blue eye.
+  icon: './assets/icon-golden.png',
   android: {
     package: APP_ID,
     versionCode: VERSION_CODE,
-    adaptiveIcon: { foregroundImage: './assets/icon.png', backgroundColor: '#FFFFFF' },
+    adaptiveIcon: { foregroundImage: './assets/icon-golden.png', backgroundColor: '#140D03' },
     // Exactly what phase 1 uses. Each later phase adds its own permission here, with its
     // reason, so the install screen never asks for something the app doesn't do yet.
     permissions: [
@@ -74,21 +75,18 @@ const config: ExpoConfig = {
     'expo-router',
     'expo-secure-store',
     /*
-     * The website's two faces (apps/web/app/layout.tsx), built into the app so its
-     * headings and labels read the same as the website's. One file per weight: Android
-     * picks a custom font by file name and ignores fontWeight. Licence: assets/fonts/OFL.txt.
+     * Inter, the app's one face (the Golden look, 1.0.3): close to the iPhone's system
+     * face, with clear figures for times and money. One file per weight: Android picks a
+     * custom font by file name and ignores fontWeight. Licence: assets/fonts/OFL.txt.
      */
     [
       'expo-font',
       {
         fonts: [
-          './assets/fonts/Barlow_400Regular.ttf',
-          './assets/fonts/Barlow_500Medium.ttf',
-          './assets/fonts/Barlow_600SemiBold.ttf',
-          './assets/fonts/Barlow_700Bold.ttf',
-          './assets/fonts/BarlowCondensed_400Regular.ttf',
-          './assets/fonts/BarlowCondensed_600SemiBold.ttf',
-          './assets/fonts/BarlowCondensed_700Bold.ttf',
+          './assets/fonts/Inter_400Regular.ttf',
+          './assets/fonts/Inter_500Medium.ttf',
+          './assets/fonts/Inter_600SemiBold.ttf',
+          './assets/fonts/Inter_700Bold.ttf',
         ],
       },
     ],
@@ -121,6 +119,8 @@ const config: ExpoConfig = {
     './plugins/withLongPathCmake.js',
     // Phase 6: no R8 code shrinking. It broke WorkManager at start-up in the first build.
     './plugins/withoutCodeShrinking.js',
+    // The pre-start screen in bronze, so opening never flashes white.
+    './plugins/withBronzeStart.js',
   ],
   extra: {
     /*

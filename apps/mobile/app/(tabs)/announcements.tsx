@@ -4,7 +4,8 @@ import { api } from '../../src/api/client';
 import { messageOf } from '../../src/api/errors';
 import { useApiData } from '../../src/api/useApiData';
 import type { AnnouncementsResponse } from '../../src/notices/types';
-import { Banner, Body, Card, Loading, PageTitle, Screen } from '../../src/ui/components';
+import { Banner, Body, Card, Loading, Screen } from '../../src/ui/components';
+import { Icon } from '../../src/ui/icons';
 import { formatWorkDate } from '../../src/ui/format';
 import { colors, fonts, space } from '../../src/ui/theme';
 
@@ -32,9 +33,15 @@ export default function Announcements() {
   const items = list.data?.announcements ?? [];
   return (
     <Screen onRefresh={() => void list.reload()} refreshing={list.loading}>
-      <PageTitle>Notifications</PageTitle>
       {list.error ? <Banner tone="error">{messageOf(list.error)}</Banner> : null}
-      {list.data && items.length === 0 ? <Body muted>There are no notifications.</Body> : null}
+      {list.data && items.length === 0 ? (
+        <View style={styles.empty}>
+          <View style={styles.emptyIcon}>
+            <Icon name="bell" size={28} strokeWidth={2} color={colors.ink2} />
+          </View>
+          <Text style={styles.emptyText}>No notifications</Text>
+        </View>
+      ) : null}
       {items.map((item) => (
         <Card key={item.id}>
           <View style={styles.top}>
@@ -44,9 +51,9 @@ export default function Announcements() {
           </View>
           <Text style={styles.heading}>{item.title}</Text>
           <Body>{item.body}</Body>
-          <Body muted>
-            {item.writtenBy} · {formatWorkDate(item.startsOn)} to {formatWorkDate(item.endsOn)}
-          </Body>
+          <Text style={styles.meta}>
+            {item.writtenBy} · {formatWorkDate(item.startsOn)} – {formatWorkDate(item.endsOn)}
+          </Text>
         </Card>
       ))}
     </Screen>
@@ -54,9 +61,20 @@ export default function Announcements() {
 }
 
 const styles = StyleSheet.create({
+  empty: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', gap: space.md, paddingBottom: 80 },
+  emptyIcon: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: colors.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  emptyText: { fontFamily: fonts.bodySemi, fontSize: 17, color: colors.ink },
+  meta: { fontFamily: fonts.body, fontSize: 13, color: colors.ink2 },
   top: { flexDirection: 'row', gap: space.sm },
-  heading: { fontSize: 18, fontFamily: fonts.bodyBold, color: colors.ink },
+  heading: { fontSize: 17, fontFamily: fonts.bodyBold, color: colors.ink },
   urgent: { fontSize: 13, fontFamily: fonts.bodyBold, color: colors.absent, textTransform: 'uppercase' },
-  fresh: { fontSize: 13, fontFamily: fonts.bodyBold, color: colors.brand, textTransform: 'uppercase' },
+  fresh: { fontSize: 13, fontFamily: fonts.bodyBold, color: colors.brandInk, textTransform: 'uppercase' },
   ended: { fontSize: 13, fontFamily: fonts.bodyBold, color: colors.ink3, textTransform: 'uppercase' },
 });

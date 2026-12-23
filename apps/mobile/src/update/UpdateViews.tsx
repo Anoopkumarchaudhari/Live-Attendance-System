@@ -106,7 +106,7 @@ export function UpdateCard() {
           />
         </View>
         <View style={styles.grow}>
-          <Button label="Later" variant="secondary" disabled={downloading} onPress={() => void later()} />
+          <Button label="Later" variant="neutral" disabled={downloading} onPress={() => void later()} />
         </View>
       </View>
     </Card>

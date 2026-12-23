@@ -35,17 +35,22 @@ export function useLiveFix(active: boolean) {
       if (!active || !inFront) return;
       let alive = true;
       let watch: Location.LocationSubscription | null = null;
+      let state: FixProblem | undefined;
+
+      /** Denied, off, or fine: read again every few seconds, since Android tells nothing. */
+      const read = async (): Promise<FixProblem> => {
+        if (!(await Location.getForegroundPermissionsAsync()).granted) return 'denied';
+        return (await Location.hasServicesEnabledAsync()) ? null : 'off';
+      };
+
       void (async () => {
-        const permission = await Location.getForegroundPermissionsAsync();
-        if (!permission.granted) {
-          if (alive) setProblem('denied');
+        state = await read();
+        if (!alive) return;
+        setProblem(state);
+        if (state) {
+          setFix(null);
           return;
         }
-        if (!(await Location.hasServicesEnabledAsync())) {
-          if (alive) setProblem('off');
-          return;
-        }
-        if (alive) setProblem(null);
         const last = await Location.getLastKnownPositionAsync({ maxAge: 60_000 });
         if (last && alive) setFix(fixOf(last));
         const started = await Location.watchPositionAsync(
@@ -59,8 +64,28 @@ export function useLiveFix(active: boolean) {
       })().catch(() => {
         if (alive) setProblem('off');
       });
+
+      /*
+       * Location switched off (or the permission taken away) with Live open: the watch
+       * just goes quiet, and the last distance would stay on screen as if current.
+       * Android sends no event for the switch, so it is read the moment the quick
+       * settings panel closes (AppState 'focus', Android only) and every second as a
+       * fallback. Any change starts over: no position when off, a fresh watch when on.
+       */
+      const check = () => {
+        void read()
+          .then((next) => {
+            if (alive && state !== undefined && next !== state) setAttempt((n) => n + 1);
+          })
+          .catch(() => {});
+      };
+      const poll = setInterval(check, 1_000);
+      const panel = AppState.addEventListener('focus', check);
+
       return () => {
         alive = false;
+        clearInterval(poll);
+        panel.remove();
         watch?.remove();
       };
     }, [active, inFront, attempt]),

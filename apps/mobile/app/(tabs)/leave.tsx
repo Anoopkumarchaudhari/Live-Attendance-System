@@ -4,7 +4,7 @@ import { LeaveRequestCreate, type LeaveType } from '@liveattendance/shared';
 import { api } from '../../src/api/client';
 import { messageOf } from '../../src/api/errors';
 import { useApiData } from '../../src/api/useApiData';
-import { Banner, Body, Button, Card, Field, Loading, PageTitle, Screen } from '../../src/ui/components';
+import { Banner, Body, Button, Card, Field, Loading, Screen, Segmented } from '../../src/ui/components';
 import { RangeCalendar } from '../../src/ui/Calendar';
 import { formatWorkDate } from '../../src/ui/format';
 import { colors, fonts, radius, space } from '../../src/ui/theme';
@@ -30,16 +30,22 @@ interface HolidaysResponse {
 
 const TYPE_LABEL: Record<LeaveType, string> = { paid: 'Paid leave', unpaid: 'Unpaid leave', sick: 'Sick leave' };
 const STATUS: Record<LeaveRequest['status'], { label: string; color: string }> = {
-  pending: { label: 'Waiting for approval', color: colors.warn },
+  pending: { label: 'Waiting', color: colors.warn },
   approved: { label: 'Approved', color: colors.present },
   rejected: { label: 'Not approved', color: colors.absent },
 };
 
+const VIEWS = [
+  { key: 'apply', label: 'Apply' },
+  { key: 'requests', label: 'My requests' },
+] as const;
+
 export default function Leave() {
   const requests = useApiData<{ requests: LeaveRequest[] }>('/me/leave');
   const holidays = useApiData<HolidaysResponse>('/me/holidays');
-  const [applying, setApplying] = useState(false);
+  const [view, setView] = useState<'apply' | 'requests'>('apply');
   const [sent, setSent] = useState<string | null>(null);
+  const [form, setForm] = useState(0);
 
   const today = holidays.data?.today ?? new Date().toISOString().slice(0, 10);
   const holidayDays = useMemo(
@@ -56,73 +62,44 @@ export default function Leave() {
 
   return (
     <Screen onRefresh={refresh} refreshing={requests.loading}>
-      <PageTitle>Leave</PageTitle>
+      <Segmented options={VIEWS} value={view} onChange={setView} />
       {sent ? <Banner tone="success">{sent}</Banner> : null}
 
-      {applying ? (
+      {view === 'apply' ? (
         <ApplyForm
+          key={form}
           today={today}
           holidayDays={holidayDays}
-          onCancel={() => setApplying(false)}
           onSent={(text) => {
-            setApplying(false);
             setSent(text);
+            setForm((n) => n + 1);
+            setView('requests');
             void requests.reload();
           }}
         />
       ) : (
-        <Button
-          label="Apply for leave"
-          onPress={() => {
-            setSent(null);
-            setApplying(true);
-          }}
-        />
+        <>
+          {requests.error ? <Banner tone="error">{messageOf(requests.error)}</Banner> : null}
+          {requests.data && requests.data.requests.length === 0 ? <Body muted>No requests yet.</Body> : null}
+          {requests.data?.requests.length ? (
+            <View style={styles.list}>
+              {requests.data.requests.map((request, index) => (
+                <View key={request.id} style={[styles.request, index > 0 && styles.requestLine]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.heading}>{dateRange(request.fromDate, request.toDate)}</Text>
+                    <Text style={styles.sub}>
+                      {TYPE_LABEL[request.leaveType]} · {dayCount(request.fromDate, request.toDate)}
+                    </Text>
+                    {request.reason ? <Text style={styles.sub}>“{request.reason}”</Text> : null}
+                    {request.decisionNote ? <Text style={styles.sub}>{request.decisionNote}</Text> : null}
+                  </View>
+                  <Text style={[styles.status, { color: STATUS[request.status].color }]}>{STATUS[request.status].label}</Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </>
       )}
-
-      <Text style={styles.section}>My requests</Text>
-      {requests.error ? <Banner tone="error">{messageOf(requests.error)}</Banner> : null}
-      {requests.data && requests.data.requests.length === 0 ? (
-        <Body muted>You have not asked for leave yet.</Body>
-      ) : null}
-      {requests.data?.requests.map((request) => (
-        <Card key={request.id}>
-          <Text style={styles.heading}>{dateRange(request.fromDate, request.toDate)}</Text>
-          <Body>
-            {TYPE_LABEL[request.leaveType]} · {dayCount(request.fromDate, request.toDate)}
-          </Body>
-          <Text style={[styles.status, { color: STATUS[request.status].color }]}>
-            {STATUS[request.status].label}
-            {request.decidedBy && request.status !== 'pending' ? ` by ${request.decidedBy}` : ''}
-          </Text>
-          {request.reason ? <Body muted>Your reason: {request.reason}</Body> : null}
-          {request.decisionNote ? <Body muted>Note: {request.decisionNote}</Body> : null}
-        </Card>
-      ))}
-
-      <Text style={styles.section}>Holidays {holidays.data?.year ?? ''}</Text>
-      {holidays.error && !holidays.data ? (
-        <Banner tone="error">{messageOf(holidays.error)}</Banner>
-      ) : null}
-      {holidays.data && holidays.data.holidays.length === 0 ? (
-        <Body muted>No holidays have been added for this year.</Body>
-      ) : null}
-      {holidays.data?.holidays.length ? (
-        <Card>
-          {holidays.data.holidays.map((holiday) => {
-            const past = holiday.date < today;
-            return (
-              <View key={holiday.id} style={styles.holiday}>
-                <Text style={[styles.holidayDate, past && styles.past]}>{formatWorkDate(holiday.date)}</Text>
-                <Text style={[styles.holidayName, past && styles.past]}>
-                  {holiday.name}
-                  {holiday.isPaid ? '' : ' (unpaid)'}
-                </Text>
-              </View>
-            );
-          })}
-        </Card>
-      ) : null}
     </Screen>
   );
 }
@@ -130,12 +107,10 @@ export default function Leave() {
 function ApplyForm({
   today,
   holidayDays,
-  onCancel,
   onSent,
 }: {
   today: string;
   holidayDays: ReadonlySet<string>;
-  onCancel: () => void;
   onSent: (text: string) => void;
 }) {
   const [from, setFrom] = useState<string | null>(null);
@@ -146,7 +121,7 @@ function ApplyForm({
   const [error, setError] = useState<string | null>(null);
 
   async function submit() {
-    if (!from) return setError('Tap the first day of your leave on the calendar.');
+    if (!from) return setError('Choose the days.');
     if (!type) return setError('Choose the kind of leave.');
     // The server's own rules, checked first so a mistake is explained here.
     const parsed = LeaveRequestCreate.safeParse({
@@ -161,9 +136,7 @@ function ApplyForm({
     setError(null);
     try {
       await api('/me/leave', { method: 'POST', body: parsed.data });
-      onSent(
-        `Sent for ${dateRange(parsed.data.fromDate, parsed.data.toDate)}. Your manager will approve it or say no.`,
-      );
+      onSent(`Sent · ${dateRange(parsed.data.fromDate, parsed.data.toDate)}`);
     } catch (err) {
       setError(messageOf(err));
     } finally {
@@ -172,9 +145,8 @@ function ApplyForm({
   }
 
   return (
-    <Card>
-      <Text style={styles.heading}>Apply for leave</Text>
-      <Body muted>Tap the first day, then the last day. For one day, tap it once.</Body>
+    <>
+      <Card>
       <RangeCalendar
         from={from}
         to={to}
@@ -185,10 +157,12 @@ function ApplyForm({
           setTo(nextTo);
         }}
       />
+      </Card>
       {from ? (
-        <Body>
-          {dateRange(from, to ?? from)} · {dayCount(from, to ?? from)}
-        </Body>
+        <View style={styles.picked}>
+          <Text style={styles.sub}>{dateRange(from, to ?? from)}</Text>
+          <Text style={styles.heading}>{dayCount(from, to ?? from)}</Text>
+        </View>
       ) : null}
 
       <View style={styles.chips}>
@@ -206,17 +180,15 @@ function ApplyForm({
       </View>
 
       <Field
-        label="Reason (optional)"
+        label="Reason"
         value={reason}
         onChangeText={setReason}
-        placeholder="For example: family function"
         multiline
         maxLength={500}
       />
       {error ? <Banner tone="error">{error}</Banner> : null}
       <Button label="Send request" busy={busy} onPress={() => void submit()} />
-      <Button label="Cancel" variant="secondary" onPress={onCancel} />
-    </Card>
+    </>
   );
 }
 
@@ -231,13 +203,19 @@ function dayCount(from: string, to: string): string {
 }
 
 const styles = StyleSheet.create({
-  section: { fontSize: 18, fontFamily: fonts.bodyBold, color: colors.ink, marginTop: space.sm },
-  heading: { fontSize: 18, fontFamily: fonts.bodyBold, color: colors.ink },
-  status: { fontSize: 16, fontFamily: fonts.bodyBold },
-  holiday: { flexDirection: 'row', gap: space.md },
-  holidayDate: { width: 110, fontFamily: fonts.body, fontSize: 16, color: colors.ink2 },
-  holidayName: { flex: 1, fontSize: 16, color: colors.ink, fontFamily: fonts.bodySemi },
-  past: { color: colors.ink3, fontFamily: fonts.body },
+  list: {
+    backgroundColor: colors.surface,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.cardLine,
+    overflow: 'hidden',
+  },
+  request: { flexDirection: 'row', alignItems: 'flex-start', gap: space.md, paddingHorizontal: 14, paddingVertical: 10 },
+  requestLine: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.cardLine },
+  heading: { fontSize: 15, lineHeight: 20, fontFamily: fonts.bodySemi, color: colors.ink },
+  sub: { fontSize: 13, lineHeight: 18, fontFamily: fonts.body, color: colors.ink2 },
+  status: { fontSize: 13, fontFamily: fonts.bodySemi },
+  picked: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 4 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm },
   chip: {
     minHeight: 44,
@@ -249,6 +227,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
   },
   chipOn: { backgroundColor: colors.brand, borderColor: colors.brand },
-  chipText: { fontSize: 16, color: colors.ink, fontFamily: fonts.bodySemi },
-  chipTextOn: { color: colors.onFill },
+  chipText: { fontSize: 15, color: colors.ink, fontFamily: fonts.bodySemi },
+  chipTextOn: { color: colors.onBrand },
 });

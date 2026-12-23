@@ -56,6 +56,8 @@ interface RequestInit {
   body?: unknown;
 }
 
+const REQUEST_TIMEOUT_MS = 20_000;
+
 /** One request, no retry. Throws ApiError for every failure, including no signal. */
 async function send<T>(path: string, init: RequestInit, token: string | null): Promise<T> {
   const headers: Record<string, string> = {
@@ -69,25 +71,34 @@ async function send<T>(path: string, init: RequestInit, token: string | null): P
   if (token) headers.Authorization = `Bearer ${token}`;
   if (deviceToken) headers[NATIVE_DEVICE_HEADER] = deviceToken;
 
+  // No answer in 20 s counts as no signal (VIS-003). Without it a Wi-Fi with no internet
+  // behind it (an office login page) never answers, and a punch or the queue waits forever.
+  // A punch cut off this way stays on the phone and is sent again with the same id.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let response: Response;
+  let text: string;
   try {
     response = await fetch(`${API_URL}${path}`, {
       method: init.method ?? 'GET',
       headers,
+      signal: controller.signal,
       ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
     });
+    text = await response.text();
   } catch {
     throw new ApiError(
       0,
       'NETWORK_UNREACHABLE',
       'Could not reach the server. Check your internet connection and try again.',
     );
+  } finally {
+    clearTimeout(timer);
   }
 
   const minimum = Number(response.headers.get(MIN_VERSION_HEADER) ?? '');
   if (Number.isInteger(minimum) && minimum > 0) minimumSeen?.(minimum);
 
-  const text = await response.text();
   let payload: unknown = {};
   let parsed = true;
   if (text) {

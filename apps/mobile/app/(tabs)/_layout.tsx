@@ -36,6 +36,7 @@ export default function TabsLayout() {
             <Tabs.Screen name="leave" options={{ title: 'Leave' }} />
             <Tabs.Screen name="profile" options={{ title: 'Profile' }} />
             <Tabs.Screen name="auto-checkin" options={{ title: 'Automatic check-in' }} />
+            <Tabs.Screen name="password" options={{ title: 'Reset password' }} />
           </Tabs>
         </View>
       </InShell.Provider>

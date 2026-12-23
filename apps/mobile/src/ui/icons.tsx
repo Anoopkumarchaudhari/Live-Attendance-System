@@ -22,7 +22,11 @@ export type IconName =
   | 'update'
   | 'signout'
   | 'chevronLeft'
-  | 'chevronRight';
+  | 'chevronRight'
+  | 'download'
+  | 'check'
+  | 'info'
+  | 'alert';
 
 export function Icon({
   name,
@@ -181,5 +185,28 @@ function shape(name: IconName, s: Stroke, color: string) {
       return <Path d="M12.5 4.5L7 10l5.5 5.5" {...s} />;
     case 'chevronRight':
       return <Path d="M7.5 4.5L13 10l-5.5 5.5" {...s} />;
+    case 'download':
+      return <Path d="M10 3v9.5M6 8.5l4 4 4-4M3.5 16.5h13" {...s} />;
+    case 'check':
+      return (
+        <>
+          <Circle cx="10" cy="10" r="7.5" {...s} />
+          <Path d="M6.8 10.2l2.2 2.2 4.2-4.6" {...s} />
+        </>
+      );
+    case 'info':
+      return (
+        <>
+          <Circle cx="10" cy="10" r="7.5" {...s} />
+          <Path d="M10 13.5V9.5M10 6.5h.01" {...s} />
+        </>
+      );
+    case 'alert':
+      return (
+        <>
+          <Path d="M8.6 3.4 2 15a1.6 1.6 0 0 0 1.4 2.4h13.2A1.6 1.6 0 0 0 18 15L11.4 3.4a1.6 1.6 0 0 0-2.8 0z" {...s} />
+          <Path d="M10 8v3.5M10 14.3h.01" {...s} />
+        </>
+      );
   }
 }

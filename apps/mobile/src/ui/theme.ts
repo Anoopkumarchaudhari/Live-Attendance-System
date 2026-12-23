@@ -1,51 +1,70 @@
 /**
- * The website's light palette and type (apps/web/app/globals.css, apps/web/app/layout.tsx),
- * so a person moving between the website and the app sees the same colours, the same
- * faces and the same meaning. The contrast ratios in globals.css were measured for text,
- * so the text colours here are only the ones it marks as text-safe.
+ * THE GOLDEN LOOK (1.0.3): a dark bronze header and tab bar, a cream page, ivory cards,
+ * and gold saved for the actions that matter (Check out, the Live disc, the main button).
+ * Every text colour here was checked at 4.5:1 or better against the surface it sits on
+ * (the canvas, a card, or its own fill); the figures are beside the ones that were tight.
+ * Text on a gold or `brand` fill is `onBrand` (dark), never white: white on gold is 2.2:1.
  */
 export const colors = {
-  /** The page under the cards, below the navy header (the website's `ground`). */
-  canvas: '#F2F2F3',
-  /** A card. */
-  surface: '#ECEFF2',
-  /** The lightest thing on the page: an inert punch tile, a field. */
-  raised: '#FFFFFF',
-  line: '#AEB8C1',
-  /** A card's own edge, lighter than `line` (the website's line at 60%). */
-  cardLine: '#C6CED5',
-  hairline: '#D6D7D8',
-  ink: '#16191C',
-  ink2: '#40484D',
-  ink3: '#626B70',
-  brand: '#3D6FA5',
-  /** Brand-coloured TEXT: card titles, links. */
-  brandInk: '#2F5C8A',
-  brandWash: '#D7E2EF',
-  checkin: '#24406E',
-  checkout: '#6E2F2C',
-  /** The leave button's red (the website's fill-danger). */
-  danger: '#B2544F',
-  present: '#35765B',
-  presentSoft: '#459A76',
-  absent: '#A83226',
+  /*
+   * CREAM, NEVER WHITE: every surface is a shade of one cream, darkest at the page.
+   * Each text colour below was checked at 4.5:1 on all three (cream_check, 1.0.4).
+   */
+  /** The page under the cards (cream 300). */
+  canvas: '#F8EFD9',
+  /** A card (cream 200). */
+  surface: '#FDF6E6',
+  /** The lightest thing on the page: a field (cream 100). */
+  raised: '#FFF9EC',
+  /** A control's edge (a field, a month button): 3:1 or more on every cream, as a control needs. */
+  line: '#9E8750',
+  /** A card's own edge. */
+  cardLine: '#EADCB2',
+  hairline: '#EFE3C2',
+  ink: '#22190A',
+  /** 7.9:1 on the canvas. */
+  ink2: '#5C4A22',
+  /** Small grey lines: 6.5:1 on the canvas. */
+  ink3: '#6A5628',
+  /** Gold: the main action's fill, the Live disc, progress. Text on it is `onBrand`. */
+  brand: '#D4A72C',
+  onBrand: '#1F1708',
+  /** Gold-coloured TEXT: card titles, links (5.8:1 on the canvas). */
+  brandInk: '#7D5B0C',
+  brandWash: '#F3E6BF',
+  /** The Check in tile (bronze, white text) and the Check out tile (gold, dark text). */
+  checkin: '#1F1708',
+  checkout: '#D4A72C',
+  /** A punch tile that can't be pressed now: plainly not a button. */
+  inert: '#F3EAD2',
+  /** The leave button's and sign-out's red. */
+  danger: '#A8241C',
+  present: '#2F6B2F',
+  presentSoft: '#4A8A3A',
+  absent: '#A8241C',
   absentSoft: '#C4453A',
-  warn: '#7E672D',
-  warnSoft: '#C0A050',
-  half: '#765D1E',
-  halfSoft: '#D9C487',
-  leave: '#8F3F3B',
-  leaveSoft: '#B2544F',
-  holiday: '#6F62A0',
-  weekoff: '#98A3AA',
-  onFill: '#FFFFFF',
-  /** The header and the tab bar. */
-  nav: '#050E25',
-  navMuted: '#9AA3C0',
-  navIdle: '#8A92B8',
+  warn: '#6B4E08',
+  warnSoft: '#C9A227',
+  half: '#8F4106',
+  halfSoft: '#D9893F',
+  /** Leave has its own hue (blue), so it can't be mistaken for Absent. */
+  leave: '#1F5F8B',
+  leaveSoft: '#4A8BB8',
+  holiday: '#6A4C9C',
+  weekoff: '#A89668',
+  /** Text on a dark fill (the bronze tile, a status letter, a badge): cream, 4.5:1 or more on each. */
+  onFill: '#FFF6E0',
+  /** The header and the tab bar (dark bronze). */
+  nav: '#1F1708',
+  navText: '#FBF3DC',
+  navMuted: '#CDB98A',
+  /** An idle tab (7.3:1); the current tab is the lighter `navActive` (11.2:1). */
+  navIdle: '#B8A57A',
+  navActive: '#F1C94F',
+  navLine: '#3D2F12',
   /** The raised Live disc in the tab bar. */
-  accent: '#5980A6',
-  accentDeep: '#4A6C8E',
+  accent: '#D4A72C',
+  accentDeep: '#B8901F',
   badge: '#C0392B',
 } as const;
 
@@ -58,19 +77,20 @@ export function alpha(hex: string, amount: number): string {
 }
 
 /**
- * The faces, built into the app by expo-font (app.config.ts). Android chooses a custom
- * font by its file name and ignores fontWeight, so each weight is its own family.
+ * Inter, built into the app by expo-font (app.config.ts). Android chooses a custom font
+ * by its file name and ignores fontWeight, so each weight is its own family. The display
+ * names stay so screens keep their meaning: a display heading is Inter at a heavier weight.
  */
 export const fonts = {
-  body: 'Barlow_400Regular',
-  bodyMedium: 'Barlow_500Medium',
-  bodySemi: 'Barlow_600SemiBold',
-  bodyBold: 'Barlow_700Bold',
-  display: 'BarlowCondensed_400Regular',
-  displaySemi: 'BarlowCondensed_600SemiBold',
-  displayBold: 'BarlowCondensed_700Bold',
-  /** The website's small uppercase labels ("WORKING DAYS") are set in a mono face. */
-  mono: 'monospace',
+  body: 'Inter_400Regular',
+  bodyMedium: 'Inter_500Medium',
+  bodySemi: 'Inter_600SemiBold',
+  bodyBold: 'Inter_700Bold',
+  display: 'Inter_600SemiBold',
+  displaySemi: 'Inter_600SemiBold',
+  displayBold: 'Inter_700Bold',
+  /** Small labels ("WORKING DAYS"): Inter medium, upper case and tracked, not monospace. */
+  mono: 'Inter_500Medium',
 } as const;
 
 export const space = { xs: 4, sm: 8, md: 12, lg: 16, xl: 24, xxl: 32 } as const;

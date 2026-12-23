@@ -17,3 +17,4 @@ export * from './schemas/letters.js';
 export * from './schemas/subscriptions.js';
 export * from './schemas/appReleases.js';
 export * from './schemas/officeWifi.js';
+export * from './payslip.js';

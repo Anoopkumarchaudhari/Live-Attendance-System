@@ -1,0 +1,86 @@
+pair                                                                   fg        bg        size         ratio  AA-normal AA-large
+ink text on canvas                                                     #16191C   #F2F2F3   body         15.77  PASS      PASS
+ink2 text on canvas                                                    #40484D   #F2F2F3   body          8.33  PASS      PASS
+ink3 text on canvas                                                    #626B70   #F2F2F3   body          4.87  PASS      PASS
+brandInk text on canvas                                                #2F5C8A   #F2F2F3   body          6.22  PASS      PASS
+brand text on canvas                                                   #3D6FA5   #F2F2F3   body          4.67  PASS      PASS
+ink text on surface                                                    #16191C   #ECEFF2   body         15.29  PASS      PASS
+ink2 text on surface                                                   #40484D   #ECEFF2   body          8.08  PASS      PASS
+ink3 text on surface                                                   #626B70   #ECEFF2   body          4.72  PASS      PASS
+brandInk text on surface                                               #2F5C8A   #ECEFF2   body          6.03  PASS      PASS
+brand text on surface                                                  #3D6FA5   #ECEFF2   body          4.53  PASS      PASS
+ink text on raised                                                     #16191C   #FFFFFF   body         17.65  PASS      PASS
+ink2 text on raised                                                    #40484D   #FFFFFF   body          9.32  PASS      PASS
+ink3 text on raised                                                    #626B70   #FFFFFF   body          5.45  PASS      PASS
+brandInk text on raised                                                #2F5C8A   #FFFFFF   body          6.96  PASS      PASS
+brand text on raised                                                   #3D6FA5   #FFFFFF   body          5.23  PASS      PASS
+present status text on surface                                         #35765B   #ECEFF2   body/caption  4.67  PASS      PASS
+warn status text on surface                                            #7E672D   #ECEFF2   body/caption  4.71  PASS      PASS
+absent status text on surface                                          #A83226   #ECEFF2   body/caption  5.78  PASS      PASS
+half status text on surface                                            #765D1E   #ECEFF2   body/caption  5.42  PASS      PASS
+holiday status text on surface                                         #6F62A0   #ECEFF2   body/caption  4.63  PASS      PASS
+leave status text on surface                                           #8F3F3B   #ECEFF2   body/caption  6.18  PASS      PASS
+absent Sunday header (13sp) on surface                                 #A83226   #ECEFF2   13sp          5.78  PASS      PASS
+white label on brand                                                   #FFFFFF   #3D6FA5   button/label  5.23  PASS      PASS
+white label on checkin                                                 #FFFFFF   #24406E   button/label 10.33  PASS      PASS
+white label on checkout                                                #FFFFFF   #6E2F2C   button/label  9.97  PASS      PASS
+white label on danger                                                  #FFFFFF   #B2544F   button/label  4.91  PASS      PASS
+white label on present                                                 #FFFFFF   #35765B   button/label  5.39  PASS      PASS
+white label on badge                                                   #FFFFFF   #C0392B   button/label  5.44  PASS      PASS
+white label on accent                                                  #FFFFFF   #5980A6   button/label  4.15  FAIL      PASS
+white "Live" 10sp on disc shine (accent + 16% white)                   #FFFFFF   #7494B4   10sp          3.16  FAIL      PASS
+onFill on nav                                                          #FFFFFF   #050E25   header/tab   19.16  PASS      PASS
+navMuted on nav                                                        #9AA3C0   #050E25   header/tab    7.64  PASS      PASS
+navIdle on nav                                                         #8A92B8   #050E25   header/tab    6.28  PASS      PASS
+Banner error text on wash over canvas                                  #A83226   #ECDAD9   16sp          4.95  PASS      PASS
+Banner error text on wash over surface                                 #A83226   #E6D7D8   16sp          4.79  PASS      PASS
+Banner success text on wash over canvas                                #35765B   #DAE6E2   16sp          4.21  FAIL      PASS
+Banner success text on wash over surface                               #35765B   #D5E3E1   16sp          4.08  FAIL      PASS
+Banner info text on wash over canvas                                   #2F5C8A   #D9E0E8   16sp          5.23  PASS      PASS
+Banner info text on wash over surface                                  #2F5C8A   #D4DDE7   16sp          5.07  PASS      PASS
+Banner warn text on wash over canvas                                   #7E672D   #EBE7DC   16sp          4.40  FAIL      PASS
+Banner warn text on wash over surface                                  #7E672D   #E6E4DB   16sp          4.27  FAIL      PASS
+StatusChip present 14sp                                                #35765B   #D1E1DE   14sp          3.99  FAIL      PASS
+StatusChip half_day 14sp                                               #765D1E   #E9E8E1   14sp          5.10  PASS      PASS
+StatusChip absent 14sp                                                 #A83226   #E6D4D5   14sp          4.68  PASS      PASS
+StatusChip leave 14sp                                                  #8F3F3B   #E3D6D8   14sp          5.06  PASS      PASS
+StatusChip weekend 14sp                                                #40484D   #DFE3E6   14sp          7.22  PASS      PASS
+StatusChip holiday 14sp                                                #6F62A0   #D8D8E5   14sp          3.78  FAIL      PASS
+Cal cell number (12sp) present                                         #16191C   #C2DAD3   12sp         11.99  PASS      PASS
+Cal badge letter (9.3sp) present: surface on present                   #ECEFF2   #35765B   9.3sp         4.67  PASS      PASS
+Cal "Late" (9sp) warn on present cell                                  #7E672D   #C2DAD3   9sp           3.69  FAIL      PASS
+Cal cell number (12sp) half_day                                        #16191C   #E7E4D7   12sp         13.85  PASS      PASS
+Cal badge letter (9.3sp) half_day: surface on half                     #ECEFF2   #765D1E   9.3sp         5.42  PASS      PASS
+Cal "Late" (9sp) warn on half_day cell                                 #7E672D   #E7E4D7   9sp           4.26  FAIL      PASS
+Cal cell number (12sp) absent                                          #16191C   #E2C4C4   12sp         10.86  PASS      PASS
+Cal badge letter (9.3sp) absent: surface on absent                     #ECEFF2   #A83226   9.3sp         5.78  PASS      PASS
+Cal "Late" (9sp) warn on absent cell                                   #7E672D   #E2C4C4   9sp           3.34  FAIL      PASS
+Cal cell number (12sp) leave                                           #16191C   #DEC8C9   12sp         11.10  PASS      PASS
+Cal badge letter (9.3sp) leave: surface on leave                       #ECEFF2   #8F3F3B   9.3sp         6.18  PASS      PASS
+Cal "Late" (9sp) warn on leave cell                                    #7E672D   #DEC8C9   9sp           3.42  FAIL      PASS
+Cal cell number (12sp) holiday                                         #16191C   #CDCCDD   12sp         11.16  PASS      PASS
+Cal badge letter (9.3sp) holiday: surface on holiday                   #ECEFF2   #6F62A0   9.3sp         4.63  PASS      PASS
+Cal "Late" (9sp) warn on holiday cell                                  #7E672D   #CDCCDD   9sp           3.44  FAIL      PASS
+Cal badge weekend letter ink2 on line@40% over raised                  #40484D   #DFE3E6   9.3sp         7.22  PASS      PASS
+RangeCal holiday day (absent) on card surface                          #A83226   #ECEFF2   16sp          5.78  PASS      PASS
+RangeCal chosen day ink on #DCE7F3                                     #16191C   #DCE7F3   16sp         14.09  PASS      PASS
+RangeCal edge white on brand                                           #FFFFFF   #3D6FA5   16sp          5.23  PASS      PASS
+Disabled primary Button: label @50% on fill @50% (over surface)        #F6F7F8   #94AFCC   16sp          2.11  FAIL      FAIL
+Disabled primary Button over canvas (e.g. Sign in)                     #F8F8F9   #98B0CC   18sp          2.10  FAIL      FAIL
+Holidays past item Small ink3 @55% on surface                          #A0A6AA   #ECEFF2   14sp          2.13  FAIL      FAIL
+Holidays past item name half @55% on surface                           #AB9F7D   #ECEFF2   19sp          2.28  FAIL      FAIL
+Disabled PunchTile label ink3 on raised                                #626B70   #FFFFFF   17sp          5.45  PASS      PASS
+NON-TEXT input border line on raised                                   #AEB8C1   #FFFFFF   UI            2.01  FAIL      FAIL
+NON-TEXT card edge cardLine on canvas                                  #C6CED5   #F2F2F3   UI            1.42  FAIL      FAIL
+NON-TEXT surface card vs canvas page                                   #ECEFF2   #F2F2F3   UI            1.03  FAIL      FAIL
+NON-TEXT update progress track canvas on surface                       #F2F2F3   #ECEFF2   UI            1.03  FAIL      FAIL
+NON-TEXT progress fill brand on canvas track                           #3D6FA5   #F2F2F3   UI            4.67  PASS      PASS
+NON-TEXT dash progress fill presentSoft on line@40%                    #459A76   #D3D9DE   UI            2.40  FAIL      FAIL
+NON-TEXT warnSoft dot on surface                                       #C0A050   #ECEFF2   UI            2.17  FAIL      FAIL
+NON-TEXT ring Half (warnSoft) on surface                               #C0A050   #ECEFF2   UI            2.17  FAIL      FAIL
+NON-TEXT ring Present (presentSoft) on surface                         #459A76   #ECEFF2   UI            2.96  FAIL      FAIL
+NON-TEXT secondary button ring line on surface                         #AEB8C1   #ECEFF2   UI            1.75  FAIL      FAIL
+NON-TEXT tab idle icon navIdle on nav                                  #8A92B8   #050E25   UI            6.28  PASS      PASS
+NON-TEXT inert PunchTile icon (checkin@45% on raised)                  #9CA9BE   #FFFFFF   UI            2.38  FAIL      FAIL
+absentSoft vs leaveSoft (ring / calendar wash)                         #C4453A   #B2544F   adjacent      1.00  FAIL      FAIL
+absent ink vs leave ink (badges)                                       #A83226   #8F3F3B   adjacent      1.07  FAIL      FAIL

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AppState, Linking, Platform, StyleSheet, Text, View } from 'react-native';
+import { AppState, Linking, Platform, StyleSheet, Switch, Text, View } from 'react-native';
 import * as IntentLauncher from 'expo-intent-launcher';
 import { messageOf } from '../../src/api/errors';
 import { useApiData } from '../../src/api/useApiData';
@@ -13,7 +13,7 @@ import {
 } from '../../src/auto/setup';
 import { punchMode, type MyRules } from '../../src/punch/today';
 import { useUser } from '../../src/session/SessionContext';
-import { Banner, Body, Button, Card, Loading, PageTitle, Screen } from '../../src/ui/components';
+import { Banner, Group, ListRow, Loading, Screen, Section, Small } from '../../src/ui/components';
 import { colors, fonts, space } from '../../src/ui/theme';
 
 /**
@@ -64,7 +64,7 @@ export default function AutoCheckInSetup() {
     setBusy(true);
     const granted = await askForNotifications();
     if (!granted) {
-      setNote({ tone: 'info', text: 'Notifications are off. You can turn them on later in the phone settings for Vision.' });
+      setNote({ tone: 'info', text: 'Notifications are off' });
     }
     await refreshStatus();
     setBusy(false);
@@ -78,8 +78,8 @@ export default function AutoCheckInSetup() {
       const done = await turnAutoOn(user.id, rules.data);
       setNote(
         done
-          ? { tone: 'success', text: 'Automatic check-in is on. When you arrive at work, Vision checks you in and tells you.' }
-          : { tone: 'error', text: 'Allow location "all the time" first (step 1).' },
+          ? { tone: 'success', text: 'Automatic check-in is on' }
+          : { tone: 'error', text: 'Allow location all the time first' },
       );
     } catch (err) {
       setNote({ tone: 'error', text: messageOf(err) });
@@ -92,177 +92,114 @@ export default function AutoCheckInSetup() {
   async function switchOff() {
     setBusy(true);
     await turnAutoOff();
-    setNote({ tone: 'info', text: 'Automatic check-in is off. Check in with the button on Today.' });
+    setNote({ tone: 'info', text: 'Automatic check-in is off' });
     await refreshStatus();
     setBusy(false);
   }
 
+  const location = status.backgroundLocation
+    ? { value: 'Allowed', color: colors.present }
+    : { value: 'Allow', color: colors.brandInk };
+  const notifications = status.notifications
+    ? { value: 'Allowed', color: colors.present }
+    : { value: 'Allow', color: colors.brandInk };
+
   return (
     <Screen>
-      <PageTitle>Automatic check-in</PageTitle>
-      <Body>
-        When you arrive at work on a working day, Vision checks you in by itself, even with the
-        app closed, and tells you with a notification. You still check out yourself.
-      </Body>
-      <Body muted>
-        Vision looks at your location only when you arrive near the office. It does not track
-        where you go.
-      </Body>
-
       {rules.error && !rules.data ? <Banner tone="error">{messageOf(rules.error)}</Banner> : null}
-      {rules.data && !allowed ? (
-        <Banner tone="info">
-          {rules.data.wifiPunch
-            ? 'Your company records your attendance another way, so automatic check-in is not available.'
-            : 'Your company has not turned on automatic check-in. Only your employer can turn it on.'}
-        </Banner>
-      ) : null}
+      {rules.data && !allowed ? <Banner tone="info">Not available for your company</Banner> : null}
 
       {allowed ? (
         <>
-          <Step
-            n={1}
-            title='Location: "Allow all the time"'
-            done={status.backgroundLocation}
-            text={
-              Platform.OS === 'android'
-                ? 'Tap the button. On the page that opens, tap Location, then choose "Allow all the time".'
-                : 'Tap the button, then choose "Change to Always Allow".'
-            }
-          >
-            {locationBlocked ? (
-              <Button label="Open settings" onPress={() => void Linking.openSettings()} />
-            ) : (
-              <Button label="Allow location" busy={busy} onPress={() => void allowLocation()} />
-            )}
-          </Step>
-
-          <Step
-            n={2}
-            title="Notifications"
-            done={status.notifications}
-            text='So Vision can tell you "Checked in at 9:02" and remind you to check out.'
-          >
-            <Button label="Allow notifications" variant="secondary" busy={busy} onPress={() => void allowNotifications()} />
-          </Step>
-
-          {Platform.OS === 'android' ? <BatteryStep /> : null}
-
+          <View style={styles.toggle}>
+            <Text style={styles.toggleLabel}>Automatic check-in</Text>
+            <Switch
+              accessibilityLabel="Automatic check-in"
+              value={status.on}
+              disabled={busy || (!status.on && !status.backgroundLocation)}
+              onValueChange={(on) => void (on ? switchOn() : switchOff())}
+              trackColor={{ false: colors.line, true: colors.brand }}
+              thumbColor={colors.raised}
+            />
+          </View>
           {note ? <Banner tone={note.tone}>{note.text}</Banner> : null}
 
-          {status.on ? (
-            <>
-              <Banner tone="success">Automatic check-in is on for you on this phone.</Banner>
-              <Button label="Turn off automatic check-in" variant="secondary" busy={busy} onPress={() => void switchOff()} />
-            </>
-          ) : (
-            <Button
-              label="Turn on automatic check-in"
-              variant="checkin"
-              tall
-              busy={busy}
-              disabled={!status.backgroundLocation}
-              onPress={() => void switchOn()}
+          <Section>Needed</Section>
+          <Group>
+            <ListRow
+              label="Location · all the time"
+              value={location.value}
+              valueColor={location.color}
+              // Once allowed, only the system can take it back: open the app's settings page.
+              onPress={() =>
+                void (status.backgroundLocation || locationBlocked ? Linking.openSettings() : allowLocation())
+              }
             />
-          )}
+            <ListRow
+              label="Notifications"
+              value={notifications.value}
+              valueColor={notifications.color}
+              last={Platform.OS !== 'android'}
+              onPress={() => void (status.notifications ? Linking.openSettings() : allowNotifications())}
+            />
+            {Platform.OS === 'android' ? <BatteryRow /> : null}
+          </Group>
+          {Platform.OS === 'android' ? <Small>{batteryTip()}</Small> : null}
         </>
       ) : null}
     </Screen>
   );
 }
 
-function Step({
-  n,
-  title,
-  text,
-  done,
-  children,
-}: {
-  n: number;
-  title: string;
-  text: string;
-  done: boolean;
-  children?: React.ReactNode;
-}) {
-  return (
-    <Card>
-      <View style={styles.stepHead}>
-        <Text style={[styles.badge, done && styles.badgeDone]}>{done ? '✓' : String(n)}</Text>
-        <Text style={styles.stepTitle}>{title}</Text>
-      </View>
-      {done ? <Body muted>Done.</Body> : <Body>{text}</Body>}
-      {done ? null : children}
-    </Card>
-  );
+function maker(): string {
+  const constants = Platform.constants as { Manufacturer?: string; Brand?: string };
+  return `${constants.Manufacturer ?? ''} ${constants.Brand ?? ''}`.toLowerCase();
+}
+
+/** Each maker hides the switch somewhere else, so the line names the maker's own words. */
+function batteryTip(): string {
+  const m = maker();
+  if (/xiaomi|redmi|poco/.test(m)) return 'Battery: Autostart on, Battery saver "No restrictions"';
+  if (/vivo|iqoo/.test(m)) return 'Battery: "High background power consumption" and Auto-start on';
+  if (/oppo|realme|oneplus/.test(m)) return 'Battery: allow background running and Auto launch';
+  if (/samsung/.test(m)) return 'Battery: "Unrestricted", not in "Sleeping apps"';
+  return 'Battery: "Unrestricted" or "Don\'t optimise"';
 }
 
 /**
- * The step the app cannot check. Each maker hides the switch somewhere else, so the
- * sentence names the maker's own words, and the button opens the nearest page Android
- * offers. Xiaomi's Autostart page has its own address, tried first.
+ * The permission the app cannot check. Xiaomi's Autostart page has its own address, tried
+ * first; otherwise the nearest page Android offers.
  */
-function BatteryStep() {
-  const constants = Platform.constants as { Manufacturer?: string; Brand?: string };
-  const maker = `${constants.Manufacturer ?? ''} ${constants.Brand ?? ''}`.toLowerCase();
-  const xiaomi = /xiaomi|redmi|poco/.test(maker);
-  const tip = xiaomi
-    ? 'On Xiaomi, Redmi and POCO phones: turn on Autostart for Vision, and set Battery saver to "No restrictions".'
-    : /vivo|iqoo/.test(maker)
-      ? 'On Vivo phones: in Battery, allow Vision "High background power consumption", and turn on Auto-start.'
-      : /oppo|realme|oneplus/.test(maker)
-        ? 'On Oppo, Realme and OnePlus phones: in Battery, allow Vision to run in the background, and turn on Auto launch.'
-        : /samsung/.test(maker)
-          ? 'On Samsung phones: in Battery, set Vision to "Unrestricted", and make sure it is not in "Sleeping apps".'
-          : 'In Battery settings, set Vision to "Unrestricted" or "Don\'t optimise".';
-
-  async function openAutostart() {
+function BatteryRow() {
+  async function open() {
     try {
-      await IntentLauncher.startActivityAsync('android.intent.action.MAIN', {
-        packageName: 'com.miui.securitycenter',
-        className: 'com.miui.permcenter.autostart.AutoStartManagementActivity',
-      });
+      if (/xiaomi|redmi|poco/.test(maker())) {
+        await IntentLauncher.startActivityAsync('android.intent.action.MAIN', {
+          packageName: 'com.miui.securitycenter',
+          className: 'com.miui.permcenter.autostart.AutoStartManagementActivity',
+        });
+      } else {
+        await IntentLauncher.startActivityAsync('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS');
+      }
     } catch {
       await Linking.openSettings();
     }
   }
-
-  async function openBattery() {
-    try {
-      await IntentLauncher.startActivityAsync('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS');
-    } catch {
-      await Linking.openSettings();
-    }
-  }
-
-  return (
-    <Card>
-      <View style={styles.stepHead}>
-        <Text style={styles.badge}>3</Text>
-        <Text style={styles.stepTitle}>Battery</Text>
-      </View>
-      <Body>Some phones stop apps in the background to save battery, and then automatic check-in cannot run.</Body>
-      <Body>{tip}</Body>
-      {xiaomi ? <Button label="Open Autostart" variant="secondary" onPress={() => void openAutostart()} /> : null}
-      <Button label="Open battery settings" variant="secondary" onPress={() => void openBattery()} />
-      <Button label="Open Vision's settings" variant="secondary" onPress={() => void Linking.openSettings()} />
-    </Card>
-  );
+  return <ListRow label="Battery" value="Settings" valueColor={colors.brandInk} onPress={() => void open()} last />;
 }
 
 const styles = StyleSheet.create({
-  stepHead: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
-  badge: {
-    width: 28,
-    height: 28,
+  toggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.md,
+    minHeight: 56,
+    paddingHorizontal: 14,
+    backgroundColor: colors.surface,
     borderRadius: 14,
-    textAlign: 'center',
-    textAlignVertical: 'center',
-    lineHeight: 28,
-    fontFamily: fonts.bodyBold,
-    color: colors.onFill,
-    backgroundColor: colors.brand,
-    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: colors.cardLine,
   },
-  badgeDone: { backgroundColor: colors.present },
-  stepTitle: { fontSize: 18, fontFamily: fonts.bodyBold, color: colors.ink, flexShrink: 1 },
+  toggleLabel: { fontFamily: fonts.bodySemi, fontSize: 16, color: colors.ink },
 });

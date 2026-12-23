@@ -1,7 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, AppState, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
-import type { WifiEvidence } from '@liveattendance/shared';
+import {
+  AccessibilityInfo,
+  ActivityIndicator,
+  Alert,
+  Animated,
+  AppState,
+  Easing,
+  Linking,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useRouter } from 'expo-router';
+import type { WifiEvidence } from '@liveattendance/shared';
 import { api } from '../../src/api/client';
 import { ApiError, isUnreachable, messageOf } from '../../src/api/errors';
 import { useApiData } from '../../src/api/useApiData';
@@ -27,6 +39,7 @@ import {
   type TodayState,
 } from '../../src/punch/today';
 import { useOutbox, useOutboxDrain } from '../../src/punch/useOutbox';
+import { offlineDay, readLastDay, saveLastDay } from '../../src/punch/lastDay';
 import { cancelCheckoutReminder, scheduleCheckoutReminder } from '../../src/auto/notify';
 import { syncAuto } from '../../src/auto/setup';
 import { autoCheckInAllowed } from '../../src/auto/window';
@@ -34,13 +47,14 @@ import { currentWifi } from '../../src/wifi/currentWifi';
 import { useAutoCheckIn } from '../../src/wifi/useAutoCheckIn';
 import { useSession, useUser } from '../../src/session/SessionContext';
 import { UpdateCard } from '../../src/update/UpdateViews';
-import { Banner, Body, Button, Card, Link, Loading, Screen, Small } from '../../src/ui/components';
+import { Banner, Body, Button, Card, Group, Link, ListRow, Loading, Screen, Section, Small } from '../../src/ui/components';
+import { DayRow } from '../../src/ui/DayRow';
 import { Icon } from '../../src/ui/icons';
 import { useShellNotices } from '../../src/ui/shell';
 import { distanceMetres, useLiveFix } from '../../src/punch/useLiveFix';
-import { formatMinutes, formatTime, formatWorkDate, localDateOf } from '../../src/ui/format';
+import { formatLongDate, formatMinutes, formatTime, formatWorkDate, localDateOf } from '../../src/ui/format';
 import { LeaveTimeSheet, ReasonSheet } from '../../src/ui/sheets';
-import { alpha, colors, fonts, radius, space } from '../../src/ui/theme';
+import { alpha, colors, fonts, space } from '../../src/ui/theme';
 
 type Note = { tone: 'error' | 'success' | 'warn' | 'info'; text: string; action?: 'settings' | 'website' };
 
@@ -78,6 +92,19 @@ export default function Today() {
   const [asking, setAsking] = useState<Asking | null>(null);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  // The day as last seen, for a launch with no signal (VIS-001). undefined: not read yet.
+  const [lastDay, setLastDay] = useState<AttendanceResponse | null | undefined>(undefined);
+  useEffect(() => {
+    void readLastDay(user.id).then(setLastDay);
+  }, [user.id]);
+  useEffect(() => {
+    if (attendance.data) void saveLastDay(user.id, attendance.data);
+  }, [attendance.data, user.id]);
+  const localToday = localDateOf(new Date(now).toISOString(), user.timezone);
+  const offline = session.kind === 'signedIn' && session.offline;
+  const day =
+    attendance.data ??
+    (lastDay !== undefined && (attendance.error || offline) ? offlineDay(lastDay, localToday, user.timezone) : null);
 
   // Held punches count as made: they are on the phone, waiting only for a late reason.
   const inLine = [...queue.pending, ...queue.held];
@@ -88,9 +115,9 @@ export default function Today() {
     punchedAt: entry.punchedAt,
     workDate: localDateOf(entry.punchedAt, user.timezone),
   }));
-  const today: TodayState | null = attendance.data ? todayState(attendance.data, queued) : null;
+  const today: TodayState | null = day ? todayState(day, queued) : null;
   const cooldownMs = today ? checkoutAvailableIn(today, now) : 0;
-  const todayRow = attendance.data?.rows.find((row) => row.workDate === attendance.data?.today);
+  const todayRow = day?.rows.find((row) => row.workDate === day.today);
 
   // A clock for "working 3h 10m", and every second while the check-out cooldown runs.
   useEffect(() => {
@@ -121,7 +148,7 @@ export default function Today() {
     closeSheet();
     setNote({
       tone: 'success',
-      text: `${didText(punch, user.timezone)} Saved on this phone with the time you tapped. It will be sent by itself when you have signal.`,
+      text: `${didText(punch, user.timezone)} Saved on this phone; it sends when you have signal.`,
     });
   }
 
@@ -348,10 +375,16 @@ export default function Today() {
     run: (wifi) => void punch('in', wifi),
   });
 
-  if (!attendance.data && attendance.loading) return <Loading />;
+  if (!day && attendance.loading) return <Loading />;
 
   const mode = rules.data ? punchMode(rules.data) : 'phone';
   const info = notices.data;
+  // The two days before today, newest first (the list comes newest first).
+  // Today first (marked Live while checked in), then the two days before it.
+  const recent = [
+    ...(todayRow ? [todayRow] : []),
+    ...(day?.rows ?? []).filter((row) => row.workDate !== day?.today).slice(0, 2),
+  ];
   const fence = rules.data?.geofence;
   const office =
     fence && fence.lat !== null && fence.lng !== null && rules.data?.requireLocationPunch !== false
@@ -360,8 +393,8 @@ export default function Today() {
 
   return (
     <Screen onRefresh={refresh} refreshing={attendance.loading}>
-      {session.kind === 'signedIn' && session.offline ? (
-        <Banner tone="warn">You are offline. You can still check in: it is saved on this phone.</Banner>
+      {offline ? (
+        <Banner tone="warn">Offline · punches are saved on this phone</Banner>
       ) : null}
       {attendance.error && !attendance.data ? (
         <Banner tone="error">{messageOf(attendance.error)}</Banner>
@@ -411,7 +444,6 @@ export default function Today() {
           <Text style={styles.heading}>
             You did not check out on {formatWorkDate(info.checkoutAsk.workDate)}
           </Text>
-          <Body muted>Tell your manager what time you left, so the day is counted correctly.</Body>
           <Button
             label="Tell what time I left"
             onPress={() => info.checkoutAsk && setAsking({ kind: 'leftAt', ask: info.checkoutAsk })}
@@ -429,21 +461,16 @@ export default function Today() {
         />
       ))}
 
-      {today ? (
+      {today && day ? (
         <View style={styles.punchCard}>
-          <DayHeader today={today} timezone={user.timezone} now={now} />
+          <Text style={styles.dateLine}>{formatLongDate(day.today)}</Text>
+          <DayHeader today={today} timezone={user.timezone} now={now} fullDay={rules.data?.minFullDayMinutes ?? null} />
 
           {mode === 'scan_only' ? (
-            <Banner tone="info">
-              Your company records attendance by scanning your card at the gate. Show your card
-              there to check in and out.
-            </Banner>
+            <Banner tone="info">Check in and out by scanning your card at the gate</Banner>
           ) : mode === 'face' ? (
             <>
-              <Banner tone="info">
-                Your company checks your face when you check in. That is coming to the Vision app
-                in a later update. Until then, check in on the website.
-              </Banner>
+              <Banner tone="info">Face check-in is on the website for now</Banner>
               <Button label="Open the website" onPress={() => void Linking.openURL(WEB_URL)} />
             </>
           ) : today.kind === 'leave' ? (
@@ -470,10 +497,7 @@ export default function Today() {
           )}
 
           {today.kind === 'live' && cooldownMs > 0 ? (
-            <Small>
-              Just recorded a punch. You can check out in {Math.ceil(cooldownMs / 1000)} s — this stops a
-              double tap from ending your day by mistake.
-            </Small>
+            <Small>Check out in {Math.ceil(cooldownMs / 1000)} s</Small>
           ) : null}
 
           {queue.pending.length > 0 ? (
@@ -481,10 +505,7 @@ export default function Today() {
               <View style={styles.pendingLine}>
                 <View style={[styles.dot, { backgroundColor: colors.warnSoft }]} />
                 <Small>
-                  {queue.pending.length === 1
-                    ? '1 punch saved on this phone'
-                    : `${queue.pending.length} punches saved on this phone`}
-                  , sending when you are back online.
+                  {queue.pending.length === 1 ? '1 punch waiting to send' : `${queue.pending.length} punches waiting to send`}
                 </Small>
               </View>
               <Button label="Send now" variant="secondary" onPress={() => void flush(user.id)} />
@@ -510,23 +531,22 @@ export default function Today() {
         </Card>
       ) : null}
 
-      {rules.data && mode === 'phone' ? (
-        <Body muted>
-          {rules.data.requireLocationPunch === false
-            ? 'One tap records your attendance — no camera, and no location check.'
-            : 'One tap records your attendance — no camera. Your location is still checked against the office area.'}
-        </Body>
-      ) : null}
-      {rules.data?.phoneWithCard && mode === 'phone' ? (
-        <Body muted>No phone with you? Your ID card works too — have it scanned at the gate instead.</Body>
-      ) : null}
-
       {office && mode === 'phone' ? <WhereYouAre office={office} /> : null}
 
-      <Card title="Leave">
-        <Body muted>Your employer decides. Nothing changes until they approve it.</Body>
-        <Button label="Request leave" variant="danger" fit onPress={() => router.navigate('/leave')} />
-      </Card>
+      <Group>
+        <ListRow label="Request leave" icon="leave" onPress={() => router.navigate('/leave')} last />
+      </Group>
+
+      {recent.length > 0 ? (
+        <>
+          <Section>Recent</Section>
+          <View style={styles.recent}>
+            {recent.map((row, index) => (
+              <DayRow key={row.id} row={row} today={day?.today ?? ''} timezone={user.timezone} last={index === recent.length - 1} />
+            ))}
+          </View>
+        </>
+      ) : null}
 
       {/* Never in the middle of a punch: only once nothing is in flight or being asked. */}
       {busy === null && asking === null ? <UpdateCard /> : null}
@@ -554,7 +574,12 @@ export default function Today() {
       />
       <LeaveTimeSheet
         visible={asking?.kind === 'leftAt'}
-        workDate={asking?.kind === 'leftAt' ? asking.ask.workDate : (attendance.data?.today ?? '')}
+        // Offline there is no attendance yet; an empty date made the hidden sheet crash the app.
+        workDate={
+          asking?.kind === 'leftAt'
+            ? asking.ask.workDate
+            : (attendance.data?.today ?? localDateOf(new Date().toISOString(), user.timezone))
+        }
         firstIn={asking?.kind === 'leftAt' ? asking.ask.firstIn : null}
         timezone={user.timezone}
         busy={busy === 'sheet'}
@@ -570,25 +595,38 @@ export default function Today() {
  * The top of the punch card, as the website's PunchCard writes it: a small label, one
  * big figure, one line under it.
  */
-function DayHeader({ today, timezone, now }: { today: TodayState; timezone: string; now: number }) {
+function DayHeader({
+  today,
+  timezone,
+  now,
+  fullDay,
+}: {
+  today: TodayState;
+  timezone: string;
+  now: number;
+  fullDay: number | null;
+}) {
   switch (today.kind) {
     case 'not_started':
-      return <Block eyebrow="Today" headline="Not started" detail="Your day begins when you check in." />;
+      return <Block eyebrow="Today" headline="Not started" />;
     case 'leave':
-      return <Block eyebrow="Today" headline="On leave" detail="Your leave was approved for today." />;
+      return <Block eyebrow="Today" headline="On leave" />;
     case 'live': {
       const worked = (now - new Date(today.firstIn).getTime()) / 60_000;
       return (
-        <Block
-          eyebrow={today.overnight ? `Working since ${formatWorkDate(today.workDate)}` : 'Working since'}
-          headline={formatTime(today.firstIn, timezone).toUpperCase()}
-          detail={
-            <View style={styles.pendingLine}>
-              <View style={[styles.dot, { backgroundColor: colors.presentSoft }]} />
-              <Text style={styles.blockDetail}>{formatMinutes(worked)} worked</Text>
-            </View>
-          }
-        />
+        <>
+          <Block
+            eyebrow={today.overnight ? `Working since ${formatWorkDate(today.workDate)}` : 'Working since'}
+            headline={formatTime(today.firstIn, timezone).toUpperCase()}
+            detail={
+              <View style={styles.workedPill}>
+                <View style={[styles.dot, { backgroundColor: colors.present }]} />
+                <Text style={styles.workedText}>{formatMinutes(worked)}</Text>
+              </View>
+            }
+          />
+          {fullDay ? <DayProgress worked={worked} fullDay={fullDay} /> : null}
+        </>
       );
     }
     case 'checked_out':
@@ -602,19 +640,47 @@ function DayHeader({ today, timezone, now }: { today: TodayState; timezone: stri
   }
 }
 
-function Block({ eyebrow, headline, detail }: { eyebrow: string; headline: string; detail: ReactNode }) {
+/** How far through a full day: a bar, the time against the full day, and the percentage. */
+function DayProgress({ worked, fullDay }: { worked: number; fullDay: number }) {
+  const percent = Math.max(0, Math.round((worked / fullDay) * 100));
+  return (
+    <View
+      accessible
+      accessibilityRole="progressbar"
+      accessibilityLabel="Full day"
+      accessibilityValue={{ min: 0, max: 100, now: Math.min(percent, 100), text: `${percent}%` }}
+      style={styles.progress}
+    >
+      <View style={styles.progressTrack}>
+        <View style={[styles.progressFill, { width: `${Math.min(percent, 100)}%` }]} />
+      </View>
+      <View style={styles.progressLine}>
+        <Text style={styles.progressText}>
+          {formatMinutes(worked)} of {formatMinutes(fullDay)}
+        </Text>
+        <Text style={styles.progressPercent}>{percent}%</Text>
+      </View>
+    </View>
+  );
+}
+
+function Block({ eyebrow, headline, detail }: { eyebrow: string; headline: string; detail?: ReactNode }) {
   return (
     <View style={styles.block}>
-      <Text style={styles.blockEyebrow}>{eyebrow}</Text>
-      <Text style={styles.blockHeadline}>{headline}</Text>
-      {typeof detail === 'string' ? <Text style={styles.blockDetail}>{detail}</Text> : detail}
+      <View>
+        <Text style={styles.blockEyebrow}>{eyebrow}</Text>
+        <Text style={styles.blockHeadline}>{headline}</Text>
+      </View>
+      {typeof detail === 'string' ? <Text style={styles.blockDetail}>{detail}</Text> : (detail ?? null)}
     </View>
   );
 }
 
 /**
- * One of the two square punch buttons. Both are always drawn, so nothing moves; the one
- * that can't be pressed now is white with its icon faded, as on the website.
+ * One of the two punch buttons: Check in green, Check out red. Both are always drawn, so
+ * nothing moves; the one that can't be pressed now is a flat cream tile (VIS-022). The
+ * one to press breathes: a soft ring pulses round its icon, unless the phone asks for
+ * less motion.
  */
 function PunchTile({
   direction,
@@ -629,8 +695,28 @@ function PunchTile({
   busy: boolean;
   onPress: () => void;
 }) {
-  const fill = direction === 'in' ? colors.checkin : colors.checkout;
+  const fill = direction === 'in' ? colors.present : colors.absent;
   const on = enabled || busy;
+  const pulse = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!enabled || busy) return;
+    let loop: Animated.CompositeAnimation | null = null;
+    let alive = true;
+    void AccessibilityInfo.isReduceMotionEnabled().then((reduce) => {
+      if (!alive || reduce) return;
+      loop = Animated.loop(
+        Animated.timing(pulse, { toValue: 1, duration: 1600, easing: Easing.out(Easing.quad), useNativeDriver: true }),
+      );
+      loop.start();
+    });
+    return () => {
+      alive = false;
+      loop?.stop();
+      pulse.setValue(0);
+    };
+  }, [enabled, busy, pulse]);
+
   return (
     <Pressable
       accessibilityRole="button"
@@ -639,29 +725,37 @@ function PunchTile({
       onPress={enabled && !busy ? onPress : undefined}
       style={({ pressed }) => [
         styles.tile,
-        on
-          ? { backgroundColor: fill, borderColor: alpha(fill, 0.55) }
-          : { backgroundColor: colors.raised, borderColor: colors.line },
+        on ? { backgroundColor: fill, borderColor: fill } : { backgroundColor: colors.inert, borderColor: colors.cardLine },
         pressed && enabled && { opacity: 0.88 },
       ]}
     >
-      <View style={[styles.tileIcon, on && styles.tileIconOn]}>
+      <View style={styles.tileIcon}>
+        {enabled && !busy ? (
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.tilePulse,
+              {
+                opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.55, 0] }),
+                transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.9] }) }],
+              },
+            ]}
+          />
+        ) : null}
         {busy ? (
           <ActivityIndicator color={colors.onFill} />
         ) : (
-          <Icon name="live" size={34} strokeWidth={1.8} color={on ? colors.onFill : alpha(fill, 0.45)} />
+          <Icon name="live" size={26} strokeWidth={2} color={on ? colors.onFill : colors.ink3} />
         )}
       </View>
-      <Text style={[styles.tileLabel, { color: on ? colors.onFill : colors.ink3 }]}>
-        {busy ? 'Recording…' : label}
-      </Text>
+      <Text style={[styles.tileLabel, { color: on ? colors.onFill : colors.ink3 }]}>{busy ? 'Recording…' : label}</Text>
     </Pressable>
   );
 }
 
 /**
- * "Where you are": the office's allowed circle, the office in the middle and this phone
- * beside it, as the website's GeofenceCard draws it. Shown only while Live is open.
+ * Where you are against the office's allowed circle, in one row: a small dial, the
+ * distance, and one line. Shown only while Live is open.
  */
 function WhereYouAre({
   office,
@@ -671,97 +765,47 @@ function WhereYouAre({
   const { fix, problem, allow } = useLiveFix(true);
   const distance = fix ? distanceMetres(fix, office) : null;
   const inside = distance !== null && distance <= office.radius;
-  const RADIUS_PX = 56;
-  const offset = distance === null ? 0 : Math.min(distance / office.radius, 1.6) * RADIUS_PX;
-  const halo = fix ? Math.min((fix.accuracy / office.radius) * RADIUS_PX * 2, 150) : 0;
+  const tone = distance === null ? colors.ink2 : inside ? colors.present : colors.warn;
+  const DIAL = 48;
+  const offset = distance === null ? 0 : Math.min(distance / office.radius, 1.4) * (DIAL / 2 - 6);
+  const accuracy = fix ? ` · ±${Math.round(fix.accuracy)} m` : '';
 
   return (
-    <View style={styles.whereCard}>
-      <View>
-        <Text style={styles.whereTitle}>Where you are</Text>
-        {office.label ? <Small>{office.label}</Small> : null}
+    <View style={styles.whereCard} accessibilityLabel="Where you are">
+      <View
+        style={[
+          styles.dial,
+          { borderColor: inside ? colors.present : colors.line, backgroundColor: alpha(inside ? colors.presentSoft : colors.weekoff, 0.14) },
+        ]}
+      >
+        <View style={styles.officeDot} />
+        {distance !== null ? <View style={[styles.youDot, { backgroundColor: tone, marginLeft: -5 - offset }]} /> : null}
       </View>
-      <View style={styles.whereRow}>
-        <View style={styles.map}>
-          <View
-            style={[
-              styles.area,
-              inside
-                ? { borderColor: colors.present, backgroundColor: alpha(colors.presentSoft, 0.12) }
-                : { borderColor: colors.line, backgroundColor: alpha(colors.weekoff, 0.12) },
-            ]}
-          />
-          {distance !== null && halo > 0 ? (
-            <View
-              style={[
-                styles.halo,
-                {
-                  width: halo,
-                  height: halo,
-                  borderRadius: halo / 2,
-                  marginLeft: -halo / 2 + offset,
-                  marginTop: -halo / 2,
-                },
-              ]}
-            />
-          ) : null}
-          <View style={styles.officeDot} />
-          {distance !== null ? (
-            <View
-              style={[
-                styles.youDot,
-                { backgroundColor: inside ? colors.present : colors.warn, marginLeft: -8 + offset },
-              ]}
-            />
-          ) : null}
-        </View>
-        <View style={styles.whereText}>
-          {distance === null ? (
-            problem ? (
-              <>
-                <Text style={styles.whereNone}>No location</Text>
-                <Small color={colors.warn}>
-                  {problem === 'denied'
-                    ? 'Allow location to see how far you are from the office.'
-                    : 'Location is off on this phone. Turn it on to see how far you are.'}
-                </Small>
-                {problem === 'denied' ? (
-                  <Link label="Allow location" onPress={() => void allow()} />
-                ) : (
-                  <Link label="Open settings" onPress={() => void Linking.openSettings()} />
-                )}
-              </>
-            ) : (
-              <>
-                <Text style={styles.whereNone}>Locating…</Text>
-                <Small>Waiting for a GPS fix. This can take a few seconds indoors.</Small>
-              </>
-            )
-          ) : (
+      <View style={styles.whereText}>
+        {distance === null ? (
+          problem ? (
             <>
-              <Text style={[styles.whereDistance, { color: inside ? colors.present : colors.warn }]}>
-                {Math.round(distance)} m
-              </Text>
-              <Body muted>
-                {inside
-                  ? 'Inside the allowed area.'
-                  : office.strict
-                    ? `${Math.round(distance - office.radius)} m too far to punch.`
-                    : `${Math.round(distance - office.radius)} m outside the area — a punch is recorded, and flagged for your employer.`}
-              </Body>
-              <Small>
-                Allowed radius {office.radius} m{fix ? ` · accuracy ± ${Math.round(fix.accuracy)} m` : ''}
-              </Small>
+              <Text style={[styles.whereDistance, { color: colors.ink2 }]}>No location</Text>
+              {problem === 'denied' ? (
+                <Link label="Allow location" onPress={() => void allow()} />
+              ) : (
+                <Link label="Turn on location" onPress={() => void Linking.openSettings()} />
+              )}
             </>
-          )}
-        </View>
+          ) : (
+            <Text style={[styles.whereDistance, { color: colors.ink2 }]}>Locating…</Text>
+          )
+        ) : (
+          <>
+            <Text style={[styles.whereDistance, { color: tone }]}>{Math.round(distance)} m</Text>
+            <Text style={styles.whereLine}>
+              {inside
+                ? `Inside the office area${accuracy}`
+                : `${Math.round(distance - office.radius)} m outside${office.strict ? ' · too far to punch' : ''}${accuracy}`}
+            </Text>
+          </>
+        )}
       </View>
-      {fix && fix.accuracy > office.radius ? (
-        <Banner tone="warn">
-          Your phone is only accurate to ± {Math.round(fix.accuracy)} m right now, which is wider than the{' '}
-          {office.radius} m radius — step outside or near a window for a better fix.
-        </Banner>
-      ) : null}
     </View>
   );
 }
@@ -795,7 +839,7 @@ function FailedPunch({
       ) : (
         <>
           <Body muted>Tell your manager, so they can correct the day.</Body>
-          <Button label="OK" variant="secondary" onPress={onDismiss} />
+          <Button label="OK" variant="neutral" onPress={onDismiss} />
         </>
       )}
     </Card>
@@ -843,40 +887,72 @@ const styles = StyleSheet.create({
   note: { gap: space.sm },
   punchCard: {
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: colors.cardLine,
-    padding: 20,
-    gap: 20,
+    padding: 14,
+    gap: 12,
   },
-  block: { gap: 4 },
+  block: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: space.sm },
   blockEyebrow: {
-    fontFamily: fonts.body,
-    fontSize: 14,
+    fontFamily: fonts.bodySemi,
+    fontSize: 12,
+    lineHeight: 16,
     letterSpacing: 0.6,
     textTransform: 'uppercase',
-    color: colors.ink3,
+    color: colors.brandInk,
   },
-  blockHeadline: { fontFamily: fonts.bodySemi, fontSize: 40, lineHeight: 46, color: colors.ink },
-  blockDetail: { fontFamily: fonts.body, fontSize: 17, color: colors.ink2 },
+  blockHeadline: { fontFamily: fonts.bodyBold, fontSize: 40, lineHeight: 46, letterSpacing: -1, color: colors.ink },
+  blockDetail: { fontFamily: fonts.body, fontSize: 15, color: colors.ink2, marginBottom: 6 },
+  workedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 28,
+    paddingHorizontal: 10,
+    borderRadius: 14,
+    marginBottom: 6,
+    backgroundColor: alpha(colors.presentSoft, 0.16),
+  },
+  workedText: { fontFamily: fonts.bodySemi, fontSize: 14, color: colors.present },
+  progress: { gap: 6 },
+  progressTrack: { height: 8, borderRadius: 4, backgroundColor: colors.cardLine, overflow: 'hidden' },
+  progressFill: { height: 8, borderRadius: 4, backgroundColor: colors.present },
+  progressLine: { flexDirection: 'row', justifyContent: 'space-between' },
+  progressText: { fontFamily: fonts.body, fontSize: 13, lineHeight: 18, color: colors.ink2 },
+  progressPercent: { fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 18, color: colors.present },
   pendingLine: { flexDirection: 'row', alignItems: 'center', gap: space.sm },
   dot: { width: 8, height: 8, borderRadius: 4 },
-  tiles: { flexDirection: 'row', gap: space.md },
+  dateLine: { fontFamily: fonts.bodySemi, fontSize: 14, color: colors.ink2, marginBottom: -6 },
+  recent: {
+    backgroundColor: colors.surface,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: colors.cardLine,
+    overflow: 'hidden',
+  },
+  tiles: { flexDirection: 'row', gap: 10 },
   tile: {
     flex: 1,
-    height: 128,
-    borderRadius: radius.lg,
-    borderWidth: 2,
+    height: 92,
+    borderRadius: 14,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
     gap: space.sm,
   },
-  tileIcon: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
-  tileIconOn: { backgroundColor: 'rgba(255,255,255,0.10)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.28)' },
-  tileLabel: { fontFamily: fonts.bodyBold, fontSize: 17, letterSpacing: 1, textTransform: 'uppercase' },
+  tileIcon: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center' },
+  tilePulse: {
+    position: 'absolute',
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.onFill,
+  },
+  tileLabel: { fontFamily: fonts.bodyBold, fontSize: 17, letterSpacing: -0.2 },
   noPunch: {
-    height: 112,
-    borderRadius: radius.lg,
+    height: 92,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: colors.line,
     backgroundColor: colors.raised,
@@ -884,49 +960,40 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   whereCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
     backgroundColor: colors.surface,
-    borderRadius: radius.lg,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: colors.cardLine,
-    padding: 20,
-    gap: space.lg,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
   },
-  whereTitle: { fontFamily: fonts.bodySemi, fontSize: 20, color: colors.brandInk },
-  whereRow: { flexDirection: 'row', alignItems: 'center', gap: space.lg },
-  map: { width: 150, height: 150 },
-  area: {
-    position: 'absolute',
-    left: 19,
-    top: 19,
-    width: 112,
-    height: 112,
-    borderRadius: 56,
-    borderWidth: 2,
-  },
-  halo: { position: 'absolute', left: '50%', top: '50%', backgroundColor: alpha(colors.brand, 0.12) },
+  dial: { width: 48, height: 48, borderRadius: 24, borderWidth: 2 },
   officeDot: {
     position: 'absolute',
     left: '50%',
     top: '50%',
-    width: 10,
-    height: 10,
-    marginLeft: -5,
-    marginTop: -5,
-    borderRadius: 5,
-    backgroundColor: colors.brand,
+    width: 8,
+    height: 8,
+    marginLeft: -4,
+    marginTop: -4,
+    borderRadius: 4,
+    backgroundColor: colors.nav,
   },
   youDot: {
     position: 'absolute',
     left: '50%',
     top: '50%',
-    width: 16,
-    height: 16,
-    marginTop: -8,
-    borderRadius: 8,
+    width: 10,
+    height: 10,
+    marginTop: -5,
+    borderRadius: 5,
     borderWidth: 2,
     borderColor: colors.surface,
   },
-  whereText: { flex: 1, gap: 4 },
-  whereNone: { fontFamily: fonts.bodySemi, fontSize: 24, color: colors.ink2 },
-  whereDistance: { fontFamily: fonts.bodySemi, fontSize: 38, lineHeight: 44 },
+  whereText: { flex: 1, gap: 2 },
+  whereDistance: { fontFamily: fonts.bodyBold, fontSize: 22, lineHeight: 28 },
+  whereLine: { fontFamily: fonts.body, fontSize: 13, lineHeight: 18, color: colors.ink2 },
 });

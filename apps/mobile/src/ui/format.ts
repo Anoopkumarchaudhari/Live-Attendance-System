@@ -21,6 +21,17 @@ export function formatWorkDate(workDate: string): string {
   }).format(new Date(`${workDate}T00:00:00Z`));
 }
 
+/** '2026-12-23' → 'Wednesday, 23 December 2026'. A calendar date, no zone shift. */
+export function formatLongDate(date: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(`${date}T00:00:00Z`));
+}
+
 /** 'YYYY-MM-DD' of an instant in the company's zone, to tell which day a punch is for. */
 export function localDateOf(iso: string, timeZone: string): string {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -78,8 +89,3 @@ export function formatClock(minutes: number): string {
   return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`;
 }
 
-/** '2027-01-26' → '26-01-2027', as the website writes a date. */
-export function formatDmy(date: string): string {
-  const [y, m, d] = date.split('-');
-  return `${d}-${m}-${y}`;
-}
