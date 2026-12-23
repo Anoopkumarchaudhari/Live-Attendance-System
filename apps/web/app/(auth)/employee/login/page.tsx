@@ -52,7 +52,6 @@ export default function EmployeeLoginPage() {
   return (
     <AuthCard
       title="Employee sign-in"
-      subtitle="Use the email address you signed up with."
       back={<BackButton href="/choose-role" />}
     >
       <form onSubmit={submit} className="space-y-5">

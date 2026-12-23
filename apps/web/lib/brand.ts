@@ -90,6 +90,9 @@ export const addressLines: string[] = [
 
 export const hasAddress = addressLines.length > 0;
 
+/** The company that makes the product, credited above the founder on every byline. */
+export const MAKER = 'JB Crownstone PVT LTD';
+
 /**
  * The legal entity, falling back to the app name.
  *

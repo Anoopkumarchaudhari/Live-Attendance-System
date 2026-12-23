@@ -5,6 +5,12 @@
 /*
  * DESIGN_PROMPT.md §1.2 — the only file in the project containing a literal colour.
  *
+ * THE GOLDEN PALETTE (2026-12-23), the Android app's: bronze bars #1F1708, cream page
+ * #F8EFD9, cream cards #FDF6E6, gold #D4A72C for the one main action, green in and red
+ * out. Every value below was swapped and its text pairs re-measured (4.5:1 or better);
+ * long notes further down that talk about navy and steel describe the palette this one
+ * replaced, and their reasoning about roles still holds.
+ *
  * Values are space-separated RGB channels so Tailwind can apply alpha modifiers:
  * `bg-present-soft/18`, `border-line/60`, `fill-brand/12`.
  */
@@ -12,16 +18,16 @@
   color-scheme: light;
 
   /* Neutrals — cool grey-blue, sampled from the reel */
-  --canvas: 217 223 229; /* #D9DFE5  1.16:1 under surface */
-  --surface: 236 239 242; /* #ECEFF2  the card; 1.15:1 under raised */
-  --raised: 255 255 255; /* #FFFFFF  the lightest thing on the page */
-  --line: 174 184 193; /* #AEB8C1  1.75:1 on surface, 2.01:1 on raised */
-  --ink: 22 25 28; /* #16191C  11.5:1 */
-  --ink2: 64 72 77; /* #40484D   7.4:1 */
-  --ink3: 98 107 112; /* #626B70   4.6:1 */
+  --canvas: 248 239 217; /* #F8EFD9 */
+  --surface: 253 246 230; /* #FDF6E6  the card */
+  --raised: 255 249 236; /* #FFF9EC  the lightest thing on the page */
+  --line: 181 156 95; /* #B59C5F */
+  --ink: 34 25 10; /* #22190A */
+  --ink2: 92 74 34; /* #5C4A22 */
+  --ink3: 106 86 40; /* #6A5628 */
 
   /* Brand */
-  --brand: 61 111 165; /* #3D6FA5  fills, active nav, primary button */
+  --brand: 212 167 44; /* #D4A72C  fills, active nav, primary button */
   /**
    * #042D45 — the brand's full-bleed navy, and the ONE value for both themes.
    *
@@ -40,10 +46,10 @@
    * Dark enough to carry white at 14.3:1, and it reads as a deliberate dark app bar on
    * the light canvas (#C9CFD4) at 9.1:1.
    */
-  --brand-band: 4 45 69;
-  --brand-ink: 47 92 138; /* #2F5C8A  brand-coloured TEXT and links */
-  --brand-sub: 91 135 184; /* #5B87B8  hover / focus ring */
-  --brand-wash: 215 226 239; /* #D7E2EF  selected row, chip background — 1.14:1 on surface */
+  --brand-band: 31 23 8;
+  --brand-ink: 125 91 12; /* #7D5B0C  brand-coloured TEXT and links */
+  --brand-sub: 156 122 26; /* #9C7A1A  hover / focus ring */
+  --brand-wash: 243 230 191; /* #F3E6BF  selected row, chip background */
 
   /**
    * THE BUTTON FILLS, one set per theme — read by the button rules in @layer components.
@@ -59,34 +65,35 @@
    * rings and the switch; `--checkin` still tints the punch card. A button's fill is the
    * one place a colour has to carry a label, and that constraint is this set's alone.
    */
-  --on-fill: 255 255 255;
-  --fill-brand: 61 111 165; /* #3D6FA5  white 5.23:1 */
-  --fill-brand-hover: 52 95 142; /* #345F8E  6.62:1 */
-  --fill-brand-active: 43 80 121; /* #2B5079  8.31:1 */
+  --on-brand: 31 23 8; /* #1F1708  the label on gold */
+  --on-fill: 255 246 224;
+  --fill-brand: 212 167 44; /* #D4A72C  label --on-brand */
+  --fill-brand-hover: 201 157 36; /* #C99D24 */
+  --fill-brand-active: 187 145 30; /* #BB911E */
   /* accent-600, not the accent itself: #5980A6 carries white at only 4.15:1. */
-  --fill-accent: 74 108 142; /* #4A6C8E  5.49:1 */
-  --fill-accent-hover: 63 94 125; /* #3F5E7D  6.76:1 */
-  --fill-accent-active: 51 80 108; /* #33506C  8.38:1 */
-  --fill-checkin: 36 64 110; /* #24406E  10.3:1 */
-  --fill-checkin-hover: 29 53 92; /* #1D355C */
-  --fill-checkin-active: 23 43 75; /* #172B4B */
-  --fill-checkout: 110 47 44; /* #6E2F2C  9.97:1 */
-  --fill-checkout-hover: 94 40 37; /* #5E2825 */
-  --fill-checkout-active: 78 33 31; /* #4E211F */
-  --fill-success: 58 130 100; /* #3A8264  4.61:1 */
-  --fill-success-hover: 50 114 86; /* #327256  5.71:1 */
-  --fill-success-active: 42 97 73; /* #2A6149  7.23:1 */
-  --fill-danger: 178 84 79; /* #B2544F  4.91:1 — the leave red */
-  --fill-danger-hover: 158 74 70; /* #9E4A46  5.96:1 */
-  --fill-danger-active: 139 66 62; /* #8B423E  7.13:1 */
+  --fill-accent: 61 47 18; /* #3D2F12 */
+  --fill-accent-hover: 74 57 24; /* #4A3918 */
+  --fill-accent-active: 46 35 13; /* #2E230D */
+  --fill-checkin: 47 107 47; /* #2F6B2F */
+  --fill-checkin-hover: 40 92 40; /* #285C28 */
+  --fill-checkin-active: 33 77 33; /* #214D21 */
+  --fill-checkout: 168 36 28; /* #A8241C */
+  --fill-checkout-hover: 146 31 24; /* #921F18 */
+  --fill-checkout-active: 124 26 20; /* #7C1A14 */
+  --fill-success: 47 107 47; /* #2F6B2F */
+  --fill-success-hover: 40 92 40; /* #285C28 */
+  --fill-success-active: 33 77 33; /* #214D21 */
+  --fill-danger: 168 36 28; /* #A8241C */
+  --fill-danger-hover: 146 31 24; /* #921F18 */
+  --fill-danger-active: 124 26 20; /* #7C1A14 */
   /* The one fill with a dark label on both themes: gold cannot carry white. */
   --fill-warn: 192 160 80; /* #C0A050  ink 7.05:1 */
   --fill-warn-hover: 176 146 68; /* #B09244  ink 5.92:1 */
   --fill-warn-active: 158 132 66; /* #9E8442  ink 4.90:1 */
 
   /* Status pairs: -soft fills, unsuffixed carries text */
-  --present-soft: 69 154 118; /* #459A76 */
-  --present: 53 118 91; /* #35765B  4.51:1 */
+  --present-soft: 86 150 72; /* #569648 */
+  --present: 47 107 47; /* #2F6B2F */
 
   /**
    * ABSENT IS RED, and it was gold until now.
@@ -108,9 +115,9 @@
    * belt-and-braces, and nothing here may ship a colour without its letter.
    */
   --absent-soft: 196 69 58; /* #C4453A */
-  --absent: 168 50 38; /* #A83226  5.57:1 */
-  --leave-soft: 178 84 79; /* #B2544F */
-  --leave: 143 63 59; /* #8F3F3B  6.0:1  */
+  --absent: 168 36 28; /* #A8241C */
+  --leave-soft: 74 134 181; /* #4A86B5 */
+  --leave: 31 95 139; /* #1F5F8B */
 
   /**
    * THE GOLD THAT USED TO BE CALLED `absent`.
@@ -127,9 +134,9 @@
    * move independently.
    */
   --warn-soft: 192 160 80; /* #C0A050 */
-  --warn: 126 103 45; /* #7E672D  4.54:1 */
+  --warn: 107 78 8; /* #6B4E08 */
 
-  --half-soft: 217 196 135; /* #D9C487 */
+  --half-soft: 214 140 70; /* #D68C46 */
 
   /**
    * ORANGE, which this palette has never carried and now needs.
@@ -145,9 +152,9 @@
    * button, and reads at 4.67:1 as text on a pale card.
    */
   --aurora-orange: 180 82 15; /* #B4520F */
-  --half: 118 93 30; /* #765D1E  5.42:1 on surface — deeper, now the card is lighter */
-  --weekoff: 152 163 170; /* #98A3AA */
-  --holiday: 111 98 160; /* #6F62A0  4.63:1 on surface */
+  --half: 143 65 6; /* #8F4106 */
+  --weekoff: 140 122 85; /* #8C7A55 */
+  --holiday: 106 76 156; /* #6A4C9C */
 
   /**
    * ── VISION ──  the phone's palette, from the attendance handoff.
@@ -175,16 +182,16 @@
    * a 232px sidebar running the height of a monitor that read as a block of colour
    * rather than as chrome. The same value on a phone band is only ever seen in strips.
    */
-  --nav: 5 14 37; /* #050E25  header, rail and tab bar     */
-  --nav-muted: 154 163 192; /* #9AA3C0  the company line on the band */
-  --nav-idle: 138 146 184; /* #8A92B8  an unselected tab            */
-  --accent: 89 128 166; /* #5980A6  the one solid object         */
-  --accent-600: 74 108 142; /* #4A6C8E  pressed                      */
-  --accent-700: 51 80 108; /* #33506C  accent as TEXT on the ground */
-  --accent-100: 229 235 241; /* #E5EBF1  the pale hover tint          */
-  --hairline: 214 215 216; /* #D6D7D8  every rule and card edge     */
-  --badge: 192 57 43; /* #C0392B  the unread count            */
-  --ground: 242 242 243; /* #F2F2F3                               */
+  --nav: 31 23 8; /* #1F1708  header, rail and tab bar */
+  --nav-muted: 205 185 138; /* #CDB98A  the company line on the band */
+  --nav-idle: 184 165 122; /* #B8A57A  an unselected tab */
+  --accent: 241 201 79; /* #F1C94F  the one solid object */
+  --accent-600: 212 167 44; /* #D4A72C  pressed */
+  --accent-700: 125 91 12; /* #7D5B0C  accent as TEXT on the ground */
+  --accent-100: 243 230 191; /* #F3E6BF  the pale hover tint */
+  --hairline: 234 220 178; /* #EADCB2  every rule and card edge */
+  --badge: 168 36 28; /* #A8241C  the unread count */
+  --ground: 248 239 217; /* #F8EFD9 */
 
   /**
    * #8A6E24 — the gold a festival's NAME is written in.
@@ -206,7 +213,7 @@
    * and in the status chip. A tint and a piece of prose are different jobs, and violet
    * text on the canvas does not carry.
    */
-  --gold: 118 93 30; /* #765D1E — moved with --half; it is the same gold */
+  --gold: 125 91 12; /* #7D5B0C — moved with --half; it is the same gold */
 
   /**
    * SILVER AND BRONZE — second and third, and they exist because the alternative was
@@ -225,8 +232,8 @@
   --bronze: 158 106 62; /* #9E6A3E */
 
   /* Punch actions */
-  --checkin: 36 64 110; /* #24406E navy   */
-  --checkout: 110 47 44; /* #6E2F2C maroon */
+  --checkin: 47 107 47; /* #2F6B2F green */
+  --checkout: 168 36 28; /* #A8241C red */
 
   /*
    * §8.3 chart series.
@@ -257,12 +264,12 @@
    * Every series still carries its letter in the tooltip and the legend — 'Absent (A)',
    * 'Leave (L)' — which is the fallback when two segments of one bar are both red.
    */
-  --chart-present: #459a76; /* green            */
+  --chart-present: #3f8a3f; /* green            */
   --chart-absent: #db5b4d; /* red, bright      */
-  --chart-leave: #5a1e1b; /* red, deep        */
-  --chart-halfday: #cbab34; /* yellow           */
+  --chart-leave: #1f5f8b; /* red, deep        */
+  --chart-halfday: #d4a72c; /* yellow           */
 
-  --chart-salary: #3d6fa5; /* blue    */
+  --chart-salary: #7d5b0c; /* blue    */
   --chart-pf: #a63d7a; /* magenta */
   --chart-allowance: #7c6fa8; /* purple  */
 
@@ -276,8 +283,8 @@
    * The grid is deliberately near the card: a gridline is a guide, and anything you
    * notice before the bars is drawn too strongly. The axis is the same value hints use.
    */
-  --chart-grid: #d5dce2;
-  --chart-axis: #626b70;
+  --chart-grid: #e8dcbc;
+  --chart-axis: #6a5628;
   /*
    * The hairline drawn between stacked segments — the CARD colour, so it reads as the
    * card showing through rather than as a fifth series.
@@ -287,7 +294,7 @@
    * colours they happen to be, including for a reader who cannot tell the two reds apart
    * at all. The measured lightness gaps below are the other half.
    */
-  --chart-seam: #eceff2;
+  --chart-seam: #fdf6e6;
 }
 
 /*
@@ -309,15 +316,15 @@
   --canvas: 236 239 242;
   --surface: 255 255 255;
   --raised: 255 255 255;
-  --line: 174 184 193;
-  --ink: 22 25 28;
-  --ink2: 64 72 77;
-  --ink3: 98 107 112;
-  --brand: 61 111 165;
-  --brand-ink: 47 92 138;
-  --brand-wash: 215 226 239;
-  --brand-band: 4 45 69;
-  --accent: 89 128 166;
+  --line: 181 156 95;
+  --ink: 34 25 10;
+  --ink2: 92 74 34;
+  --ink3: 106 86 40;
+  --brand: 212 167 44;
+  --brand-ink: 125 91 12;
+  --brand-wash: 243 230 191;
+  --brand-band: 31 23 8;
+  --accent: 212 167 44;
 }
 
 /* A printed face gets a hairline, so its white edge is still an edge on white paper. */
@@ -413,9 +420,9 @@
    * hairline now reinforces a boundary rather than being the only evidence of one.
    */
 
-  --canvas: 11 16 21; /* #0B1015 — 1.19:1 under surface, so a card is a card */
-  --surface: 25 34 42; /* #19222A */
-  --raised: 36 48 58; /* #24303A — cards, wells, the lightest thing on the page */
+  --canvas: 20 13 3; /* #140D03, so a card is a card */
+  --surface: 31 23 8; /* #1F1708 */
+  --raised: 42 32 16; /* #2A2010 — cards, wells, the lightest thing on the page */
 
   /**
    * THE ONE THAT MATTERED MOST. #5E7281 sits at 2.69:1 on a card and 3.71:1 on the
@@ -427,42 +434,42 @@
    * turns a roster into graph paper. This is the value at which a field reads as a
    * field from arm's length and a divider still reads as a divider.
    */
-  --line: 94 114 129; /* #5E7281  2.69:1 on raised */
+  --line: 125 106 68; /* #7D6A44 */
 
-  --ink: 250 251 252; /* #FAFBFC  13.0:1 */
-  --ink2: 211 218 222; /* #D3DADE   9.5:1 */
-  --ink3: 179 188 194; /* #B3BCC2   7.0:1 — was 5.35:1, which is where hints died */
+  --ink: 248 239 217; /* #F8EFD9 */
+  --ink2: 216 199 156; /* #D8C79C */
+  --ink3: 196 177 132; /* #C4B184, which is where hints died */
 
   /**
    * THE SELECTED ROW, which was invisible: #1E2C3C against #232B32 is 1.01:1, so the
    * console announced your selection by painting it the colour it already was. #2B3F56
    * is 1.49:1 on `surface` — a tint you can see without it becoming a status colour.
    */
-  --brand-wash: 43 63 86; /* #2B3F56 */
+  --brand-wash: 61 47 18; /* #3D2F12 */
 
   /* The button fills for this theme — lit tints with a dark label. See :root. */
-  --on-fill: 11 16 21; /* #0B1015 — the canvas, as the label on every lit fill */
-  --fill-brand: 141 180 226; /* #8DB4E2  label 8.88:1 */
-  --fill-brand-hover: 159 193 234; /* #9FC1EA  10.3:1 */
-  --fill-brand-active: 122 163 212; /* #7AA3D4  7.29:1 */
-  --fill-accent: 157 184 211; /* #9DB8D3  9.31:1 */
-  --fill-accent-hover: 174 198 221; /* #AEC6DD */
-  --fill-accent-active: 138 169 199; /* #8AA9C7  7.81:1 */
-  --fill-checkin: 143 168 214; /* #8FA8D6  7.95:1 */
-  --fill-checkin-hover: 161 183 222; /* #A1B7DE */
-  --fill-checkin-active: 125 152 200; /* #7D98C8  6.55:1 */
-  --fill-checkout: 224 160 154; /* #E0A09A  8.79:1 */
-  --fill-checkout-hover: 232 176 171; /* #E8B0AB */
-  --fill-checkout-active: 209 142 136; /* #D18E88  7.22:1 */
-  --fill-success: 143 208 178; /* #8FD0B2  10.8:1 */
-  --fill-success-hover: 163 218 192; /* #A3DAC0 */
-  --fill-success-active: 124 194 162; /* #7CC2A2  9.18:1 */
-  --fill-danger: 227 160 155; /* #E3A09B  8.89:1 */
-  --fill-danger-hover: 234 177 173; /* #EAB1AD */
-  --fill-danger-active: 215 142 137; /* #D78E89  7.39:1 */
+  --on-fill: 20 13 3; /* #140D03 — the canvas, as the label on every lit fill */
+  --fill-brand: 241 201 79; /* #F1C94F  label */
+  --fill-brand-hover: 245 212 110; /* #F5D46E */
+  --fill-brand-active: 224 184 60; /* #E0B83C */
+  --fill-accent: 216 199 156; /* #D8C79C */
+  --fill-accent-hover: 227 213 175; /* #E3D5AF */
+  --fill-accent-active: 201 182 132; /* #C9B684 */
+  --fill-checkin: 143 208 143; /* #8FD08F */
+  --fill-checkin-hover: 165 219 165; /* #A5DBA5 */
+  --fill-checkin-active: 121 193 121; /* #79C179 */
+  --fill-checkout: 242 168 160; /* #F2A8A0 */
+  --fill-checkout-hover: 246 187 181; /* #F6BBB5 */
+  --fill-checkout-active: 232 146 138; /* #E8928A */
+  --fill-success: 143 208 143; /* #8FD08F */
+  --fill-success-hover: 165 219 165; /* #A5DBA5 */
+  --fill-success-active: 121 193 121; /* #79C179 */
+  --fill-danger: 242 168 160; /* #F2A8A0 */
+  --fill-danger-hover: 246 187 181; /* #F6BBB5 */
+  --fill-danger-active: 232 146 138; /* #E8928A */
   --fill-warn-hover: 203 174 98; /* #CBAE62  ink 8.21:1 — lighter, the way every dark hover goes */
   --fill-warn-active: 179 147 74; /* #B3934A  ink 6.04:1 */
-  --brand-ink: 160 190 222; /* #A0BEDE  7.0:1 — links and brand-coloured headings */
+  --brand-ink: 241 201 79; /* #F1C94F */
 
   /**
    * THE FOCUS RING, and the reason it is called out rather than left alone: the base
@@ -470,7 +477,7 @@
    * how a keyboard user finds their place on the whole dark theme. At 3.83:1 the ring
    * was a smudge on a card. 6.0:1 is a ring.
    */
-  --brand-sub: 147 176 208; /* #93B0D0  6.0:1 */
+  --brand-sub: 241 201 79; /* #F1C94F */
 
   /**
    * --brand ITSELF STAYS AT #3D6FA5 ON BOTH THEMES, and that is now a measured choice
@@ -488,18 +495,18 @@
    */
 
   /* The pair swap. Same hues, opposite roles: -soft fills, unsuffixed carries text. */
-  --present: 131 201 170; /* #83C9AA  7.0:1 */
-  --present-soft: 69 154 118;
+  --present: 143 208 143; /* #8FD08F */
+  --present-soft: 86 150 72;
   /* The vermilion lifted to 7.0:1 and still clear of leave's #CC8E8A below, so the two
      reds separate on a dark card. They separate by 1.39:1, which is not much — and is
      why §4.3's rule that a status ALWAYS carries its letter is load-bearing here
      rather than belt-and-braces. A and L do the work colour cannot. */
   --absent: 242 168 160; /* #F2A8A0  7.0:1 */
   --absent-soft: 196 69 58;
-  --leave: 206 147 144; /* #CE9390  5.26:1 bare, 4.54:1 as text on its own 18% chip */
-  --leave-soft: 178 84 79;
+  --leave: 143 186 222; /* #8FBADE */
+  --leave-soft: 74 134 181;
   /* The warning gold, which is what --absent used to be on this theme. */
-  --warn: 213 192 138; /* #D5C08A  7.5:1 */
+  --warn: 233 205 120; /* #E9CD78 */
   --warn-soft: 192 160 80;
 
   /**
@@ -511,8 +518,8 @@
    * on the calendar cell and the chip, a thin strip on the personal grid — so raising
    * the token brightens the text and leaves the wash where it was.
    */
-  --weekoff: 173 181 187; /* #ADB5BB  6.5:1 */
-  --holiday: 171 162 199; /* #ABA2C7  5.6:1 */
+  --weekoff: 191 175 140; /* #BFAF8C */
+  --holiday: 190 170 225; /* #BEAAE1 */
 
   /*
    * The VISION ground — and ONLY the ground. See the note beside the set in :root for
@@ -528,17 +535,17 @@
    * a brand surface that changes with a system setting nobody set deliberately is not
    * one. White sits on it at 19.2:1 and the two muted header greys at 7.6 and 6.3.
    */
-  --ground: 11 16 21;
+  --ground: 20 13 3;
   /* The band's own rule, lifted for the reason --line was: at 1.4:1 it was drawing
      nothing, and it is what separates the header from the page beneath it. */
-  --hairline: 67 82 93; /* #43525D */
-  --accent-100: 43 63 86; /* #2B3F56 — matched to --brand-wash, same job */
+  --hairline: 61 47 18; /* #3D2F12 */
+  --accent-100: 61 47 18; /* #3D2F12 — matched to --brand-wash, same job */
   /* The steel accent as TEXT has to lighten like every other ink on this canvas —
      #33506C on the page is 1.6:1, which is not text, it is a stain. */
-  --accent-700: 166 190 213; /* #A6BED5  7.0:1 */
+  --accent-700: 241 201 79; /* #F1C94F */
 
-  --half: 222 204 152; /* #DECC98  8.5:1 */
-  --half-soft: 217 196 135;
+  --half: 238 178 120; /* #EEB278 */
+  --half-soft: 214 140 70;
 
   /* #B4520F on a dark card is 1.9:1 — the same collapse every mid-tone makes here.
      Lifted to 6.6:1 on `raised` and 9.3:1 on the navy band. */
@@ -546,7 +553,7 @@
 
   /* #D5C08A — the same gold, lifted to carry as text on a dark canvas. The light
      value (#8A6E24) is chosen against a pale page and disappears here. */
-  --gold: 213 192 138;
+  --gold: 241 201 79;
 
   /* Both lifted for the same reason: a mid-tone tint on a dark surface reads as a
      smudge rather than as a colour anybody could name. */
@@ -566,7 +573,7 @@
    * kept almost exactly, lifted a step for comfort rather than rebuilt. Same hue, same
    * saturation, same meaning.
    */
-  --chart-present: #4dab86;
+  --chart-present: #6cbf6c;
   /* The same two reds, both lifted to carry on a dark card. The gap is tighter here
      and it is a genuine squeeze: on a near-black card the deep red cannot be both far
      from the bright one and far from the background. Do not close it further. */
@@ -601,23 +608,28 @@
    * and it merges with its own pair again. This one really is the squeeze the note above
    * describes — do not move it without measuring both directions.
    */
-  --chart-leave: #9c5852;
+  --chart-leave: #5b9bd0;
   /* The light theme's mustard, one step up. It clears the card at 8.04:1 and never
      needed to become a cream. */
-  --chart-halfday: #d4b53d;
+  --chart-halfday: #e3bd45;
 
-  --chart-salary: #98b7d9;
+  --chart-salary: #f1c94f;
   --chart-pf: #d29eba;
   --chart-allowance: #b0a9cb;
 
   /* Same three as the light theme, inverted. The grid sits 1.5:1 off the card — present
      enough to read a value against, quiet enough to stay behind the bars. */
-  --chart-grid: #33414d;
-  --chart-axis: #b3bcc2;
-  --chart-seam: #19222a;
+  --chart-grid: #3d2f12;
+  --chart-axis: #d8c79c;
+  --chart-seam: #1f1708;
 }
 
 @layer base {
+  /* One family for titles and text (Inter, set by next/font in the root layout). */
+  html {
+    --font-display: var(--font-body);
+  }
+
   html {
     /* §2 — Inter, with the system stack as fallback. No webfont request: it would
        block first paint for a product whose landing page is measured on it. */
@@ -796,8 +808,8 @@
     --btn-hover: rgb(var(--fill-brand-hover));
     --btn-active: rgb(var(--fill-brand-active));
     /* The ripple's colour, and the resting edge where color-mix is not available. */
-    --btn-ring: 117 153 191;
-    --btn-label: var(--on-fill);
+    --btn-ring: 230 200 120;
+    --btn-label: var(--on-brand);
 
     position: relative;
     /* Contains the ::before ripple's negative z-index, so it cannot escape and paint
@@ -813,9 +825,9 @@
     min-height: 44px;
     padding-inline: 1.25rem;
     border: 2px solid rgb(var(--btn-ring));
-    border-radius: 999px;
+    border-radius: 14px;
 
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 600;
     letter-spacing: 0.01em;
     line-height: 1.2;
@@ -938,42 +950,48 @@
     --btn: var(--fill-brand);
     --btn-hover: rgb(var(--fill-brand-hover));
     --btn-active: rgb(var(--fill-brand-active));
-    --btn-ring: 117 153 191; /* #7599BF */
+    --btn-ring: 230 200 120; /* #E6C878 */
+    --btn-label: var(--on-brand);
   }
 
   .btn-accent {
     --btn: var(--fill-accent);
     --btn-hover: rgb(var(--fill-accent-hover));
     --btn-active: rgb(var(--fill-accent-active));
-    --btn-ring: 146 171 196; /* #92ABC4 */
+    --btn-ring: 110 90 50; /* #6E5A32 */
+    --btn-label: var(--on-fill);
   }
 
   .btn-checkin {
     --btn: var(--fill-checkin);
     --btn-hover: rgb(var(--fill-checkin-hover));
     --btn-active: rgb(var(--fill-checkin-active));
-    --btn-ring: 79 101 138; /* #4F658A */
+    --btn-ring: 110 160 110; /* #6EA06E */
+    --btn-label: var(--on-fill);
   }
 
   .btn-checkout {
     --btn: var(--fill-checkout);
     --btn-hover: rgb(var(--fill-checkout-hover));
     --btn-active: rgb(var(--fill-checkout-active));
-    --btn-ring: 140 89 87; /* #8C5957 */
+    --btn-ring: 200 110 100; /* #C86E64 */
+    --btn-label: var(--on-fill);
   }
 
   .btn-danger {
     --btn: var(--fill-danger);
     --btn-hover: rgb(var(--fill-danger-hover));
     --btn-active: rgb(var(--fill-danger-active));
-    --btn-ring: 202 138 134; /* #CA8A86 */
+    --btn-ring: 200 110 100; /* #C86E64 */
+    --btn-label: var(--on-fill);
   }
 
   .btn-success {
     --btn: var(--fill-success);
     --btn-hover: rgb(var(--fill-success-hover));
     --btn-active: rgb(var(--fill-success-active));
-    --btn-ring: 120 170 149; /* #78AA95 */
+    --btn-ring: 110 160 110; /* #6EA06E */
+    --btn-label: var(--on-fill);
   }
 
   .btn-warn {
@@ -981,7 +999,7 @@
     --btn-hover: rgb(var(--fill-warn-hover));
     --btn-active: rgb(var(--fill-warn-active));
     --btn-ring: 228 215 180; /* #E4D7B4 */
-    --btn-label: 22 25 28; /* #16191C on #C0A050 — 7.05:1, both themes */
+    --btn-label: 31 23 8; /* #1F1708 on #C0A050, both themes */
   }
 
   /*
@@ -1054,7 +1072,7 @@
   /* A ghost on a dark fill — a toolbar over the navy band. White, whatever the theme,
      because the band is navy whatever the theme says. */
   .btn-ghost.btn-on-fill {
-    --btn-label: 255 255 255;
+    --btn-label: 248 239 217; /* cream on the bronze bar */
     --btn-hover: rgb(255 255 255 / 0.14);
     --btn-active: rgb(255 255 255 / 0.22);
     --btn-ring: 255 255 255;
@@ -1069,11 +1087,12 @@
 
   /* The one dark pill: the back control on the auth screens. */
   .btn-back {
-    --btn: 22 28 35; /* #161C23 */
-    --btn-hover: #222b36;
-    --btn-active: #121820;
+    /* Tinted, as Apple draws a secondary control: gold ink on the pale gold wash. */
+    --btn: var(--brand-wash);
+    --btn-hover: rgb(var(--brand-wash) / 0.8);
+    --btn-active: rgb(var(--brand-wash) / 0.6);
     --btn-ring: var(--line);
-    --btn-label: 255 255 255;
+    --btn-label: var(--brand-ink);
   }
 
   /*
@@ -2258,64 +2277,33 @@
  * on the dark theme it is very nearly a no-op.
  */
 .on-black {
-  --canvas: 0 0 0;
-  --surface: 25 34 42;
-  --raised: 36 48 58;
-  --line: 94 114 129;
-  --ink: 250 251 252;
-  --ink2: 211 218 222;
-  --ink3: 179 188 194;
-  --brand-ink: 160 190 222;
-  --brand-wash: 43 63 86;
-  --brand-sub: 147 176 208;
+  /* Bronze now, not black: the Golden bar colour, with the dark theme's inks on it. */
+  --canvas: 31 23 8;
+  --surface: 42 32 16;
+  --raised: 61 47 18;
+  --line: 125 106 68;
+  --ink: 248 239 217;
+  --ink2: 216 199 156;
+  --ink3: 196 177 132;
+  --brand-ink: 241 201 79;
+  --brand-wash: 61 47 18;
+  --brand-sub: 241 201 79;
 
   /* The three link stops — see combination 3 in the button block. */
   --absent: 242 168 160;
-  --present: 131 201 170;
-  --half: 222 204 152;
+  --present: 143 208 143;
+  --half: 238 178 120;
   --aurora-orange: 240 164 106;
 
-  background-color: #000;
+  background-color: #1f1708;
   color: rgb(var(--ink2));
 }
 
 .glass-header {
-  background-color: rgb(0 0 0 / 0.9);
+  background-color: rgb(31 23 8 / 0.94); /* the bronze bar, #1F1708 */
   -webkit-backdrop-filter: saturate(180%) blur(14px);
   backdrop-filter: saturate(180%) blur(14px);
   border-bottom: 1px solid rgb(255 255 255 / 0.1);
-}
-
-/*
- * The scroll-driven 3-D reveal.
- *
- * `animation-timeline: view()` is a progressive enhancement in the truest sense: in a
- * browser without it the declaration is dropped, the animation never runs, and the
- * element sits at its final state — which is the readable one. Nothing here is
- * required for the page to work, which is why it is safe to run in CSS rather than
- * through a scroll listener on the main thread.
- */
-@supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) {
-    [data-scroll-3d] {
-      animation: scroll-3d linear both;
-      animation-timeline: view();
-      animation-range: entry 0% cover 40%;
-      transform-origin: 50% 100%;
-      will-change: transform, opacity;
-    }
-  }
-}
-
-@keyframes scroll-3d {
-  from {
-    opacity: 0;
-    transform: perspective(1200px) translateY(48px) rotateX(12deg) scale(0.96);
-  }
-  to {
-    opacity: 1;
-    transform: perspective(1200px) translateY(0) rotateX(0) scale(1);
-  }
 }
 
 /* §3.4 — the punch success wash. Fires once, never loops. */
@@ -2466,4 +2454,117 @@
     animation: none;
   }
 
+}
+
+/*
+ * TITLES IN SENTENCE CASE. `font-display` used to be Barlow Condensed set uppercase and
+ * tracked wide (the old "engineering document" look), and about eighty call sites pair it
+ * with `uppercase` and a `tracking-*`. The Golden look sets titles in Inter as written,
+ * tightly spaced, so this one rule undoes both at every call site. It sits after the
+ * Tailwind layers, so it wins over `.uppercase` and `.tracking-*` without !important.
+ */
+.font-display {
+  text-transform: none;
+  letter-spacing: -0.01em;
+}
+
+/*
+ * §7d — the landing page's flow diagram. Gold dashes march from one step to the next
+ * (down on a phone, across on a wide screen), and each step's ring breathes in turn.
+ * Decoration only: with reduced motion both stand still and the diagram reads the same.
+ */
+.flow-line {
+  background-image: repeating-linear-gradient(180deg, rgb(var(--brand)) 0 8px, transparent 8px 16px);
+  background-size: 100% 16px;
+  animation: flow-y 0.9s linear infinite;
+}
+@media (min-width: 1024px) {
+  .flow-line {
+    background-image: repeating-linear-gradient(90deg, rgb(var(--brand)) 0 8px, transparent 8px 16px);
+    background-size: 16px 100%;
+    animation-name: flow-x;
+  }
+}
+@keyframes flow-y {
+  to { background-position: 0 16px; }
+}
+@keyframes flow-x {
+  to { background-position: 16px 0; }
+}
+.flow-pulse {
+  animation: flow-pulse 2.4s ease-out infinite;
+  opacity: 0;
+}
+@keyframes flow-pulse {
+  0% { transform: scale(1); opacity: 0.7; }
+  70%, 100% { transform: scale(1.35); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .flow-line,
+  .flow-pulse {
+    animation: none;
+  }
+}
+
+/*
+ * §7a — the landing hero. Always cream, in dark mode too: the films are drawn on this
+ * exact cream, so the section re-declares the light neutrals it uses and the film's edge
+ * disappears into it. The glow matches the one in the films' top-right corner.
+ */
+.hero-cream {
+  color-scheme: light;
+  --canvas: 248 239 217;
+  --surface: 253 246 230;
+  --raised: 255 249 236;
+  --line: 181 156 95;
+  --hairline: 234 220 178;
+  --ink: 34 25 10;
+  --ink2: 92 74 34;
+  --ink3: 106 86 40;
+  --brand-ink: 125 91 12;
+  --brand-wash: 243 230 191;
+  --present: 47 107 47;
+  --on-fill: 255 246 224;
+  background:
+    radial-gradient(760px 520px at 100% 0%, rgb(247 222 151) 0%, rgb(247 222 151 / 0) 62%),
+    rgb(248 239 217);
+}
+/* A phone: the film sits under the text, fading in from above. */
+.hero-film {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 10%);
+  mask-image: linear-gradient(to bottom, transparent, #000 10%);
+}
+/* Wide: the film fills the right half, fading in from the left and out at the bottom. */
+@media (min-width: 1024px) {
+  .hero-film {
+    -webkit-mask-image:
+      linear-gradient(to right, transparent, #000 9%),
+      linear-gradient(to top, transparent, #000 8%);
+    -webkit-mask-composite: source-in;
+    mask-image:
+      linear-gradient(to right, transparent, #000 9%),
+      linear-gradient(to top, transparent, #000 8%);
+    mask-composite: intersect;
+  }
+}
+/* The three lines change with the film; they arrive rather than snap. */
+.hero-lines > li {
+  animation: hero-line 420ms ease-out both;
+}
+.hero-lines > li:nth-child(2) {
+  animation-delay: 70ms;
+}
+.hero-lines > li:nth-child(3) {
+  animation-delay: 140ms;
+}
+@keyframes hero-line {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hero-lines > li {
+    animation: none;
+  }
 }

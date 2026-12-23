@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { Route } from "next";
 import { useEffect, useState } from "react";
 import { env } from "../../lib/env";
+import { MAKER } from "../../lib/brand";
 import { SyncPill } from "./SyncPill";
 import { NAV_ICONS, type NavIconName } from "./NavIcons";
 import { SignOutButton } from "./SignOutButton";
@@ -210,6 +211,14 @@ export function AppShell({
    */
   const notices = nav.find((item) => item.icon === "announcements");
 
+  // The phone header names the screen, as the app does: the deepest nav entry the address is
+  // in. Off the nav (a profile page, a pending employee) it falls back to company and role.
+  const here = [...nav, ...settingsNav]
+    .filter((item) => pathname === item.href || pathname.startsWith(`${item.href}/`))
+    .sort((x, y) => y.href.length - x.href.length)[0];
+  const pageTitle = here ? here.label : tenantName;
+  const pageSub = here ? tenantName : tenantSub;
+
   /**
    * Starts expanded and corrects itself after mount rather than reading localStorage
    * during render: the server has no idea what this user chose, and rendering the
@@ -317,167 +326,43 @@ export function AppShell({
        * The one radius left is the content sheet's, which is an interior edge between two
        * surfaces rather than the outside of the app.
        */}
-      <header className="sticky top-0 z-30 flex flex-col gap-[14px] bg-nav px-[18px] pb-4 pt-[calc(env(safe-area-inset-top)+14px)] print:hidden lg:hidden">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 bg-nav px-4 pb-3 pt-[calc(env(safe-area-inset-top)+10px)] print:hidden lg:hidden">
         {/*
-         * PURE IDENTITY: what product, then whose data. The band used to carry the sync
-         * pill and a sign-out chip as well; both now live in the More sheet, because on
-         * a phone this band is on screen for every second of every session and neither
-         * of them is something you look at more than once a day.
-         *
-         * What stays is the pair of questions worth answering permanently — which
-         * product am I in, and whose records are these — and the name now gets the full
-         * width instead of sharing the row with a control.
+         * THE APP'S HEADER (apps/mobile/src/ui/shell.tsx, the Golden look): one bronze row,
+         * the screen's name over the company's, and a round bell, in the app's cream (navText)
+         * and hairline (navLine). A phone sees the same
+         * header in the browser as in the installed app.
          */}
-        <div className="flex items-center justify-between gap-3">
-          <Link
-            href={nav[0]?.href ?? ("/" as Route)}
-            className="flex min-w-0 items-center gap-2 text-white"
-          >
-            <img
-              src={env.NEXT_PUBLIC_APP_LOGO_URL}
-              alt=""
-              width={20}
-              height={20}
-              className="h-5 w-auto shrink-0"
-            />
-            {/*
-             * THE WORDMARK, at the handoff's 19px / .22em. That tracking is most of the
-             * effect — a condensed face set wide is the whole "engineering document"
-             * idiom, and at the old label size it read as a caption instead.
-             */}
-            <span className="truncate font-display text-[19px] font-semibold uppercase leading-none tracking-[0.22em]">
-              {env.NEXT_PUBLIC_APP_NAME}
-            </span>
-          </Link>
-          {/*
-           * THE FALLBACK, and the reason this is not simply deleted.
-           *
-           * Sync and sign-out moved into the More sheet — but that sheet is opened from
-           * the tab bar, and a shell with no nav (a PENDING EMPLOYEE) has no tab bar to
-           * open it from. Moving them unconditionally would strand that person on
-           * /employee/pending with no way to sign out, which is the single control they
-           * are most likely to want: it is the screen you land on when you signed up
-           * against the wrong company.
-           *
-           * So when there is no bar, the band keeps them. onFill: this is the brand
-           * field, not a page surface.
-           */}
-          <div className="flex shrink-0 items-center gap-1">
-            {!hasNav && showSync && <SyncPill onFill />}
-
-            {/*
-             * THE BELL — the handoff's 34px hairline square, with the red count
-             * overlapping its top-right corner.
-             *
-             * ROUNDED AT `ctl` (10px), which the handoff draws square. On a 34px box that
-             * radius is enough to soften the corner without turning it into a lozenge,
-             * and it is the same value every field and control in the console already
-             * takes — so the one bordered box on the band matches the rest of the app
-             * rather than the one plate it was drawn on.
-             *
-             * DRAWN AT 34px AND HIT AT 44px. §9's tap target is not negotiable on a
-             * shop-floor phone, and the handoff's square is 10px short of it. The
-             * `::before` inset resolves that without changing a pixel of the drawing:
-             * the box stays 34px, the touch area extends 5px past it on every side. A
-             * design and an ergonomic minimum disagreeing is not a reason to drop
-             * either — it is a reason for the visible box and the pressable box to stop
-             * being the same box.
-             *
-             * The count is the accessible name, not a decoration beside it. "Notices"
-             * with a 3 hanging off it announces as "Notices 3", which says nothing about
-             * what the 3 counts — so the label spells it out and the badge is hidden.
-             */}
-            {notices && (
-              <Link
-                href={notices.href}
-                aria-current={pathname === notices.href ? "page" : undefined}
-                aria-label={
-                  notices.badge
-                    ? `${notices.label}, ${notices.badge} unread`
-                    : notices.label
-                }
-                className="relative flex h-[34px] w-[34px] items-center justify-center rounded-ctl border border-white/[0.18] text-white transition-colors duration-micro before:absolute before:-inset-[5px] before:content-[''] hover:bg-white/[0.08]"
-              >
-                {(() => {
-                  const Bell = NAV_ICONS[notices.icon];
-                  return <Bell className="h-[17px] w-[17px]" />;
-                })()}
-
-                {/*
-                 * OVERLAPPING THE CORNER, not tucked inside it — the handoff hangs the
-                 * badge 6px off the top and right of the square, which is what makes it
-                 * read as applied to the button rather than as part of its contents.
-                 *
-                 * The one round object on this screen apart from the Live disc, and the
-                 * handoff says so explicitly: radius 0 everywhere, "only the badge (8px
-                 * pill) and Live FAB (circle) are round".
-                 */}
-                {notices.badge ? (
-                  <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-[8px] bg-badge px-1 text-[10px] font-bold leading-none text-white">
-                    <span aria-hidden="true">
-                      {notices.badge > 9 ? "9+" : notices.badge}
-                    </span>
-                  </span>
-                ) : null}
-              </Link>
-            )}
-          </div>
+        <div className="min-w-0">
+          <p className="truncate text-[28px] font-bold leading-[34px] tracking-[-0.02em] text-[#FBF3DC]">
+            {pageTitle}
+          </p>
+          <p className="truncate text-[12px] leading-4 text-nav-muted">{pageSub}</p>
         </div>
 
-        {/*
-         * THE IDENTITY BLOCK — the person over the company, at the handoff's sizes: 24px
-         * condensed at .06em over 11px at .28em. The two rows are one unit with a 2px
-         * gap, which is why they are no longer two separately-margined blocks.
-         */}
-        <div className="flex flex-col gap-0.5">
-          <div className="flex items-center gap-2">
-            {tenantLogoUrl && (
-              /*
-               * `object-contain` on a fixed box, never `cover`: a logo is a mark, and a
-               * cropped mark is a defaced one. A plain <img> because the src is a
-               * short-lived signed link to a private bucket — the one thing next/image
-               * cannot fetch and cache.
-               */
-              <img
-                src={tenantLogoUrl}
-                alt=""
-                /*
-                 * ROUNDED, and `object-contain` is why it is safe to round. The image is
-                 * fitted inside the 24px box rather than cropped to fill it, so the
-                 * corners being clipped removes empty box, not artwork — the mark itself
-                 * never touches them. `bg-white/10` gives a logo with a transparent
-                 * ground something to sit on, so a dark mark does not vanish into the
-                 * band.
-                 */
-                className="h-6 w-6 shrink-0 rounded-pill bg-white/10 object-contain"
-              />
-            )}
-            <p className="truncate font-display text-2xl font-semibold uppercase leading-none tracking-[0.06em] text-white">
-              {tenantName}
-            </p>
-          </div>
+        <div className="flex shrink-0 items-center gap-2">
+          {/* No tab bar (a pending employee): sync and sign-out stay here, or they are unreachable. */}
+          {!hasNav && showSync && <SyncPill onFill />}
+          {!hasNav && <SignOutButton loginHref={loginHref} />}
 
-          <div className="flex items-center justify-between gap-3">
-            {/*
-             * `nav-muted`, and NOT the mono face any more. The company line is set in the
-             * body face at 11px/.28em — wide tracking is what carries the "plate
-             * annotation" reading, and a monospace was doing that job with letterforms
-             * instead of with space.
-             */}
-            <span className="min-w-0 truncate text-[11px] uppercase leading-none tracking-[0.28em] text-nav-muted">
-              {tenantSub}
-            </span>
-          {/*
-           * Same fallback as the pill above: only when there is no tab bar, and so no
-           * More sheet, to hold it.
-           *
-           * No `tone` override any more. This used to pass `btn-ghost btn-on-fill`,
-           * because the old default was red TEXT and red text on the brand band is
-           * nearly invisible. The default is now a filled `btn-danger`, which carries
-           * its own white label and needs nothing special to sit on a coloured field.
-           */}
-            {!hasNav && <SignOutButton loginHref={loginHref} />}
-          </div>
+          {notices && (
+            <Link
+              href={notices.href}
+              aria-current={pathname === notices.href ? "page" : undefined}
+              aria-label={notices.badge ? `${notices.label}, ${notices.badge} unread` : notices.label}
+              className="relative flex h-11 w-11 items-center justify-center rounded-pill border border-[#3D2F12] text-[#FBF3DC] transition-colors duration-micro hover:bg-white/[0.08]"
+            >
+              {(() => {
+                const Bell = NAV_ICONS[notices.icon];
+                return <Bell className="h-5 w-5" />;
+              })()}
+              {notices.badge ? (
+                <span className="absolute -right-1 -top-1 flex h-5 min-w-[20px] items-center justify-center rounded-[10px] bg-badge px-1 text-[12px] font-bold leading-none text-white">
+                  <span aria-hidden="true">{notices.badge > 9 ? "9+" : notices.badge}</span>
+                </span>
+              ) : null}
+            </Link>
+          )}
         </div>
       </header>
 
@@ -554,13 +439,13 @@ export function AppShell({
                  * sentence case and a smaller size are what make it read as a byline.
                  *
                  * aria-hidden keeps the link's accessible name "VISION" rather than
-                 * "VISION by Anoop Kumar"; this is a decorative mark, not a destination.
+                 * "VISION JB Crownstone…"; this is a decorative mark, not a destination.
                  */}
                 <span
                   aria-hidden="true"
-                  className="mt-1 font-mono text-[10px] leading-none tracking-[0.1em] text-nav-muted"
+                  className="mt-1 text-[11px] font-medium leading-none text-nav-muted"
                 >
-                  By {env.NEXT_PUBLIC_FOUNDER_NAME}
+                  {MAKER}
                 </span>
               </span>
             </Link>

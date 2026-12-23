@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useApi, authedFetch, formatMoney, formatTime } from "../../../lib/useApi";
+import { useApi, authedFetch, formatMoney, formatTime, primeCache } from "../../../lib/useApi";
 import { useLiveReload } from "../../../lib/live";
 import { formatDate, weekdayName } from "../../../lib/dates";
 import { changePercent, refreshedLabel, trendPoints } from "../../../lib/dashboard";
@@ -186,9 +186,16 @@ export default function DashboardPage() {
   );
 
   // Adopt the server's period once, so the filter starts on the month it returned.
+  // The dated request for that same period would return this very answer, so it is
+  // cached under the dated path first instead of being fetched a second time.
   useEffect(() => {
-    if (!period && data) setPeriod(periodOf(data.period.from, data.period.to));
-  }, [data, period]);
+    if (period || !data) return;
+    const adopted = periodOf(data.period.from, data.period.to);
+    const dated = periodQuery(adopted);
+    // Only a finished answer is fresh; a stale one painted while loading must not be primed.
+    if (dated && !loading) primeCache(`/owner/dashboard${dated}`, data);
+    setPeriod(adopted);
+  }, [data, period, loading]);
 
   // The range lives in the address bar, so a view is shareable and survives a refresh.
   useEffect(() => {

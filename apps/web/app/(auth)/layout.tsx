@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { env } from "../../lib/env";
+import { MAKER } from "../../lib/brand";
 import { AuthNav } from "../../components/ui/AuthNav";
 import { MotionProvider } from "../../components/motion/MotionProvider";
 import { PageTransition } from "../../components/motion/PageTransition";
@@ -77,8 +78,8 @@ export default function AuthLayout({
                 Privacy
               </Link>
             </div>
-            <span className="font-mono uppercase tracking-[0.14em]">
-              by {env.NEXT_PUBLIC_FOUNDER_NAME}
+            <span className="whitespace-nowrap">
+              {MAKER} · {env.NEXT_PUBLIC_FOUNDER_NAME}
             </span>
           </div>
         </footer>

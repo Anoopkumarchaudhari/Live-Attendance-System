@@ -64,12 +64,12 @@ export function ThemeToggle({
   compact?: boolean;
 }) {
   /*
-   * Starts on 'system' and corrects itself after mount rather than reading
+   * Starts on light (the default when nothing is saved) and corrects itself after mount rather than reading
    * localStorage during render — the server has no idea what this browser chose, and
    * rendering the wrong segment as selected is a hydration mismatch React resolves by
    * throwing the markup away.
    */
-  const [choice, setChoice] = useState<Choice>("system");
+  const [choice, setChoice] = useState<Choice>("light");
 
   useEffect(() => {
     const saved = window.localStorage.getItem(KEY);

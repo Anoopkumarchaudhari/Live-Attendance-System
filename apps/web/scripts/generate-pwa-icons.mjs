@@ -70,7 +70,7 @@ const MASKABLE_SCALE = 0.62;
  * tile — and this mark has a black pupil and a dark grey crescent that would vanish into
  * it. An opaque tile is the only way the icon looks the same on every device.
  */
-const PLATE = { r: 255, g: 255, b: 255, a: 255 };
+const PLATE = { r: 31, g: 23, b: 8, a: 255 }; // #1F1708, the bronze bar
 
 // ── PNG decode ────────────────────────────────────────────────────────────────
 

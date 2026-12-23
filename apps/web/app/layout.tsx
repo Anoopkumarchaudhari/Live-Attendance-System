@@ -1,33 +1,21 @@
 import type { Metadata, Viewport } from 'next';
-import { Barlow, Barlow_Condensed } from 'next/font/google';
+import { Inter } from 'next/font/google';
 import { env } from '../lib/env';
 import { AppBanners } from '../components/pwa/AppBanners';
 import './globals.css';
 
 /**
- * The VISION pair: Barlow Condensed over Barlow.
+ * Inter, the Android app's face, for everything: titles and body alike.
  *
- * BOTH SELF-HOSTED. §2 forbids a webfont REQUEST — a blocking round trip to a third
- * party before first paint — not a webfont. next/font downloads these at build time,
- * emits the files from our own origin and inlines the @font-face, so there is no
- * request to fonts.googleapis.com at runtime and nothing for a slow DNS lookup to
- * stall. That is the same mechanism the condensed display face already used; only the
- * families changed.
- *
- * THE BODY FACE IS NEW HERE. It used to be the system stack, which is why `sans` in the
- * preset still lists one — Barlow is now first and the stack is the fallback for the
- * seconds before it lands and for anyone blocking fonts outright.
+ * SELF-HOSTED. next/font downloads it at build time and serves it from our own origin,
+ * so there is no request to fonts.googleapis.com at runtime (§2). Both variables point at
+ * the one family: `--font-display` used to carry Barlow Condensed for uppercase titles,
+ * and the Golden look sets titles in Inter, sentence case (see `.font-display` in
+ * globals.css), so every call site keeps working without being touched.
  */
-const display = Barlow_Condensed({
+const inter = Inter({
   subsets: ['latin'],
-  weight: ['400', '600'],
-  variable: '--font-display',
-  display: 'swap',
-});
-
-const body = Barlow({
-  subsets: ['latin'],
-  weight: ['400', '500', '700'],
+  weight: ['400', '500', '600', '700'],
   variable: '--font-body',
   display: 'swap',
 });
@@ -122,7 +110,7 @@ export const metadata: Metadata = {
  * 1.4.4): this app is read by people checking a salary figure on a 5-inch screen.
  */
 export const viewport: Viewport = {
-  themeColor: '#050E25',
+  themeColor: '#1F1708',
   viewportFit: 'cover',
 };
 
@@ -159,7 +147,7 @@ const NO_JS_RESET = `
  * toggle feel broken however correct it is afterwards.
  *
  * THREE STATES, RESOLVED HERE RATHER THAN IN CSS. 'light' and 'dark' are explicit;
- * 'system' — and no stored value at all — reads the OS. Doing the resolution in
+ * 'system' reads the OS. No stored value means light: the site opens light for everyone until they pick otherwise. Doing the resolution in
  * JavaScript is what lets globals.css carry ONE dark block keyed on the attribute
  * instead of forty tokens written twice, once for the choice and once for the media
  * query.
@@ -172,7 +160,7 @@ const NO_JS_RESET = `
  */
 const THEME_INIT = `
 try {
-  var choice = localStorage.getItem('la.theme') || 'system';
+  var choice = localStorage.getItem('la.theme') || 'light';
   var dark = choice === 'dark' || (choice === 'system' &&
     window.matchMedia('(prefers-color-scheme: dark)').matches);
   if (dark) document.documentElement.setAttribute('data-theme', 'dark');
@@ -200,7 +188,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="en"
       suppressHydrationWarning
-      className={`${display.variable} ${body.variable}`}
+      className={inter.variable}
     >
       <head>
         {/* Before the stylesheet's first paint — see THEME_INIT. */}

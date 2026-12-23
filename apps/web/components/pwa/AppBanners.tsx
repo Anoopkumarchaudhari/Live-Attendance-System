@@ -111,14 +111,11 @@ export function AppBanners() {
         alt=""
         width={36}
         height={36}
-        className="h-9 w-9 shrink-0"
+        className="h-9 w-9 shrink-0 rounded-[10px]"
       />
       <div className="min-w-0 flex-1">
         <p className="truncate text-body font-medium text-ink">
           Install {env.NEXT_PUBLIC_APP_NAME}
-        </p>
-        <p className="mt-0.5 text-label text-ink2">
-          Opens from your home screen, full screen, no browser bar.
         </p>
       </div>
 

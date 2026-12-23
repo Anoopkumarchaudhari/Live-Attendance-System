@@ -224,7 +224,6 @@ export default function OwnerSignupPage() {
   return (
     <AuthCard
       title="Create your company"
-      subtitle="Four steps. Nothing is created until the last one."
       wide
       back={<BackButton href="/choose-role" onBack={step > 1 ? () => goTo(step - 1) : undefined} />}
     >
@@ -236,7 +235,7 @@ export default function OwnerSignupPage() {
             {/* The two halves of the question — the company and the person — sit side
                 by side from md up, like two panels of the same sheet. */}
             <div className="grid gap-6 md:grid-cols-2 md:gap-8">
-            <FormSection title="Your company" description="What your staff will see." meta="Step 1 / 4">
+            <FormSection title="Your company" meta="Step 1 / 4">
               <Field
                 label="Company name"
                 value={details.companyName}
@@ -264,7 +263,7 @@ export default function OwnerSignupPage() {
               </FieldRow>
             </FormSection>
 
-            <FormSection title="Your account" description="You sign in with this.">
+            <FormSection title="Your account">
               <Field
                 label="Your name"
                 value={details.ownerName}

@@ -133,7 +133,6 @@ export default function ForgotPasswordPage() {
   return (
     <AuthCard
       title="Forgot your password"
-      subtitle="We will email you a code to set a new one."
       back={<BackButton href="/choose-role" />}
     >
       <form onSubmit={askForCode} className="space-y-5">

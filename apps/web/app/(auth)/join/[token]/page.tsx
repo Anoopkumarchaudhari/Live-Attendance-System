@@ -179,10 +179,9 @@ export default function JoinByQrPage() {
   return (
     <AuthCard
       title={`Join ${link.companyName}`}
-      subtitle="Fill this in once. You punch in after your employer approves you."
     >
       <form onSubmit={submit} className="space-y-6">
-        <FormSection title="Your details" description="You sign in with these.">
+        <FormSection title="Your details">
           <Field
             label="Full name"
             value={details.name}

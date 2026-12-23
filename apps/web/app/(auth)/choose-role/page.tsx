@@ -18,20 +18,18 @@ export const metadata: Metadata = {
  */
 const ROLES = [
   {
-    index: '01 — Owner',
+    index: 'Owner',
     href: '/owner/signup',
     signIn: '/owner/login',
     title: 'I run the business',
-    body: 'Create the company, set the rules, approve your staff and see everyone’s attendance.',
-    note: 'You will get a company code to share with your team.',
+    body: 'Set up your company and your staff.',
   },
   {
-    index: '02 — Staff',
+    index: 'Staff',
     href: '/employee/signup',
     signIn: '/employee/login',
     title: 'I work here',
-    body: 'Join a company that already exists, punch in and out, and see your own record.',
-    note: 'You will need your employer’s company code.',
+    body: 'Join your company and check in.',
   },
 ] as const;
 
@@ -44,9 +42,6 @@ export default function ChooseRolePage() {
       <h1 className="font-display text-3xl font-bold uppercase leading-none tracking-tight text-brand-ink sm:text-4xl">
         Which describes you?
       </h1>
-      <p className="mt-2 text-body text-ink3">
-        This decides how your account is set up, so it is asked first.
-      </p>
 
       <div className="mt-8 grid gap-6 sm:grid-cols-2">
         {ROLES.map((role) => (
@@ -63,9 +58,7 @@ export default function ChooseRolePage() {
                 {role.title}
               </h2>
               <p className="mt-2 text-body leading-relaxed text-ink2">{role.body}</p>
-              <p className="mt-3 flex-1 border-t border-line pt-3 text-label text-ink3">
-                {role.note}
-              </p>
+              <span className="flex-1" />
 
               <Link
                 href={role.href}
@@ -99,10 +92,6 @@ export default function ChooseRolePage() {
           <h2 className="font-display text-xl font-bold uppercase tracking-wide text-brand-ink">
             The owner set up an account for me
           </h2>
-          <p className="mt-1 text-body leading-relaxed text-ink2">
-            Sign in with your email and the password your employer gave you, to use
-            the screens they shared with you.
-          </p>
         </div>
         <Link href="/delegate/login" className="btn btn-secondary shrink-0">
           Designate Owner

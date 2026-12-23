@@ -123,7 +123,6 @@ export default function DelegateLoginPage() {
   return (
     <AuthCard
       title="Staff console sign-in"
-      subtitle="For accounts your employer created for you to view records."
       back={<BackButton href="/choose-role" />}
     >
       <form onSubmit={submitCredentials} className="space-y-5">

@@ -1,6 +1,14 @@
 import Link from 'next/link';
 import { env } from '../../lib/env';
-import { addressLines, contact, hasAddress, hasPhone, legalEntity, socials } from '../../lib/brand';
+import {
+  addressLines,
+  contact,
+  hasAddress,
+  hasPhone,
+  legalEntity,
+  MAKER,
+  socials,
+} from '../../lib/brand';
 
 /**
  * §7e — four columns, then a bottom bar.
@@ -38,7 +46,14 @@ export function Footer() {
             {env.NEXT_PUBLIC_APP_NAME}
           </h2>
           <p className="mt-3 text-body text-ink3">{env.NEXT_PUBLIC_APP_TAGLINE}</p>
-          <p className="mt-3 text-body text-ink3">by {env.NEXT_PUBLIC_FOUNDER_NAME}</p>
+          {/* The maker, then the developer with a role tag in place of "Developed by". */}
+          <p className="mt-3 text-body font-semibold text-ink2">{MAKER}</p>
+          <p className="mt-1.5 flex items-center gap-2 text-body text-ink3">
+            {env.NEXT_PUBLIC_FOUNDER_NAME}
+            <span className="rounded-pill bg-brand-wash px-2 py-0.5 text-[11px] font-bold uppercase tracking-[0.08em] text-brand-ink">
+              Developer
+            </span>
+          </p>
 
           {/*
            * THE PERMANENT WAY TO THE INSTALL PAGE.

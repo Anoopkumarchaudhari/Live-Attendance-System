@@ -12,6 +12,13 @@ import './lib/env';
  */
 const config: NextConfig = {
   reactStrictMode: true,
+  /**
+   * `next dev` only. By default it throws a compiled page away after a minute unused and
+   * keeps just a handful, so going back to any console screen recompiled it (measured: 0.07 s
+   * warm, 1.1 s after 75 s idle). Keep every screen compiled for an hour instead. No effect
+   * on `next build` / production.
+   */
+  onDemandEntries: { maxInactiveAge: 60 * 60 * 1000, pagesBufferLength: 100 },
   transpilePackages: ['@liveattendance/shared'],
   poweredByHeader: false,
   // Catches a link to a route that does not exist at build time rather than as a 404

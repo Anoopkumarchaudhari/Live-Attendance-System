@@ -624,7 +624,7 @@ function DayCell({
     >
       <span className="flex w-full items-start justify-between gap-1">
         {isToday ? (
-          <span className="tnum flex h-6 min-w-[24px] items-center justify-center rounded-pill bg-brand px-1 font-display text-body font-bold leading-none text-white sm:h-8 sm:min-w-[32px] sm:text-[20px]">
+          <span className="tnum flex h-6 min-w-[24px] items-center justify-center rounded-pill bg-brand px-1 font-display text-body font-bold leading-none text-on-brand sm:h-8 sm:min-w-[32px] sm:text-[20px]">
             {date}
           </span>
         ) : (

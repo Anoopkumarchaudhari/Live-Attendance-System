@@ -66,6 +66,8 @@ export const preset = {
         'brand-hover': channel('fill-brand-hover'),
         'brand-active': channel('fill-brand-active'),
         'on-fill': channel('on-fill'),
+        // The dark label a gold fill carries (gold is too light for cream text).
+        'on-brand': channel('on-brand'),
 
         /**
          * ── Attendance status: fill + ink PAIRS ──
@@ -233,7 +235,9 @@ export default preset;
  * transformed, and a parent's clipped background cannot paint into a child's
  * compositing layer — the headline renders transparent over nothing.
  */
-export const TAGLINE_GRADIENT = ['#2F5C8A', '#3D6FA5', '#5B87B8'] as const;
+// Ink to gold ink: the hero is cream (#F8EFD9) on both themes, where every
+// stop is at least 4.5:1.
+export const TAGLINE_GRADIENT = ['#22190A', '#4F3A0E', '#7D5B0C'] as const;
 
 /**
  * §4.3 — colour is never the only signal.

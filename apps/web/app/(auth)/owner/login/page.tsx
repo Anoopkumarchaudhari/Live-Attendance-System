@@ -131,7 +131,6 @@ export default function OwnerLoginPage() {
   return (
     <AuthCard
       title="Owner sign-in"
-      subtitle="Your email, then a code we send you."
       back={<BackButton href="/choose-role" />}
     >
       <form onSubmit={submitCredentials} className="space-y-5">

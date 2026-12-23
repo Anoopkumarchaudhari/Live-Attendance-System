@@ -311,10 +311,10 @@ function CentreMarker({
         center: position,
         radius: radiusM,
         // The brand blue at low alpha, matching the geofence card the employee sees.
-        strokeColor: "#3D6FA5",
+        strokeColor: "#9C7A1A",
         strokeOpacity: 0.9,
         strokeWeight: 1.5,
-        fillColor: "#3D6FA5",
+        fillColor: "#D4A72C",
         fillOpacity: 0.12,
         clickable: false,
       });

@@ -91,7 +91,7 @@ export default function manifest(): MetadataRoute.Manifest {
 
     /**
      * The status bar behind the phone header, and the title bar of the installed desktop
-     * window. #050E25 is the chrome navy — `--nav` in globals.css — hand-copied because
+     * window. #1F1708 is the bronze bar — `--nav` in globals.css — hand-copied because
      * a manifest cannot read a CSS variable.
      *
      * KEEP THIS IN STEP WITH THE BAND, which has now moved twice. A manifest left behind
@@ -101,17 +101,14 @@ export default function manifest(): MetadataRoute.Manifest {
      * The matching <meta name="theme-color"> lives in the root layout's viewport export;
      * both are needed, because iOS reads the meta tag and ignores this.
      */
-    theme_color: '#050E25',
+    theme_color: '#1F1708',
     /**
-     * The splash screen Android paints while the app boots. #F2F2F3 is --ground, the
-     * phone's own light technical ground, so the splash hands over to the real first
-     * paint without a flash.
-     *
-     * A manifest gets ONE value and cannot media-query it, so a dark-theme launch does
-     * flash light for the moment before CSS applies. Choosing the navy instead would trade
-     * that for a flash on every LIGHT launch, and would not match the app on either.
+     * The splash screen Android paints while the app boots: the bronze bar colour, the
+     * same as the Android app's own start screen, with the golden iris in the middle.
+     * Bronze rather than the cream page because the first thing on screen is the bronze
+     * header either way, so the hand-over has no flash on the light or the dark theme.
      */
-    background_color: '#F2F2F3',
+    background_color: '#1F1708',
 
     /**
      * Two purposes, four files, and the split matters.

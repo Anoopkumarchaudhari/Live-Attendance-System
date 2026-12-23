@@ -61,7 +61,7 @@ export function BackButton({
       // geometry and the focus ring with it.
       //
       // The uppercasing is still CSS, so the accessible name stays the plain word.
-      className="btn btn-back btn-sm font-mono uppercase tracking-[0.14em]"
+      className="btn btn-back btn-sm"
     >
       {/* Decorative: the visible word "Back" is already the accessible name, and an
           icon with its own label would make a screen reader say it twice. */}

@@ -355,6 +355,15 @@ export function invalidate(path: string): void {
   reads.invalidate(path);
 }
 
+/**
+ * Stores an answer under a path that was not the one fetched, when the caller knows the
+ * two are the same answer — a screen that asked for "the default period" and is about to
+ * re-ask for that period by its dates. Saves the duplicate round trip.
+ */
+export function primeCache(path: string, value: unknown): void {
+  reads.set(path, value);
+}
+
 function cachedFetch<T>(path: string): Promise<T> {
   const existing = inFlight.get(path);
   if (existing) return existing as Promise<T>;

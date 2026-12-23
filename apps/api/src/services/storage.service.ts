@@ -26,6 +26,28 @@ import type { Env } from '../env.js';
 export const PRESIGNED_UPLOAD_TTL_SECONDS = 300;
 export const SIGNED_DOWNLOAD_TTL_SECONDS = 300;
 
+/**
+ * Download URLs are signed against the START of a 10-minute window, not "now".
+ *
+ * A URL signed at the current second is different on every API response, so the browser
+ * re-downloaded every photo and logo on every screen (the company logo alone is often
+ * hundreds of KB, at one full round trip to a distant server each time). Signed against
+ * the window start, the same key gives a byte-identical URL for 10 minutes and the
+ * browser cache answers it.
+ *
+ * Every URL is still valid for at least SIGNED_DOWNLOAD_TTL_SECONDS after it is handed
+ * out; the cost is that it can live up to TTL + window (15 minutes) instead of 5.
+ */
+export const SIGNED_DOWNLOAD_WINDOW_SECONDS = 600;
+
+export function downloadSigning(nowMs: number): { signingDate: Date; expiresIn: number } {
+  const windowMs = SIGNED_DOWNLOAD_WINDOW_SECONDS * 1000;
+  return {
+    signingDate: new Date(Math.floor(nowMs / windowMs) * windowMs),
+    expiresIn: SIGNED_DOWNLOAD_TTL_SECONDS + SIGNED_DOWNLOAD_WINDOW_SECONDS,
+  };
+}
+
 /** A 400 px JPEG at quality 72 is ~40–80 KB. Anything past this is not that. */
 export const MAX_PHOTO_BYTES = 512 * 1024;
 
@@ -265,10 +287,16 @@ export function createStorage(env: Env): Storage {
 
     /** The bucket is private; photos are only ever served through a short-lived URL. */
     async createDownloadUrl(photoKey) {
+      const signing = downloadSigning(Date.now());
       return getSignedUrl(
         client,
-        new GetObjectCommand({ Bucket: env.S3_BUCKET, Key: photoKey }),
-        { expiresIn: SIGNED_DOWNLOAD_TTL_SECONDS },
+        new GetObjectCommand({
+          Bucket: env.S3_BUCKET,
+          Key: photoKey,
+          // Keys are never reused (a UUID each), so a copy can be kept as long as its URL lives.
+          ResponseCacheControl: `private, max-age=${signing.expiresIn}, immutable`,
+        }),
+        signing,
       );
     },
 

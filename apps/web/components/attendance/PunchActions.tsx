@@ -62,7 +62,7 @@ function Waves() {
         <span
           key={delay}
           aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 top-1/2 h-12 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white/70 animate-[punch-wave_1.8s_ease-out_infinite] motion-reduce:animate-none motion-reduce:opacity-0"
+          className="pointer-events-none absolute left-1/2 top-1/2 h-12 w-12 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-current animate-[punch-wave_1.8s_ease-out_infinite] motion-reduce:animate-none motion-reduce:opacity-0"
           style={{ animationDelay: `${delay}ms` }}
         />
       ))}
@@ -71,7 +71,7 @@ function Waves() {
 }
 
 const ENABLED: Record<PunchDirection, string> = {
-  // Navy for arriving, maroon-red for leaving — the §1.2 punch tokens, unchanged.
+  // Green for arriving, red for leaving — the §1.2 punch tokens, unchanged.
   in: "btn-checkin",
   out: "btn-checkout",
 };
@@ -153,9 +153,9 @@ function PunchButton({
         <HotspotIcon
           className={`relative h-9 w-9 ${
             enabled
-              ? "text-white"
+              ? "text-current"
               : // The inert one keeps its own hue at low emphasis, so the pair still
-                // reads as "navy = in, red = out" when neither is available.
+                // reads as "green = in, red = out" when neither is available.
                 direction === "in"
                 ? "text-checkin/45"
                 : "text-checkout/45"

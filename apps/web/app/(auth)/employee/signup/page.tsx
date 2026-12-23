@@ -129,7 +129,6 @@ export default function EmployeeSignupPage() {
   return (
     <AuthCard
       title="Join your company"
-      subtitle="Four steps. You punch in once your employer approves you."
       back={
         <BackButton
           href="/choose-role"
@@ -141,7 +140,7 @@ export default function EmployeeSignupPage() {
 
       {step === 1 && (
         <form onSubmit={submitDetails} className="space-y-6">
-          <FormSection title="Your details" description="You sign in with this." meta="Step 1 / 4">
+          <FormSection title="Your details" meta="Step 1 / 4">
             <Field label="Full name" value={details.name} onChange={set('name')} required autoComplete="name" />
             <Field label="Email" type="email" value={details.email} onChange={set('email')} required autoComplete="email" inputMode="email" />
             <FieldRow>
@@ -178,7 +177,7 @@ export default function EmployeeSignupPage() {
 
       {step === 2 && (
         <div className="space-y-6">
-          <FormSection title="Review" description="Check this before you send it." meta="Step 2 / 4">
+          <FormSection title="Review" meta="Step 2 / 4">
             <dl className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface text-body">
               {[
                 ['Name', details.name],
@@ -214,7 +213,6 @@ export default function EmployeeSignupPage() {
         <form onSubmit={submitJoin} className="space-y-6">
           <FormSection
             title="Join"
-            description="Both of these come from your employer."
             meta="Step 3 / 4"
           >
             <Field label="Your employer's email" type="email" value={companyEmail} onChange={setCompanyEmail} required inputMode="email" />
