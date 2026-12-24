@@ -6,15 +6,12 @@ import {
   derivePunchState,
   enabledAction,
   formatCountdown,
-  isLateArrival,
   OPPOSITE_PUNCH_COOLDOWN_SECONDS,
   type PunchState,
 } from "./punchState";
 import { CheckOutConfirmSheet } from "./CheckOutConfirmSheet";
-import { LateReasonSheet } from "./LateReasonSheet";
 import { PunchActions } from "./PunchActions";
 import { useAlert } from "../ui/AlertDialog";
-import { ApiError } from "../../lib/api";
 
 /**
  * DESIGN_PROMPT.md §3.4 — the PunchCard.
@@ -86,25 +83,10 @@ export interface PunchCardProps {
   holidayName?: string | null;
   /**
    * Resolves when the punch is accepted (or queued offline). Rejects to surface an error.
-   *
-   * `lateReason` is present only on a check-in the card decided was late — it is the
-   * sentence the person typed into the sheet, and the server refuses the punch without
-   * one.
    */
-  onPunch: (direction: "in" | "out", lateReason?: string) => Promise<void>;
-  /**
-   * The company's half-day cutoff ('HH:MM') and zone, from /me/rules or /owner/rules.
-   *
-   * Absent while the rules are still in flight, which is why `isLateArrival` treats
-   * that as "not late" and lets the server be the backstop — see the note there.
-   */
-  halfDayAfter?: string | null;
+  onPunch: (direction: "in" | "out") => Promise<void>;
+  /** The company's zone, from /me/rules or /owner/rules. */
   timezone?: string | null;
-  /**
-   * What is already recorded for today, so a second attempt after a failed punch opens
-   * holding it rather than empty.
-   */
-  lateReason?: string | null;
   /** Injected by /preview so a state can be pinned without faking a clock. */
   forcedState?: PunchState;
   /** Shown under the button when the device has queued punches it has not drained. */
@@ -134,27 +116,6 @@ export function PunchCard(props: PunchCardProps) {
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
-  /**
-   * Whether the late-reason sheet is up, and what it should open holding.
-   *
-   * Two ways in, and both matter. The card asks when it can see the arrival is past the
-   * cutoff; the SERVER asks when the card could not — a page left open across a rules
-   * change, or one whose rules never arrived — by refusing the punch with
-   * LATE_REASON_REQUIRED, which reopens this with the punch still to be made.
-   */
-  const [explaining, setExplaining] = useState<{ text: string } | null>(null);
-  /**
-   * The last reason typed on this device, kept until a punch actually lands.
-   *
-   * A late check-in is refused for reasons that have nothing to do with the reason: the
-   * geofence rejects a vague fix, the face check fails, the connection drops. The sheet
-   * has closed by then — it has to, or it covers the camera — so without this the words
-   * go with it, and somebody standing outside a door with a bad GPS signal retypes the
-   * same sentence on every attempt until they give up and ask a colleague to punch for
-   * them. Held in the card rather than in the sheet because the sheet is unmounted while
-   * the punch runs.
-   */
-  const [draftReason, setDraftReason] = useState("");
   const alert = useAlert();
 
   /**
@@ -212,48 +173,27 @@ export function PunchCard(props: PunchCardProps) {
     return () => clearInterval(id);
   }, [counting]);
 
-  async function punch(direction: "in" | "out", lateReason?: string) {
+  async function punch(direction: "in" | "out") {
     if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     try {
-      await onPunch(direction, lateReason);
+      await onPunch(direction);
       const at = new Date();
       // Both are set together: `justPunched` drives the five-second success hold, and
       // `lastPunchAt` starts the sixty-second opposite-punch cooldown that follows it.
       setJustPunched({ direction, at });
       setLastPunchAt(at);
-      setExplaining(null);
-      // The day now holds it, and `props.lateReason` will carry it on the next refresh.
-      // Keeping the draft past this point would pre-fill tomorrow's sheet with today's
-      // excuse, which is the one thing worse than an empty box.
-      setDraftReason("");
     } catch (e) {
-      /*
-       * THE SERVER SAYS THIS ONE NEEDED A REASON AND THE CARD DID NOT KNOW.
-       *
-       * It happens when this page's copy of the rules is older than the company's — a
-       * screen left open while the owner moved the cutoff earlier. Reported as the
-       * question it actually is rather than as a failure: the sheet opens, the person
-       * answers it, and the punch is retried with the answer. Showing them a red dialog
-       * about a "428" for a question the app can simply ask is how a person concludes
-       * attendance is broken and stops trying.
-       */
-      if (e instanceof ApiError && e.code === "LATE_REASON_REQUIRED") {
-        setExplaining({ text: lateReason ?? draftReason ?? props.lateReason ?? "" });
-        return;
-      }
-
       /*
        * A FAILED PUNCH IS THE FAILURE THAT MATTERS MOST IN THIS PRODUCT, so it
        * interrupts rather than appearing as a line under the button.
        *
        * Somebody who does not notice their punch failed believes they are checked in
        * for the rest of the day, and finds out at payroll. The retry re-runs the same
-       * punch — WITH THE REASON THEY ALREADY TYPED, because "try again" that also makes
-       * them re-explain their morning is how one missed punch becomes no punch at all.
+       * punch.
        */
-      alert.showError(e, { onRetry: () => void punch(direction, lateReason) });
+      alert.showError(e, { onRetry: () => void punch(direction) });
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -268,23 +208,6 @@ export function PunchCard(props: PunchCardProps) {
     // accidental check-in costs nothing, an accidental check-out ends the day.
     if (direction === "out") {
       setConfirming(true);
-      return;
-    }
-
-    /*
-     * A LATE CHECK-IN ASKS WHY FIRST — the one exception to "check-in does not
-     * confirm", and it is not really an exception: the sheet is not asking whether they
-     * meant to press it, it is collecting something only they can supply and the server
-     * will refuse the punch without.
-     *
-     * Judged at the moment of the tap against a fresh clock, not against the card's
-     * `now`, which only ticks in three states and would be minutes stale on the
-     * "Not started" card somebody arrives to at 09:40.
-     */
-    if (isLateArrival(new Date(), props.halfDayAfter, props.timezone)) {
-      // The draft first: after a refused attempt it is what they last wrote, and what
-      // the server has on file is by definition older than that.
-      setExplaining({ text: draftReason || (props.lateReason ?? "") });
       return;
     }
 
@@ -347,34 +270,6 @@ export function PunchCard(props: PunchCardProps) {
 
       {/* A failed punch is reported by the alert dialog, not by a line under the
           button that somebody hurrying out of the door will not read. */}
-
-      {/*
-       * The check-in that has not happened yet. Cancelling records NOTHING — which is
-       * the honest outcome, and why the card behind it still reads "Not started" rather
-       * than moving to a success state the punch never reached.
-       */}
-      <LateReasonSheet
-        open={explaining !== null}
-        mode="check-in"
-        halfDayAfter={props.halfDayAfter}
-        initial={explaining?.text ?? ""}
-        onCancel={() => setExplaining(null)}
-        /*
-         * CLOSED BEFORE THE PUNCH RUNS, exactly as the check-out sheet is, and here it
-         * is load-bearing rather than tidy: in face mode the next thing to happen is
-         * the camera, and the scanner renders in the page while this sheet is portalled
-         * to <body>. Same z-index, later in the document — so a sheet left open would
-         * sit on top of the camera the person is being asked to look into.
-         *
-         * Their words are not lost with it. A refusal reopens this holding what they
-         * typed, and the error dialog's Retry re-punches with it.
-         */
-        onSubmit={(reason) => {
-          setDraftReason(reason);
-          setExplaining(null);
-          void punch("in", reason);
-        }}
-      />
 
       <CheckOutConfirmSheet
         open={confirming}

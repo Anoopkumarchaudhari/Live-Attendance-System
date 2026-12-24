@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { PunchCard } from "../../../components/attendance/PunchCard";
+import { TodayReason } from "../../../components/attendance/TodayReason";
 import { ScanOnlyCard } from "../../../components/attendance/ScanOnlyCard";
 import { CardScanner } from "../../../components/attendance/CardScanner";
 import {
@@ -52,6 +53,7 @@ import { usePermission } from "../../../components/ui/PermissionDialog";
 interface Row extends AttendanceRow {
   userId: string;
   liveStatus: string;
+  isLate: boolean;
 }
 
 interface Payload {
@@ -110,8 +112,8 @@ export default function LivePage() {
    */
   const rules = useApi<{
     requireFacePunch?: boolean;
-    /** The cutoff and the zone, so the owner's own late check-in is asked why too. */
-    halfDayAfter?: string;
+    /** 0047 — so the owner's own late check-in is asked why too. */
+    lateReasonRequired?: boolean;
     timezone?: string;
     /** 0040 — the owner's own punch card, and whether anybody here is on card scan. */
     requireQrPunch?: boolean;
@@ -157,7 +159,7 @@ export default function LivePage() {
     };
   }, []);
 
-  async function punch(direction: "in" | "out", lateReason?: string) {
+  async function punch(direction: "in" | "out") {
     // Same helper and the same guard the employee console punches through — see the notes
     // there. A blocked location an owner cannot recover is the same dead end for them as
     // for their staff, and they are the person who has to explain it to everybody else.
@@ -201,9 +203,6 @@ export default function LivePage() {
             coords,
             clientEventId,
             punchedAt,
-            // The owner explains a late arrival on the same terms their staff do. A rule
-            // the person who wrote it is exempt from is one nobody else will respect.
-            ...(lateReason ? { lateReason } : {}),
             ...(faceVerdict ? { face: faceVerdict } : {}),
           },
         });
@@ -226,7 +225,6 @@ export default function LivePage() {
           direction,
           punchedAt,
           coords,
-          ...(lateReason ? { lateReason } : {}),
           ...(faceVerdict ? { face: faceVerdict } : {}),
           photoKey,
           photo: photoKey ? null : (photo ?? null),
@@ -333,11 +331,19 @@ export default function LivePage() {
           lastOut={overnight ? null : mine?.lastOut ? new Date(mine.lastOut) : null}
           workedMinutes={overnight ? overnight.workedMinutes : (mine?.workedMinutes ?? 0)}
           shiftStartedOn={overnightLabel}
-          halfDayAfter={rules.data?.halfDayAfter ?? null}
           timezone={rules.data?.timezone ?? data?.timezone ?? null}
-          lateReason={mine?.lateReason?.text ?? null}
           onPunch={punch}
           pendingCount={queuedCount}
+        />
+      )}
+
+      {/* The owner explains a late arrival on the same terms their staff do. */}
+      {mine && (mine.lateReason || (mine.isLate && mine.firstIn && mine.dayStatus !== "present")) && (
+        <TodayReason
+          attendanceId={mine.id}
+          reason={mine.lateReason ? { text: mine.lateReason.text, editable: true } : null}
+          required={rules.data?.lateReasonRequired === true}
+          onSaved={reload}
         />
       )}
 

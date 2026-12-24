@@ -2,7 +2,7 @@
 
 import { Card } from "../ui/primitives";
 import { formatMoney } from "../../lib/useApi";
-import { formatWorkedDuration } from "../../lib/dates";
+import { formatDate, formatWorkedDuration } from "../../lib/dates";
 import type { CardAddress } from "../../lib/employeeCard";
 
 /**
@@ -26,6 +26,14 @@ import type { CardAddress } from "../../lib/employeeCard";
  * response (`unitSalary`, `fullDays`) and printed on neither.
  * Nothing here recomputes anything either way; every figure is the server's.
  */
+
+const DAY_KIND = {
+  present: "Present",
+  half_day: "Half day",
+  paid_leave: "Paid leave",
+  week_off: "Week off",
+  holiday: "Holiday",
+} as const;
 
 export interface SalaryMonth {
   period: string;
@@ -55,6 +63,8 @@ export interface SalaryMonth {
   pfAmount: string;
   payable: string | null;
   warningFlags: string[];
+  /** What each day earned, up to today. Absent from an older API, empty on a register. */
+  days?: { date: string; kind: keyof typeof DAY_KIND | null; amount: string | null }[];
 }
 
 export interface SalaryTotals {
@@ -108,6 +118,8 @@ function monthName(period: string): string {
 const WARNING_TEXT: Record<string, string> = {
   NO_SALARY_CONFIGURED:
     "No salary has been set for this period, so there is no figure to report. Ask your employer to set one.",
+  SALARY_STARTS_LATER:
+    "No salary was set for some days, so they are not in this figure. Setting the salary from an earlier date includes them.",
   NEGATIVE_PAYABLE_CLAMPED:
     "Deductions came to more than the earnings, so the payable was held at zero rather than going negative.",
   ATTENDANCE_EXCEEDS_MONTH:
@@ -136,6 +148,7 @@ export function SalaryOverview({ data }: { data: Pick<SalaryPayload, "months" | 
       {months.length > 1 && <SalaryByMonth months={months} />}
       {/* No total over no months: a dash under "nothing to show" is a second empty state. */}
       {months.length > 0 && <SalaryTotal totals={totals} months={months} />}
+      {months.length === 1 && months[0] && <EarnedByDay month={months[0]} />}
     </div>
   );
 }
@@ -356,6 +369,30 @@ function SalaryByMonth({ months }: { months: SalaryMonth[] }) {
           </tbody>
         </table>
       </div>
+    </Card>
+  );
+}
+
+/**
+ * What each day added, newest first, so the month can be seen growing day by day. Before
+ * the allowance and PF, which are monthly.
+ */
+function EarnedByDay({ month }: { month: SalaryMonth }) {
+  const days = [...(month.days ?? [])].reverse();
+  if (days.length === 0 || month.monthlySalary === null) return null;
+  return (
+    <Card title="Day by day" meta={`${formatMoney(month.unitSalary)} a day`}>
+      <ul className="divide-y divide-line text-body">
+        {days.map((day) => (
+          <li key={day.date} className="flex items-baseline justify-between gap-4 py-2.5">
+            <span className="text-ink">
+              {formatDate(day.date)}
+              <span className="ml-3 text-ink3">{day.kind ? DAY_KIND[day.kind] : "Overtime"}</span>
+            </span>
+            <span className="tnum font-medium text-ink">{formatMoney(day.amount)}</span>
+          </li>
+        ))}
+      </ul>
     </Card>
   );
 }

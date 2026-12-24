@@ -91,7 +91,7 @@ export default function manifest(): MetadataRoute.Manifest {
 
     /**
      * The status bar behind the phone header, and the title bar of the installed desktop
-     * window. #1F1708 is the bronze bar — `--nav` in globals.css — hand-copied because
+     * window. #FAE2B0 is the light gold bar — `--bar` in globals.css — hand-copied because
      * a manifest cannot read a CSS variable.
      *
      * KEEP THIS IN STEP WITH THE BAND, which has now moved twice. A manifest left behind
@@ -101,7 +101,7 @@ export default function manifest(): MetadataRoute.Manifest {
      * The matching <meta name="theme-color"> lives in the root layout's viewport export;
      * both are needed, because iOS reads the meta tag and ignores this.
      */
-    theme_color: '#1F1708',
+    theme_color: '#FAE2B0',
     /**
      * The splash screen Android paints while the app boots: the bronze bar colour, the
      * same as the Android app's own start screen, with the golden iris in the middle.

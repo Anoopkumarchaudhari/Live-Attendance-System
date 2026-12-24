@@ -45,7 +45,7 @@ export function useToast(): ToastApi {
 const TONE: Record<ToastTone, string> = {
   info: "border-line bg-raised text-ink",
   success: "border-present/40 bg-present-soft/18 text-present",
-  error: "border-leave/40 bg-leave-soft/18 text-leave",
+  error: "border-absent/40 bg-absent-soft/18 text-absent",
 };
 
 const ICON: Record<ToastTone, string> = { info: "i", success: "✓", error: "!" };

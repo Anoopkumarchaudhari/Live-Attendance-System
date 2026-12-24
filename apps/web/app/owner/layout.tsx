@@ -1,7 +1,11 @@
+import type { Viewport } from 'next';
 import { ConsoleShell } from '../../components/console/ConsoleShell';
 import { MotionProvider } from '../../components/motion/MotionProvider';
 import { AlertProvider } from '../../components/ui/AlertDialog';
 import { PermissionProvider } from '../../components/ui/PermissionDialog';
+
+/** The phone's status bar matches the light gold header (`--bar`). */
+export const viewport: Viewport = { themeColor: '#FAE2B0' };
 
 /**
  * The signed-in owner console.

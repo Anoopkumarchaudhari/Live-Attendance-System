@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { PunchCard } from "../../../components/attendance/PunchCard";
 import { ScanOnlyCard } from "../../../components/attendance/ScanOnlyCard";
 import { GeofenceCard } from "../../../components/attendance/GeofenceCard";
-import { LateReasonSheet } from "../../../components/attendance/LateReasonSheet";
+import { TodayReason } from "../../../components/attendance/TodayReason";
 import { Drawer } from "../../../components/ui/Drawer";
 import { Button, Card, ErrorNote, Skeleton } from "../../../components/ui/primitives";
 import { CONTROL } from "../../../components/ui/Form";
@@ -66,6 +66,7 @@ interface Attendance {
     workedMinutes: number;
     dayStatus: string;
     liveStatus: string;
+    isLate: boolean;
     /** What they said about arriving late. `editable` is true for today only. */
     lateReason: { text: string; at: string; editable: boolean } | null;
   }[];
@@ -78,8 +79,8 @@ interface Rules {
   requireQrPunch?: boolean;
   /** 0044 — with Card scan, their own Check In works too ("Card or phone"). */
   phoneWithCard?: boolean;
-  /** The half-day cutoff and the company's zone — what makes an arrival "late". */
-  halfDayAfter?: string;
+  /** 0047 — whether a late arrival must be explained. */
+  lateReasonRequired?: boolean;
   timezone?: string;
   geofence: {
     label: string;
@@ -157,12 +158,9 @@ export default function EmployeeLivePage() {
    * THE RULES, WITH A FALLBACK — and the fallback is what makes an offline punch correct
    * rather than merely accepted.
    *
-   * Three things on this screen come from `/me/rules`: the half-day cutoff (which decides
-   * whether the card demands a reason before it will check somebody in), the geofence, and
-   * whether a face is required. With no network the read fails and all three go null —
-   * which reads as "not late, no fence, no camera". Online that is harmless because the
-   * server refuses a reasonless late check-in and the card asks then; offline the refusal
-   * would arrive hours later, during a drain, with nobody left to answer it.
+   * Two things on this screen come from `/me/rules` that an offline punch needs: the
+   * geofence, and whether a face is required. With no network the read fails and both go
+   * null, which reads as "no fence, no camera".
    *
    * So the last known copy is written on every success and read whenever the live one is
    * missing. See lib/lastKnown.ts for why this is deliberately not a general cache.
@@ -348,16 +346,15 @@ export default function EmployeeLivePage() {
     return daysBack === 1 ? "yesterday," : `${overnight.workDate},`;
   })();
 
-  async function punch(direction: "in" | "out", lateReason?: string) {
+  async function punch(direction: "in" | "out") {
     /*
      * Through `currentPosition`, which is what makes a refusal readable.
      *
      * The raw call rejects with a GeolocationPositionError — not an Error — so every
      * permission refusal, dead GPS and timeout arrived at the dialog as "An unexpected
      * error occurred" with no code and nothing to act on. It also accepts the recent
-     * fix the watch below already has, rather than demanding a fresh one: on a late
-     * check-in the punch happens a minute after the tap, and a cold high-accuracy fix
-     * inside fifteen seconds is exactly the request that fails.
+     * fix the watch below already has, rather than demanding a fresh one: a cold
+     * high-accuracy fix inside fifteen seconds is exactly the request that fails.
      *
      * WRAPPED IN `permission.guard`, which is what makes a refusal RECOVERABLE. A readable
      * sentence about browser settings was still a dead end: the browser will not prompt
@@ -449,12 +446,6 @@ export default function EmployeeLivePage() {
             coords,
             clientEventId,
             punchedAt,
-            /*
-             * Sent WITH the punch, never after it. The reason is durable exactly as the
-             * punch is — one request, one outbox row — so a connection that dies between
-             * them cannot leave a half day with nothing said about it.
-             */
-            ...(lateReason ? { lateReason } : {}),
             ...(faceVerdict ? { face: faceVerdict } : {}),
           },
         });
@@ -471,11 +462,10 @@ export default function EmployeeLivePage() {
          *
          * This is invariant 3 on the side that always needed it. Everything required to
          * deliver it later was gathered above and none of it can be re-derived at drain
-         * time: the moment, the position, the face descriptor, and the reason they gave
-         * for being late. See lib/punchOutbox.ts.
+         * time: the moment, the position and the face descriptor. See lib/punchOutbox.ts.
          *
          * ONLY an unreachable server takes this path. A refusal — out of the geofence in
-         * strict mode, a face that did not match, a missing late reason — is a real answer
+         * strict mode, a face that did not match — is a real answer
          * and must still be thrown, so the card can show it and the person can act on it.
          * Queueing a punch the server has already rejected would be a lie told twice.
          */
@@ -488,7 +478,6 @@ export default function EmployeeLivePage() {
           direction,
           punchedAt,
           coords,
-          ...(lateReason ? { lateReason } : {}),
           ...(faceVerdict ? { face: faceVerdict } : {}),
           // Whichever half of the two-request upload survived: the key if storage took
           // it, otherwise the bytes themselves, to be uploaded on the way out.
@@ -629,15 +618,7 @@ export default function EmployeeLivePage() {
           lastOut={overnight ? null : today?.lastOut ? new Date(today.lastOut) : null}
           workedMinutes={overnight ? overnight.workedMinutes : (today?.workedMinutes ?? 0)}
           shiftStartedOn={overnightLabel}
-          /*
-           * What makes an arrival late, from the company's rules rather than this
-           * device's idea of the working day. Both fields or neither: a cutoff read in
-           * the browser's zone is how somebody two hours ahead gets asked to explain a
-           * morning they were early for.
-           */
-          halfDayAfter={rulesData?.halfDayAfter ?? null}
           timezone={rulesData?.timezone ?? data?.timezone ?? null}
-          lateReason={today?.lateReason?.text ?? null}
           onPunch={punch}
           /*
            * The amber line under the button. This prop and its markup have existed since the
@@ -661,9 +642,9 @@ export default function EmployeeLivePage() {
         <div
           key={entry.clientEventId}
           role="alert"
-          className="border-l-4 border-leave bg-leave-soft/18 px-4 py-3"
+          className="border-l-4 border-absent bg-absent-soft/18 px-4 py-3"
         >
-          <p className="text-body text-leave">
+          <p className="text-body text-absent">
             A check-{entry.direction} from{" "}
             {new Date(entry.punchedAt).toLocaleString()} could not be recorded.{" "}
             {entry.failedReason}
@@ -682,14 +663,14 @@ export default function EmployeeLivePage() {
         </div>
       ))}
 
-      {/* The account they gave this morning, and the day-long window to fix its
-          wording. Nothing is rendered when there is none: most days are not late, and
-          an empty "Reason" panel on every one of them would teach people to stop
-          reading the place the real one appears. */}
-      {today?.lateReason && (
+      {/* Only on a late day: most are not, and an empty "Reason" panel on every one of
+          them would teach people to stop reading the place the real one appears. A day the
+          owner corrected to present has nothing left to explain. */}
+      {today && (today.lateReason || (today.isLate && today.firstIn && today.dayStatus !== "present")) && (
         <TodayReason
           attendanceId={today.id}
           reason={today.lateReason}
+          required={rulesData?.lateReasonRequired === true}
           onSaved={reload}
         />
       )}
@@ -759,74 +740,6 @@ export default function EmployeeLivePage() {
         }}
       />
     </div>
-  );
-}
-
-/**
- * Today's late reason, as it stands, with the day-long window to correct the wording.
- *
- * SHOWN BACK TO THEM AT ALL because a sentence typed into a sheet that then vanishes is
- * one nobody can check they got right — and this one is read by their employer beside a
- * deduction. Seeing it on the page is also the only way somebody discovers a typo in
- * time to do anything about it.
- *
- * The Edit control disappears at midnight, on the SERVER's `editable` rather than a
- * date this browser worked out. The route refuses an older day either way; hiding the
- * button is the courtesy, and the RLS policy is the control.
- */
-function TodayReason({
-  attendanceId,
-  reason,
-  onSaved,
-}: {
-  attendanceId: string;
-  reason: { text: string; at: string; editable: boolean };
-  onSaved: () => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const alert = useAlert();
-
-  const save = async (text: string) => {
-    setSaving(true);
-    await alert.run(async () => {
-      await authedFetch(`/me/attendance/${attendanceId}/late-reason`, {
-        method: "PUT",
-        body: { reason: text },
-      });
-      setEditing(false);
-      onSaved();
-    });
-    setSaving(false);
-  };
-
-  return (
-    <Card
-      title="Your reason for today"
-      actions={
-        reason.editable ? (
-          <Button variant="secondary" onClick={() => setEditing(true)}>
-            Edit
-          </Button>
-        ) : undefined
-      }
-    >
-      <p className="text-body italic text-ink2">&ldquo;{reason.text}&rdquo;</p>
-      <p className="mt-2 text-label text-ink3">
-        {reason.editable
-          ? "Your employer can see this. You can change the wording until the end of today."
-          : "Recorded with your check-in. The day has ended, so this is now permanent."}
-      </p>
-
-      <LateReasonSheet
-        open={editing}
-        mode="edit"
-        initial={reason.text}
-        busy={saving}
-        onCancel={() => setEditing(false)}
-        onSubmit={(text) => void save(text)}
-      />
-    </Card>
   );
 }
 

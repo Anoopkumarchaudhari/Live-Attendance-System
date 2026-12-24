@@ -39,8 +39,8 @@ import { uploadPunchPhoto } from "./punchPhoto";
  *               at home for a punch made at the gate.
  *   face        the descriptor computed on-device. The models are cached by the service
  *               worker, so the scan itself never needed a network.
- *   lateReason  asked for before queueing, because the server REFUSES a late check-in
- *               without one (428) and there is nobody to ask at drain time.
+ *   lateReason  only on punches queued before 0047; a late check-in is now recorded
+ *               without one, and the Live page asks afterwards.
  *
  * IndexedDB rather than localStorage: the photo is a Blob, and localStorage holds strings.
  */

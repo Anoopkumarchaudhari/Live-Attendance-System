@@ -109,8 +109,8 @@ export function useOptionalAlert(): AlertApi | null {
 
 const TONE = {
   error: {
-    bar: "bg-leave",
-    chip: "bg-leave-soft/18 text-leave",
+    bar: "bg-absent",
+    chip: "bg-absent-soft/18 text-absent",
     glyph: "!",
   },
   success: {

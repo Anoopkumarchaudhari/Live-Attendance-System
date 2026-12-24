@@ -13,42 +13,12 @@ import type { DayStatus } from "@liveattendance/shared";
  * uppercase title with an optional mono annotation on the right of the header rule
  * ("Sheet 01"). Colours are unchanged; only the chrome is.
  */
-/**
- * THE COLOURS A PANEL MAY WEAR — every one an existing design token, never a new value.
- *
- * A card with a `tone` gets two things that agree with each other by construction: a
- * hairline in that colour and a low-contrast wash behind its heading. Both read one
- * custom property, so there is no way for them to drift apart, and dark mode is free —
- * the token's channels swap with the theme.
- *
- * A CARD'S BORDER DOES NOT ANIMATE. Every card used to run a five-colour line round its
- * edge on hover; that is gone, and so is the rim the buttons ran — a hover is one
- * step of the fill now (`.btn` in globals.css).
- *
- * The list is closed deliberately. "Pick a colour per card" is exactly the decision that
- * ends with fourteen near-identical blues if the type allows any string.
- */
-export const CARD_TONES = {
-  brand: "var(--brand)",
-  accent: "var(--accent)",
-  present: "var(--present)",
-  holiday: "var(--holiday)",
-  leave: "var(--leave)",
-  warn: "var(--warn)",
-  bronze: "var(--bronze)",
-  checkin: "var(--checkin)",
-  weekoff: "var(--weekoff)",
-} as const;
-
-export type CardTone = keyof typeof CARD_TONES;
-
 export function Card({
   title,
   meta,
   actions,
   children,
   className,
-  tone,
 }: {
   title?: string;
   /** Right-aligned mono annotation in the header, e.g. "Sheet 01". */
@@ -56,15 +26,6 @@ export function Card({
   actions?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
-  /**
-   * Give this panel a colour of its own — its heading wash and its border.
-   *
-   * OPT-IN. The tinted heading band and the coloured hairline are a navigational aid for
-   * a screen of many similar panels that people return to and find by memory, which is
-   * the Rules page; applying them everywhere would repaint every heading in the product
-   * to no purpose.
-   */
-  tone?: CardTone;
 }) {
   return (
     // Rounded on every screen, and flat from lg up: a phone reads as an app, a desktop
@@ -73,30 +34,13 @@ export function Card({
     // the two idioms met and disagreed. The lift is what separates them now; the shape
     // is constant.
     <section
-      /*
-       * `--rim` is set HERE and read by `.tone-card` and `.tone-head` in globals.css. An
-       * inline style rather than a class per tone: the value is a token reference, so
-       * this is the one thing a component may legitimately write into the cascade — a
-       * class would mean nine near-identical rules whose only difference is the variable
-       * they assign.
-       */
-      style={tone ? ({ "--rim": CARD_TONES[tone] } as React.CSSProperties) : undefined}
       // `relative` is what the removed hover rim used to supply; children that position
       // themselves against the card still depend on it.
-      className={`relative rounded-card border bg-surface p-5 shadow-card lg:shadow-none ${
-        tone ? "tone-card" : "border-line/60"
-      } ${className ?? ""}`}
+      className={`relative rounded-card border bg-surface p-5 shadow-card lg:shadow-none border-line/60 ${className ?? ""}`}
     >
       {title && (
         <header
-          className={`mb-4 flex items-center justify-between gap-4 border-b pb-3 ${
-            tone
-              ? // Pulled out to the panel's own edges and given its top corners back —
-                // a tinted strip inset by the card's padding leaves a frame of white
-                // above it that reads as a background having failed to load.
-                "tone-head -mx-5 -mt-5 border-transparent px-5 pb-3 pt-4"
-              : "border-line"
-          }`}
+          className="mb-4 flex items-center justify-between gap-4 border-b border-line pb-3"
         >
           <h2 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">
             {title}
@@ -149,7 +93,7 @@ export function KpiTile({
           className={`mt-1 inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-label ${
             delta.direction === "up"
               ? "bg-present-soft/18 text-present"
-              : "bg-leave-soft/18 text-leave"
+              : "bg-absent-soft/18 text-absent"
           }`}
         >
           <span aria-hidden="true">{delta.direction === "up" ? "▲" : "▼"}</span>
@@ -397,7 +341,7 @@ export function ErrorNote({
   return (
     <div
       role="alert"
-      className={`flex flex-wrap items-center justify-between gap-3 border-l-4 border-leave bg-leave-soft/18 px-4 py-3 text-body text-leave ${className ?? ""}`}
+      className={`flex flex-wrap items-center justify-between gap-3 border-l-4 border-absent bg-absent-soft/18 px-4 py-3 text-body text-absent ${className ?? ""}`}
     >
       <span className="min-w-0 flex-1">{message}</span>
       {onRetry && (

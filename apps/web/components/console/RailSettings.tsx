@@ -102,10 +102,10 @@ export function RailSettings({
      * as one. `border-line` here would draw a light-grey stripe across the navy, so the
      * rule separating the foot from the list is a shade of the rail itself.
      */
-    <div className="relative mt-auto border-t border-white/10 py-2">
+    <div className="relative mt-auto border-t border-bar-line py-2">
       {/* The rail's own "you are here" marker — see the nav list above this foot. */}
       {here && (
-        <span aria-hidden="true" className="absolute inset-y-3 left-0 w-[3px] bg-accent" />
+        <span aria-hidden="true" className="absolute inset-y-3 left-0 w-[3px] bg-bar-mark" />
       )}
       <button
         type="button"
@@ -116,21 +116,21 @@ export function RailSettings({
         onClick={() => setOpen(true)}
         className={
           collapsed
-            ? "btn btn-ghost btn-on-fill btn-sm btn-icon mx-auto"
+            ? "btn btn-ghost btn-on-bar btn-sm btn-icon mx-auto"
             : // FULL WIDTH, like the nav rows above it. A <button> shrinks to its label
               // where a link fills its list item, which did not show while this row was
               // only ever lit behind an open sheet — and shows plainly now that it stays
               // lit for as long as a settings screen is on the page.
               `${RAIL_ROW} w-[calc(100%-1rem)] ${
                 open || here
-                  ? `bg-white/[0.12] text-white ${here ? "font-medium" : ""}`
-                  : "text-nav-idle hover:bg-white/[0.08] hover:text-white"
+                  ? `bg-bar-wave text-bar-ink ${here ? "font-semibold" : ""}`
+                  : "text-bar-idle hover:bg-bar-wave/60 hover:text-bar-ink"
               }`
         }
       >
         <span className={collapsed ? "relative" : `${RAIL_ICON} relative`}>
           <SettingsIcon
-            className={`h-5 w-5 ${open || here ? "text-white" : "text-nav-idle"}`}
+            className={`h-5 w-5 ${open || here ? "text-bar-ink" : "text-bar-idle"}`}
           />
 
           {/*
@@ -146,7 +146,7 @@ export function RailSettings({
            */}
           {badge && (
             <span
-              className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-pill ring-2 ring-nav ${badge.tone}`}
+              className={`absolute -right-0.5 -top-0.5 h-2 w-2 rounded-pill ring-2 ring-bar ${badge.tone}`}
               aria-hidden="true"
             />
           )}
@@ -172,7 +172,7 @@ export function RailSettings({
             {/* An ellipsis, not a chevron: a chevron promises the thing below it is
                 about to move, and nothing on the rail moves any more — this opens a
                 sheet over the page. */}
-            <span aria-hidden="true" className="ml-auto text-nav-idle">
+            <span aria-hidden="true" className="ml-auto text-bar-idle">
               &hellip;
             </span>
           </>

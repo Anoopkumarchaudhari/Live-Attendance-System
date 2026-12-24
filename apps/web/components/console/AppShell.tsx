@@ -13,6 +13,7 @@ import { NotificationToggle } from "./NotificationToggle";
 import { ThemeToggle } from "./ThemeToggle";
 import { RailSettings } from "./RailSettings";
 import { SHEET_ROW, SHEET_ROW_ICON } from "./railRow";
+import { BarWave } from "../ui/BarWave";
 import { Drawer } from "../ui/Drawer";
 import { InstallButton } from "../pwa/InstallButton";
 
@@ -71,7 +72,7 @@ function NavBadge({
 }) {
   return (
     <span
-      className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill bg-leave-soft px-1 text-[11px] font-semibold leading-none text-white ${className}`}
+      className={`inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-pill bg-badge px-1 text-[11px] font-semibold leading-none text-white ${className}`}
     >
       <span aria-hidden="true">{count > 9 ? "9+" : count}</span>
       <span className="sr-only">{count} waiting for a decision</span>
@@ -260,7 +261,7 @@ export function AppShell({
      * down the side of a phone screen is the one detail that says "this is a web page"
      * about an app that is otherwise indistinguishable from a native one.
      */
-    <div className="no-scrollbar min-h-screen bg-nav print:min-h-0 lg:bg-canvas">
+    <div className="no-scrollbar min-h-screen bg-bar print:min-h-0 lg:bg-canvas">
       {/*
        * THE PHONE HEADER (below lg).
        *
@@ -326,7 +327,8 @@ export function AppShell({
        * The one radius left is the content sheet's, which is an interior edge between two
        * surfaces rather than the outside of the app.
        */}
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 bg-nav px-4 pb-3 pt-[calc(env(safe-area-inset-top)+10px)] print:hidden lg:hidden">
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 bg-bar px-4 pb-3 pt-[calc(env(safe-area-inset-top)+10px)] print:hidden lg:hidden">
+        <BarWave />
         {/*
          * THE APP'S HEADER (apps/mobile/src/ui/shell.tsx, the Golden look): one bronze row,
          * the screen's name over the company's, and a round bell, in the app's cream (navText)
@@ -334,10 +336,10 @@ export function AppShell({
          * header in the browser as in the installed app.
          */}
         <div className="min-w-0">
-          <p className="truncate text-[28px] font-bold leading-[34px] tracking-[-0.02em] text-[#FBF3DC]">
+          <p className="truncate text-[28px] font-bold leading-[34px] tracking-[-0.02em] text-bar-ink">
             {pageTitle}
           </p>
-          <p className="truncate text-[12px] leading-4 text-nav-muted">{pageSub}</p>
+          <p className="truncate text-[12px] leading-4 text-bar-idle">{pageSub}</p>
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
@@ -350,7 +352,7 @@ export function AppShell({
               href={notices.href}
               aria-current={pathname === notices.href ? "page" : undefined}
               aria-label={notices.badge ? `${notices.label}, ${notices.badge} unread` : notices.label}
-              className="relative flex h-11 w-11 items-center justify-center rounded-pill border border-[#3D2F12] text-[#FBF3DC] transition-colors duration-micro hover:bg-white/[0.08]"
+              className="relative flex h-11 w-11 items-center justify-center rounded-pill border border-bar-line bg-bar-button text-bar-ink transition-colors duration-micro hover:bg-bar-wave"
             >
               {(() => {
                 const Bell = NAV_ICONS[notices.icon];
@@ -383,7 +385,8 @@ export function AppShell({
        * on navy is a light stripe, and the edge between the chrome and the page wants to
        * be a shade of the chrome.
        */}
-      <header className="sticky top-0 z-30 hidden h-header border-b border-white/10 bg-nav print:hidden lg:block">
+      <header className="sticky top-0 z-30 hidden h-header border-b border-bar-line bg-bar print:hidden lg:block">
+        <BarWave />
         {/* Full-bleed: the console uses the whole window, not a centred column. */}
         <div className="flex h-header items-center justify-between gap-4 px-2">
           <div className="flex items-center gap-3">
@@ -397,7 +400,7 @@ export function AppShell({
               // `btn-on-fill` is the ghost variant's on-a-coloured-field treatment: a
               // white label and a white hairline instead of ink and `--line`, both of
               // which disappear into navy.
-              className={`btn btn-ghost btn-on-fill btn-icon ${
+              className={`btn btn-ghost btn-on-bar btn-icon ${
                 hasNav ? "hidden lg:inline-flex" : "hidden"
               }`}
             >
@@ -430,7 +433,7 @@ export function AppShell({
                * two stacked lines inheriting the header's line-height overflow 56px.
                */}
               <span className="flex flex-col leading-none">
-                <span className="font-display text-body font-semibold uppercase tracking-wide text-white">
+                <span className="font-display text-body font-semibold uppercase tracking-wide text-bar-ink">
                   {env.NEXT_PUBLIC_APP_NAME}
                 </span>
                 {/*
@@ -443,7 +446,7 @@ export function AppShell({
                  */}
                 <span
                   aria-hidden="true"
-                  className="mt-1 text-[11px] font-medium leading-none text-nav-muted"
+                  className="mt-1 text-[11px] font-medium leading-none text-bar-idle"
                 >
                   {MAKER}
                 </span>
@@ -462,7 +465,7 @@ export function AppShell({
                 // Rounded AND on `white/10`, to match the phone band's copy of the same
                 // mark exactly — both now sit on the same navy, so a logo with a
                 // transparent ground needs the same thing to sit on.
-                className="h-8 w-8 shrink-0 rounded-pill bg-white/10 object-contain"
+                className="h-8 w-8 shrink-0 rounded-pill bg-bar-button object-contain"
               />
             )}
             {/*
@@ -482,10 +485,10 @@ export function AppShell({
              * job by accident, so the bug only ever showed on the desktop console.
              */}
             <div className="min-w-0 max-w-[45vw] text-right leading-tight sm:max-w-none">
-              <span className="block truncate font-display text-body font-semibold uppercase tracking-wide text-white">
+              <span className="block truncate font-display text-body font-semibold uppercase tracking-wide text-bar-ink">
                 {tenantName}
               </span>
-              <span className="block truncate font-mono text-label uppercase tracking-[0.08em] text-nav-muted">
+              <span className="block truncate font-mono text-label uppercase tracking-[0.08em] text-bar-idle">
                 {tenantSub}
               </span>
             </div>
@@ -521,7 +524,7 @@ export function AppShell({
             // Width is the only animated property here and it is deliberate: the rail is
             // a layout change, not a decoration, and 280ms of it reads as the panel
             // moving rather than the page reflowing.
-            className={`hidden shrink-0 border-r border-white/10 bg-nav transition-[width] duration-panel ease-in-out motion-reduce:transition-none print:hidden lg:block ${
+            className={`hidden shrink-0 border-r border-bar-line bg-bar transition-[width] duration-panel ease-in-out motion-reduce:transition-none print:hidden lg:block ${
               collapsed ? "w-rail" : "w-sidebar"
             }`}
           >
@@ -553,7 +556,7 @@ export function AppShell({
                         // be caught peripherally. The steel reads at a glance.
                         <span
                           aria-hidden="true"
-                          className="absolute inset-y-1 left-0 w-[3px] bg-accent"
+                          className="absolute inset-y-1 left-0 w-[3px] bg-bar-mark"
                         />
                       )}
                       <Link
@@ -578,8 +581,8 @@ export function AppShell({
                            * own token.
                            */
                           active
-                            ? "bg-white/[0.12] font-medium text-white"
-                            : "text-nav-idle hover:bg-white/[0.08] hover:text-white"
+                            ? "bg-bar-wave font-semibold text-bar-ink"
+                            : "text-bar-idle hover:bg-bar-wave/60 hover:text-bar-ink"
                         }`}
                       >
                         {/* Decorative: the label beside it is the accessible name, and
@@ -599,7 +602,7 @@ export function AppShell({
                             <span className="rail-icon relative shrink-0">
                               <Icon
                                 className={`relative h-5 w-5 ${
-                                  active ? "text-white" : "text-nav-idle"
+                                  active ? "text-bar-ink" : "text-bar-idle"
                                 }`}
                               />
                               {/* When the rail is collapsed the label is sr-only, so the
@@ -735,7 +738,7 @@ export function AppShell({
              * the clearance where a home indicator actually exists and nothing where it
              * does not.
              */
-            className="fixed inset-x-0 bottom-0 z-30 bg-nav px-1.5 pt-2.5 print:hidden lg:hidden"
+            className="fixed inset-x-0 bottom-0 z-30 border-t border-bar-line bg-bar px-1.5 pt-2.5 print:hidden lg:hidden"
             style={{ paddingBottom: "calc(env(safe-area-inset-bottom) + 8px)" }}
           >
             <ul className="flex items-end justify-around">
@@ -807,7 +810,7 @@ export function AppShell({
                       pathname === primary.href ? "page" : undefined
                     }
                     aria-label={primary.label}
-                    className={`live-disc -mt-[14px] flex h-[58px] w-[58px] -translate-y-[32px] flex-col items-center justify-center gap-px rounded-pill border-4 border-nav text-white ${
+                    className={`live-disc -mt-[14px] flex h-[58px] w-[58px] -translate-y-[32px] flex-col items-center justify-center gap-px rounded-pill border-2 border-bar-disc-edge text-[#3B2408] ${
                       pathname === primary.href ? "brightness-110" : ""
                     }`}
                   >
@@ -847,7 +850,7 @@ export function AppShell({
                   aria-haspopup="dialog"
                   aria-expanded={moreOpen}
                   className={`flex min-h-[44px] w-full flex-col items-center gap-[3px] transition-colors duration-micro ${
-                    overflowActive ? "text-white" : "text-nav-idle hover:text-white"
+                    overflowActive ? "text-bar-ink" : "text-bar-idle hover:text-bar-ink"
                   }`}
                 >
                   {/* An ellipsis, per the handoff — three dots rather than the three
@@ -1077,7 +1080,7 @@ function Tab({ item, active }: { item: NavItem; active: boolean }) {
         href={item.href}
         aria-current={active ? "page" : undefined}
         className={`flex min-h-[44px] flex-col items-center gap-[3px] transition-colors duration-micro ${
-          active ? "text-white" : "text-nav-idle hover:text-white"
+          active ? "text-bar-ink" : "text-bar-idle hover:text-bar-ink"
         }`}
       >
         {/* Pinned to the icon, not the label: a tab is 64px wide and the label often
@@ -1112,7 +1115,7 @@ export function ShellLoading() {
       {/* The chrome's colour, not a pale placeholder for it: this strip is on screen for
           the length of the session restore, and a white bar that turns navy a moment
           later is a flash rather than a loading state. */}
-      <div className="h-header border-b border-white/10 bg-nav" />
+      <div className="h-header border-b border-bar-line bg-bar" />
       <div className="px-4 pb-6 pt-[30px]">
         <div className="grid gap-px overflow-hidden rounded-card border border-line/60 bg-line/60 sm:grid-cols-2 lg:grid-cols-4">
           {[0, 1, 2, 3].map((i) => (

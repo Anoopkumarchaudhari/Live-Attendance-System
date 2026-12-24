@@ -97,18 +97,19 @@ function load(): Promise<void> {
   return loaded;
 }
 
-async function save(): Promise<void> {
-  seq += 1;
-  const slot = SLOTS[seq % 2] ?? SLOTS[0];
-  await FileSystem.writeAsStringAsync(pathOf(slot), JSON.stringify({ seq, entries } satisfies Saved));
+/** Memory moves on only once the file is written: a failed write changes nothing anywhere. */
+async function save(next: QueuedPunch[]): Promise<void> {
+  const saved: Saved = { seq: seq + 1, entries: next };
+  const slot = SLOTS[saved.seq % 2] ?? SLOTS[0];
+  await FileSystem.writeAsStringAsync(pathOf(slot), JSON.stringify(saved));
+  ({ seq, entries } = saved);
 }
 
 /** Changes run one after another, so two never write over each other. */
 function change(apply: (current: QueuedPunch[]) => QueuedPunch[]): Promise<void> {
   const run = chain.then(async () => {
     await load();
-    entries = apply(entries);
-    await save();
+    await save(apply(entries));
     notify();
   });
   chain = run.catch(() => undefined);
@@ -130,10 +131,13 @@ export const outbox = {
     return () => listeners.delete(listener);
   },
   getSnapshot: () => snapshot,
+  /** The queue as saved on the phone, for code that reads it with no screen subscribed. */
+  load,
 };
 
 /**
- * A refusal the person can fix: the check-in was late and needs a reason. It is still
+ * A refusal the person can fix, from a server older than 0047: the check-in was late and
+ * needs a reason. It is still
  * their punch, so it keeps its place in the line, and everything behind it waits for it.
  */
 export function isHeld(entry: QueuedPunch): boolean {
@@ -158,11 +162,16 @@ export function queueOf(all: readonly QueuedPunch[], userId: string) {
   };
 }
 
-export function enqueue(punch: Punch, userId: string): Promise<void> {
-  return change((current) => [
-    ...current.filter((entry) => entry.clientEventId !== punch.clientEventId),
-    { ...punch, userId, queuedAt: Date.now(), attempts: 0 },
-  ]);
+export async function enqueue(punch: Punch, userId: string): Promise<void> {
+  try {
+    await change((current) => [
+      ...current.filter((entry) => entry.clientEventId !== punch.clientEventId),
+      { ...punch, userId, queuedAt: Date.now(), attempts: 0 },
+    ]);
+  } catch {
+    // Usually a full phone. Said plainly, because the punch is not kept anywhere.
+    throw new ApiError(507, 'NOT_SAVED', 'This punch was NOT saved. Free some space on your phone, then try again.');
+  }
 }
 
 /** The person has seen that a punch was not recorded. */
@@ -216,8 +225,8 @@ async function drain(userId: string): Promise<void> {
       });
       continue;
     }
-    // Nothing goes past a check-in waiting for its reason: see isHeld.
-    if (isHeld(entry)) return;
+    // A held one is tried too: since 0047 the server records it without its reason. An older
+    // server refuses again, and nothing goes past it (below).
     try {
       await sendPunch(entry);
       await discard(entry.clientEventId);

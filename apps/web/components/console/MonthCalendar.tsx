@@ -431,7 +431,7 @@ function MonthGrid({
               // Sunday and Saturday named in their own colours, the way a wall
               // calendar prints them. This is the weekday HEADING, not the day's
               // state — a Saturday the company works is still headed Saturday.
-              index === 0 ? "text-leave" : index === 6 ? "text-brand-ink" : "text-ink2"
+              index === 0 ? "text-absent" : index === 6 ? "text-brand-ink" : "text-ink2"
             }`}
           >
             <span aria-hidden="true">{weekday.short}</span>
@@ -871,7 +871,7 @@ function DayDrawer({
       title={date ? `${formatDate(date)} · ${weekdayName(date)}` : ""}
     >
       {error && (
-        <p role="alert" className="text-body text-leave">
+        <p role="alert" className="text-body text-absent">
           {error}
         </p>
       )}

@@ -7,6 +7,7 @@ import { punchMode, type MyRules } from '../../src/punch/today';
 /** GET /me/rules, with the parts only this screen shows. */
 type Rules = MyRules & {
   halfDayAfter: string;
+  lateReasonRequired?: boolean;
   minHalfDayMinutes: number;
   paidLeavePerMonth: number;
   defaultPfPercent: string;
@@ -20,7 +21,7 @@ const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 
  * nothing about a late mark or a half day comes as a surprise.
  */
 export default function RulesScreen() {
-  const { data, error, loading, reload } = useApiData<Rules>('/me/rules');
+  const { data, error, loading, reload } = useApiData<Rules>('/me/rules', { keep: true });
 
   if (!data && loading) return <Loading />;
   if (!data) {
@@ -47,6 +48,9 @@ export default function RulesScreen() {
         <ListRow label="Days off" value={weekOff} />
         <ListRow label="Day starts" value={formatHhMm(data.workdayStart)} />
         <ListRow label="Half day after" value={formatHhMm(data.halfDayAfter)} />
+        {data.lateReasonRequired !== undefined ? (
+          <ListRow label="Late reason" value={data.lateReasonRequired ? 'Required' : 'Optional'} />
+        ) : null}
         <ListRow label="Absent after" value={formatHhMm(data.absentAfter)} />
         <ListRow label="Full day" value={formatMinutes(data.minFullDayMinutes)} />
         <ListRow label="Shortest day" value={formatMinutes(data.minHalfDayMinutes)} />

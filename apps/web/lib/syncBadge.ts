@@ -15,7 +15,7 @@ export type SyncState = 'synced' | 'pending' | 'error';
 
 export interface SyncBadge {
   /** The dot's fill token. A `-soft` value: it is a 6px graphic, never text. */
-  tone: 'bg-leave-soft' | 'bg-absent-soft';
+  tone: 'bg-absent-soft' | 'bg-warn-soft';
   /** What a screen reader hears. A dot on its own announces nothing. */
   label: string;
 }
@@ -39,6 +39,6 @@ export function syncBadge(
   if (open) return null;
 
   return status.state === 'error'
-    ? { tone: 'bg-leave-soft', label: 'Sync error' }
-    : { tone: 'bg-absent-soft', label: `${status.outboxDepth} pending` };
+    ? { tone: 'bg-absent-soft', label: 'Sync error' }
+    : { tone: 'bg-warn-soft', label: `${status.outboxDepth} pending` };
 }

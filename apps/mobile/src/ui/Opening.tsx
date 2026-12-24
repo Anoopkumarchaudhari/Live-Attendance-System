@@ -1,16 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Animated, Easing, StyleSheet, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { colors } from './theme';
 
 const CYCLE_MS = 1800;
 
-/**
- * While the app opens (the session is read back): a gold pin drops onto its spot and the
- * office area ripples out from it. Option A of the opening animation. A still pin when
- * the phone asks for less motion.
- */
+/** While the app opens (the session is read back). Option A of the opening animation. */
 export function Opening() {
+  return (
+    <View style={styles.page} accessible accessibilityRole="progressbar" accessibilityLabel="Opening">
+      <StatusBar style="light" />
+      <PinDrop />
+    </View>
+  );
+}
+
+/**
+ * A gold pin drops onto its spot and the office area ripples out from it: the opening, and
+ * every page while it loads. A still pin when the phone asks for less motion.
+ */
+export function PinDrop() {
   const t = useRef(new Animated.Value(0)).current;
   const [still, setStill] = useState(false);
 
@@ -41,21 +51,19 @@ export function Opening() {
   });
 
   return (
-    <View style={styles.page} accessible accessibilityRole="progressbar" accessibilityLabel="Opening">
-      <View style={styles.box}>
-        {still ? null : (
-          <>
-            <Animated.View style={[styles.ring, { borderColor: colors.brand }, ripple(0.26, 2.4)]} />
-            <Animated.View style={[styles.ring, { borderColor: colors.navActive }, ripple(0.4, 2)]} />
-          </>
-        )}
-        <Animated.View style={[styles.pin, drop]}>
-          <Svg width={56} height={72} viewBox="0 0 24 31">
-            <Path d="M12 0C5.4 0 0 5.2 0 11.7 0 20.5 12 31 12 31s12-10.5 12-19.3C24 5.2 18.6 0 12 0z" fill={colors.brand} />
-            <Circle cx={12} cy={11.5} r={4.5} fill={colors.nav} />
-          </Svg>
-        </Animated.View>
-      </View>
+    <View style={styles.box}>
+      {still ? null : (
+        <>
+          <Animated.View style={[styles.ring, { borderColor: colors.brand }, ripple(0.26, 2.4)]} />
+          <Animated.View style={[styles.ring, { borderColor: colors.navActive }, ripple(0.4, 2)]} />
+        </>
+      )}
+      <Animated.View style={[styles.pin, drop]}>
+        <Svg width={56} height={72} viewBox="0 0 24 31">
+          <Path d="M12 0C5.4 0 0 5.2 0 11.7 0 20.5 12 31 12 31s12-10.5 12-19.3C24 5.2 18.6 0 12 0z" fill={colors.brand} />
+          <Circle cx={12} cy={11.5} r={4.5} fill={colors.nav} />
+        </Svg>
+      </Animated.View>
     </View>
   );
 }

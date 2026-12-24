@@ -1,7 +1,6 @@
 'use client';
 
 import { useId } from 'react';
-import { CARD_TONES, type CardTone } from '../ui/primitives';
 import { Collapse } from '../motion/FormStep';
 
 /**
@@ -12,10 +11,7 @@ import { Collapse } from '../motion/FormStep';
  * is its heading and one line saying what the rule currently is — the whole page fits
  * on a phone — and opening it is where the fields and the explanations live.
  *
- * The same chrome as `Card` with a `tone`: the coloured hairline and the tinted heading
- * band, read from the one `--rim` variable, so a folded Rules card and an open one are
- * recognisably the same panel. Not `Card` itself, because that is a server-safe
- * primitive drawn on every console screen and this one needs motion and a button.
+ * The same ivory chrome as `Card`, which is every card in the Android app.
  *
  * THE WHOLE HEADING IS THE BUTTON, with aria-expanded and aria-controls, so it works
  * from a keyboard and announces its state. The "Unsaved" mark sits in the heading so a
@@ -24,7 +20,6 @@ import { Collapse } from '../motion/FormStep';
 export function RuleCard({
   title,
   meta,
-  tone,
   summary,
   open,
   onToggle,
@@ -34,7 +29,6 @@ export function RuleCard({
   title: string;
   /** Right-aligned mono annotation, e.g. "Rule 01". */
   meta: string;
-  tone: CardTone;
   /** What the rule currently says, in one line — shown whether open or shut. */
   summary: string;
   open: boolean;
@@ -47,8 +41,7 @@ export function RuleCard({
 
   return (
     <section
-      style={{ '--rim': CARD_TONES[tone] } as React.CSSProperties}
-      className="tone-card relative rounded-card border bg-surface shadow-card lg:shadow-none"
+      className="relative rounded-card border border-line/60 bg-surface shadow-card lg:shadow-none"
     >
       <h2 className="m-0">
         <button
@@ -56,10 +49,8 @@ export function RuleCard({
           onClick={onToggle}
           aria-expanded={open}
           aria-controls={bodyId}
-          className={`tone-head flex w-full items-start justify-between gap-4 border-b px-5 pb-3 pt-4 text-left ${
-            // Shut, the band is the whole card, so its bottom corners follow the card's
-            // too — and the hairline under it would be a line under nothing.
-            open ? '' : 'rounded-b-[13px] border-b-transparent'
+          className={`flex w-full items-start justify-between gap-4 border-b px-5 pb-3 pt-4 text-left ${
+            open ? 'border-hairline' : 'border-b-transparent'
           }`}
         >
           <span className="min-w-0 flex-1">

@@ -6,8 +6,8 @@ import { AppHeader, ShellProvider, VisionTabBar } from '../../src/ui/shell';
 import { colors } from '../../src/ui/theme';
 
 /**
- * The signed-in app, laid out as the website is on a phone: the navy header above,
- * the navy tab bar below (Dashboard, Attendance, Live raised in the middle, Payroll,
+ * The signed-in app, laid out as the website is on a phone: the gold header above,
+ * the gold tab bar below (Dashboard, Attendance, Live raised in the middle, Payroll,
  * More), and every screen between them on the light sheet.
  *
  * Live is the first screen: the website's installed app opens there too, because
@@ -19,12 +19,12 @@ export default function TabsLayout() {
   return (
     <ShellProvider>
       <InShell.Provider value>
-        <View style={{ flex: 1, backgroundColor: colors.nav }}>
+        <View style={{ flex: 1, backgroundColor: colors.bar }}>
           <AppHeader onBell={() => router.navigate('/announcements')} />
           <Tabs
             backBehavior="history"
             tabBar={(props) => <VisionTabBar {...props} />}
-            screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.nav } }}
+            screenOptions={{ headerShown: false, sceneStyle: { backgroundColor: colors.bar } }}
           >
             <Tabs.Screen name="index" options={{ title: 'Live' }} />
             <Tabs.Screen name="dashboard" options={{ title: 'Dashboard' }} />

@@ -10,7 +10,7 @@ import {
 import { API_URL } from '../config';
 import { BUILD, PLATFORM } from '../update/build';
 import { storage } from '../session/storage';
-import { ApiError, endsSession } from './errors';
+import { ApiError, NO_SERVER, endsSession } from './errors';
 
 /**
  * The app's view of the API. The same response handling as the website's apiFetch
@@ -28,6 +28,8 @@ import { ApiError, endsSession } from './errors';
 let accessToken: string | null = null;
 let deviceToken: string | null = null;
 let refreshing: Promise<NativeRefreshResponse> | null = null;
+/** Goes up at sign-in and sign-out: a refresh begun before then must not bring the old session back. */
+let turn = 0;
 let sessionEnded: (() => void) | null = null;
 let minimumSeen: ((minimum: number) => void) | null = null;
 
@@ -37,6 +39,12 @@ export const session = {
   },
   setDeviceToken(token: string | null) {
     deviceToken = token;
+  },
+  /** Someone is signing in or out: whatever refresh is running is no longer about them. */
+  change() {
+    turn += 1;
+    refreshing = null;
+    accessToken = null;
   },
   /** Called when a refresh proves the session is over, so the app can show sign-in. */
   onEnded(handler: (() => void) | null) {
@@ -90,7 +98,7 @@ async function send<T>(path: string, init: RequestInit, token: string | null): P
     throw new ApiError(
       0,
       'NETWORK_UNREACHABLE',
-      'Could not reach the server. Check your internet connection and try again.',
+      NO_SERVER,
     );
   } finally {
     clearTimeout(timer);
@@ -145,7 +153,11 @@ async function send<T>(path: string, init: RequestInit, token: string | null): P
  */
 export function refreshSession(include?: 'me'): Promise<NativeRefreshResponse> {
   if (refreshing) return refreshing;
-  refreshing = (async () => {
+  const mine = turn;
+  const stillMine = () => {
+    if (mine !== turn) throw new ApiError(0, 'SESSION_CHANGED', 'Sign in to continue.');
+  };
+  const run: Promise<NativeRefreshResponse> = (async () => {
     const refreshToken = await storage.getRefreshToken();
     if (!refreshToken) {
       throw new ApiError(401, 'NOT_AUTHENTICATED', 'Sign in to continue.');
@@ -157,10 +169,12 @@ export function refreshSession(include?: 'me'): Promise<NativeRefreshResponse> {
         null,
       );
       const result = NativeRefreshResponse.parse(raw);
+      stillMine();
       accessToken = result.accessToken;
       await storage.setRefreshToken(result.refreshToken);
       return result;
     } catch (err) {
+      stillMine();
       if (endsSession(err)) {
         accessToken = null;
         await storage.clearSession();
@@ -169,9 +183,10 @@ export function refreshSession(include?: 'me'): Promise<NativeRefreshResponse> {
       throw err;
     }
   })().finally(() => {
-    refreshing = null;
+    if (refreshing === run) refreshing = null;
   });
-  return refreshing;
+  refreshing = run;
+  return run;
 }
 
 /**

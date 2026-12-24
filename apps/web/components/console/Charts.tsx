@@ -328,7 +328,7 @@ function PayrollTooltip({ active, payload }: { active?: boolean; payload?: { pay
                 ? 'text-ink3'
                 : point.changePercent >= 0
                   ? 'text-present'
-                  : 'text-leave'
+                  : 'text-absent'
             }
           >
             {/* Signed, explicitly — "5%" and "−5%" must never look alike. */}

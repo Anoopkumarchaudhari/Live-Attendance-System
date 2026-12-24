@@ -1,7 +1,7 @@
 import * as Location from 'expo-location';
 import type { MyRules } from '../punch/today';
 import { isAutoOn, saveAutoContext, setAutoOn } from './context';
-import { askForNotifications, notificationsAllowed } from './notify';
+import { askForNotifications, notificationsAllowed, remindLateReason } from './notify';
 import { backgroundLocationAllowed, ensureRegistered, unregisterAll } from './registration';
 
 /**
@@ -32,11 +32,15 @@ export type AskResult = 'granted' | 'denied' | 'blocked';
 /**
  * "Allow all the time". The ordinary location permission first: Android grants the
  * background one only on top of it. On Android 11 and later the system opens the
- * permission page and the person picks "Allow all the time" there; the screen says so
- * before this is called.
+ * permission page and the person picks "Allow all the time" there.
+ *
+ * `explain` tells the person what the location is for and answers whether they agreed. It
+ * comes before any system prompt, and saying no asks for nothing.
  */
-export async function askForBackgroundLocation(): Promise<AskResult> {
+export async function askForBackgroundLocation(explain: () => Promise<boolean>): Promise<AskResult> {
   try {
+    if (await backgroundLocationAllowed()) return 'granted';
+    if (!(await explain())) return 'denied';
     let foreground = await Location.getForegroundPermissionsAsync();
     if (!foreground.granted && foreground.canAskAgain) {
       foreground = await Location.requestForegroundPermissionsAsync();
@@ -68,6 +72,7 @@ export async function turnAutoOn(userId: string, rules: MyRules): Promise<boolea
 export async function turnAutoOff(): Promise<void> {
   await setAutoOn(null);
   await unregisterAll();
+  await remindLateReason(null);
 }
 
 /**

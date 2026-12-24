@@ -511,7 +511,7 @@ export function EmployeeCardDialog({
       >
         {error && (
           <div className="space-y-3">
-            <p role="alert" className="text-body text-leave">
+            <p role="alert" className="text-body text-absent">
               {error}
             </p>
             <Button variant="secondary" onClick={() => setAttempt((n) => n + 1)}>

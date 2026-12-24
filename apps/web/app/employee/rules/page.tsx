@@ -17,6 +17,7 @@ interface Rules {
   weekOffDays: number[];
   workdayStart: string;
   halfDayAfter: string;
+  lateReasonRequired?: boolean;
   absentAfter: string;
   minFullDayMinutes: number;
   minHalfDayMinutes: number;
@@ -92,7 +93,7 @@ export default function EmployeeRulesPage() {
               app being awkward when it arrives with no warning. */}
           <Row
             label="Arriving after that"
-            value="Needs a reason, typed when you check in"
+            value={data.lateReasonRequired ? "Needs a reason" : "You can add a reason"}
           />
           <Row
             label="Absent if you arrive after"

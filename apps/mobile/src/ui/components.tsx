@@ -15,16 +15,34 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import Svg, { Path } from 'react-native-svg';
 import { Icon } from './icons';
+import { PinDrop } from './Opening';
 import { alpha, colors, fonts, space } from './theme';
 
 /**
- * True inside the signed-in shell (app/(tabs)/_layout.tsx), where the navy header has
+ * True inside the signed-in shell (app/(tabs)/_layout.tsx), where the gold header has
  * already taken the top of the screen. A screen there draws the website's light sheet
- * with rounded top corners over the navy; outside it (sign-in, waiting for approval) a
+ * with rounded top corners over the gold; outside it (sign-in, waiting for approval) a
  * screen keeps its own safe-area padding.
  */
 export const InShell = createContext(false);
+
+/** The darker gold wave across the right of the header, filling whatever it is put in. */
+export function BarWave() {
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <Svg width="100%" height="100%" viewBox="0 0 100 100" preserveAspectRatio="none">
+        <Path d="M56 100C68 88 71 62 82 54S95 50 100 38V100Z" fill={colors.barWave} />
+      </Svg>
+    </View>
+  );
+}
+
+/** The wave carried on behind the sheet's rounded right corner, so the header has no seam. */
+function CornerWave() {
+  return <View pointerEvents="none" style={styles.cornerWave} />;
+}
 
 /** A full screen with, optionally, pull to refresh. */
 export function Screen({
@@ -74,6 +92,7 @@ export function Screen({
         style={styles.shellBack}
         onLayout={() => back.current?.measureInWindow((_x, y) => setTop(y))}
       >
+        <CornerWave />
         {lifted}
       </View>
     );
@@ -406,18 +425,25 @@ export function Loading() {
   const inShell = useContext(InShell);
   return (
     <View style={inShell ? styles.shellBack : styles.centerPlain}>
-      <View style={[styles.center, inShell && styles.sheet]}>
-        <ActivityIndicator size="large" color={colors.brand} />
+      {inShell ? <CornerWave /> : null}
+      <View
+        style={[styles.center, inShell && styles.sheet]}
+        accessible
+        accessibilityRole="progressbar"
+        accessibilityLabel="Loading"
+      >
+        <PinDrop />
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  // Navy behind the status bar, as in the shell, so its white icons read on every screen.
-  safe: { flex: 1, backgroundColor: colors.nav },
+  // Gold behind the status bar, as in the shell, so its dark icons read on every screen.
+  safe: { flex: 1, backgroundColor: colors.bar },
   plain: { flex: 1, backgroundColor: colors.canvas },
-  shellBack: { flex: 1, backgroundColor: colors.nav },
+  shellBack: { flex: 1, backgroundColor: colors.bar },
+  cornerWave: { position: 'absolute', top: 0, right: 0, width: 24, height: 24, backgroundColor: colors.barWave },
   sheet: {
     flex: 1,
     backgroundColor: colors.canvas,

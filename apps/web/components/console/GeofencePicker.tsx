@@ -204,7 +204,7 @@ export function GeofencePicker({
       </div>
 
       {locateError && (
-        <p role="alert" className="text-label text-leave">
+        <p role="alert" className="text-label text-absent">
           {locateError}
         </p>
       )}

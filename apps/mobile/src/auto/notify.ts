@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
+import { LATE_REASON_ALERT_MINUTES } from '@liveattendance/shared';
 
 /**
  * Notifications made ON THE PHONE (phase 5): "Checked in at 9:02" after an automatic
@@ -101,6 +102,69 @@ export async function scheduleCheckoutReminder(
   } catch {
     // See the note at the top.
   }
+}
+
+/** Hours after the app was last seen with an unsent punch. Two, in case one is swiped away. */
+const UNSENT_HOURS = [2, 12] as const;
+const unsentId = (hours: number) => `vision-unsent-${hours}`;
+
+/**
+ * "A punch is not sent yet", for a phone whose maker stops Vision in the background: the
+ * phone's own alarm shows it with the app closed, well before the punch is too old to
+ * send. Set again (same ids) whenever the app is opened with one waiting; gone once sent.
+ */
+export async function remindUnsent(waiting: boolean): Promise<void> {
+  try {
+    await Promise.all(UNSENT_HOURS.map((h) => Notifications.cancelScheduledNotificationAsync(unsentId(h))));
+    if (!waiting) return;
+    await prepareNotifications();
+    for (const hours of UNSENT_HOURS) {
+      await Notifications.scheduleNotificationAsync({
+        identifier: unsentId(hours),
+        content: { title: 'A punch is not sent yet', body: 'Open Vision while you have internet to record it.' },
+        trigger: {
+          type: Notifications.SchedulableTriggerInputTypes.DATE,
+          date: new Date(Date.now() + hours * 3_600_000),
+          ...(Platform.OS === 'android' ? { channelId: CHANNEL } : {}),
+        },
+      });
+    }
+  } catch {
+    // See the note at the top.
+  }
+}
+
+const lateId = (minutes: number) => `vision-late-reason-${minutes}`;
+let lateChain: Promise<void> = Promise.resolve();
+
+/**
+ * "Why were you late?", twice after a late check-in at `firstIn`, by the phone's own alarm
+ * with the app closed or not. null: written, or not asked for, so none. Same ids each time,
+ * and one call after another, so doing it again never adds a third.
+ */
+export function remindLateReason(firstIn: string | null): Promise<void> {
+  lateChain = lateChain
+    .then(async () => {
+      await Promise.all(LATE_REASON_ALERT_MINUTES.map((m) => Notifications.cancelScheduledNotificationAsync(lateId(m))));
+      if (!firstIn) return;
+      await prepareNotifications();
+      for (const minutes of LATE_REASON_ALERT_MINUTES) {
+        const at = new Date(new Date(firstIn).getTime() + minutes * 60_000);
+        if (at.getTime() <= Date.now()) continue;
+        await Notifications.scheduleNotificationAsync({
+          identifier: lateId(minutes),
+          content: { title: 'Why were you late?', body: 'Your check-in is saved. Open Vision and write the reason.' },
+          trigger: {
+            type: Notifications.SchedulableTriggerInputTypes.DATE,
+            date: at,
+            ...(Platform.OS === 'android' ? { channelId: CHANNEL } : {}),
+          },
+        });
+      }
+    })
+    // See the note at the top.
+    .catch(() => undefined);
+  return lateChain;
 }
 
 export async function cancelCheckoutReminder(): Promise<void> {

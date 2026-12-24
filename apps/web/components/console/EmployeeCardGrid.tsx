@@ -149,7 +149,7 @@ export function EmployeeCardGrid({
       </div>
 
       {error && (
-        <p role="alert" className="flex flex-wrap items-center gap-3 text-body text-leave">
+        <p role="alert" className="flex flex-wrap items-center gap-3 text-body text-absent">
           {error}
           <Button variant="secondary" size="sm" onClick={onRetry}>
             Try again

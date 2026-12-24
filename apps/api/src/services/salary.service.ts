@@ -7,6 +7,8 @@ import {
   clampPaidLeave,
   computePayroll,
   daysInMonth,
+  earnedByDay,
+  type EarnedDay,
   type PaidDayKind,
   type WarningFlag,
 } from './payroll.service.js';
@@ -74,6 +76,8 @@ export interface SalaryMonth {
   /** null when no salary is configured — an em dash on screen, never a zero (§5.5). */
   payable: string | null;
   warningFlags: WarningFlag[];
+  /** What each day earned, oldest first, up to today. Empty unless asked for (`byDay`). */
+  days: EarnedDay[];
 }
 
 export interface SalaryResult {
@@ -153,6 +157,10 @@ export async function computeSalary(
     weekOffDays: readonly number[];
     /** attendance_rules.paid_leave_per_month — the cap, applied per month. */
     paidLeavePerMonth: number;
+    /** The company's local date: nothing after it has been earned yet. */
+    today: string;
+    /** Also each day's earnings: for one person's screen, not a register of thousands. */
+    byDay?: boolean;
   },
 ): Promise<SalaryResult> {
   const months: SalaryMonth[] = [];
@@ -179,7 +187,13 @@ export async function computeSalary(
   let anyPayable = false;
 
   for (const window of monthWindows(input.from, input.to)) {
-    const counts = await fetchAttendanceCounts(client, input.userId, window.from, window.to);
+    /*
+     * EARNED SO FAR. Week offs and holidays come from the calendar, so without this the
+     * 1st of the month already paid every Sunday and holiday still to come, and the
+     * figure did not grow with the days worked. A finished month is not affected.
+     */
+    const until = window.to < input.today ? window.to : input.today;
+    const counts = await fetchAttendanceCounts(client, input.userId, window.from, until);
     const compensation = await fetchCompensationSegments(
       client,
       input.userId,
@@ -188,19 +202,19 @@ export async function computeSalary(
     );
     // Approved overtime, dated, so a rate changed mid-month prices each day under the
     // row that was in force on it — the same split the paid days get.
-    const overtime = await fetchApprovedOvertime(client, input.userId, window.from, window.to);
+    const overtime = await fetchApprovedOvertime(client, input.userId, window.from, until);
     const overtimeMinutes = [...overtime.values()].reduce((sum, day) => sum + day.minutes, 0);
 
     // The allowance cap is monthly, so it is applied per month rather than once
     // across a year — otherwise eleven months of leave would ride on January's cap.
     const paidLeaveDays = clampPaidLeave(
-      await fetchPaidLeaveTaken(client, input.userId, window.from, window.to),
+      await fetchPaidLeaveTaken(client, input.userId, window.from, until),
       input.paidLeavePerMonth,
     );
 
     const nonWorking = await fetchNonWorkingDays(client, {
       from: window.from,
-      to: window.to,
+      to: until,
       weekOffDays: input.weekOffDays,
       notBefore: joiningDate,
     });
@@ -240,6 +254,7 @@ export async function computeSalary(
         pfAmount: '0.00',
         payable: null,
         warningFlags: ['NO_SALARY_CONFIGURED'],
+        days: [],
       });
       continue;
     }
@@ -259,7 +274,7 @@ export async function computeSalary(
       client,
       input.userId,
       window.from,
-      window.to,
+      until,
     )) {
       dayStatuses.set(date, kind);
     }
@@ -297,6 +312,7 @@ export async function computeSalary(
       pfAmount: result.pfAmount,
       payable: result.payable,
       warningFlags: result.warningFlags,
+      days: input.byDay ? earnedByDay(monthDays, compensation, dayStatuses, overtime) : [],
     });
 
     grossTotal = grossTotal.plus(result.grossEarned);

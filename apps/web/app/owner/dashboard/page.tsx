@@ -271,7 +271,7 @@ export default function DashboardPage() {
   if (error && !data) {
     return (
       <div className="space-y-3">
-        <p role="alert" className="text-body text-leave">
+        <p role="alert" className="text-body text-absent">
           {error}
         </p>
         <button type="button" onClick={refresh} className="btn btn-secondary">
@@ -330,7 +330,7 @@ export default function DashboardPage() {
       </div>
 
       {error && (
-        <p role="alert" className="text-label text-leave print:hidden">
+        <p role="alert" className="text-label text-absent print:hidden">
           {error} Showing the last numbers that loaded.
         </p>
       )}
@@ -667,7 +667,7 @@ function TileDrawer({
       )}
 
       {error && (
-        <p role="alert" className="mt-4 text-body text-leave">
+        <p role="alert" className="mt-4 text-body text-absent">
           {error}
         </p>
       )}

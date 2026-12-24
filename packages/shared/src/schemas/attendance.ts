@@ -69,6 +69,9 @@ export const LateReasonText = z
   .min(3, 'Say why in a few words — a reason of one or two letters explains nothing.')
   .max(500);
 
+/** Minutes after a late check-in at which a still missing reason is asked for again. */
+export const LATE_REASON_ALERT_MINUTES = [60, 240] as const;
+
 /** Step 3 of the pipeline — ~400 bytes, the key plus the geo reading. */
 export const PunchRequest = z.object({
   photoKey: z.string().min(1).nullable(),
@@ -81,8 +84,8 @@ export const PunchRequest = z.object({
    * late check-in that a dead connection could lose — leaving exactly the unexplained
    * half day the prompt exists to prevent.
    *
-   * Optional here because most punches are not late. The punch route requires it when
-   * the arrival is after the company's half-day cutoff.
+   * Always optional: a late check-in is recorded without one and the reason is asked for
+   * afterwards (0047). Older apps still send it with the punch.
    */
   lateReason: LateReasonText.optional(),
   /**

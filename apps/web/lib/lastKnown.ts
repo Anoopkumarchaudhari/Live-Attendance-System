@@ -3,17 +3,8 @@
 /**
  * The last answer the server gave, kept so a screen still works without one.
  *
- * THIS EXISTS FOR EXACTLY ONE PROBLEM, and it is a sharp one. The punch card decides
- * whether an arrival is LATE from `/me/rules` — the company's half-day cutoff and its
- * timezone. With no network that read fails, `halfDayAfter` arrives as null, and the card
- * treats "I do not know" as "not late". Online that is harmless, because the server is the
- * backstop: it answers 428 LATE_REASON_REQUIRED and the card opens the sheet and retries.
- *
- * OFFLINE THERE IS NO BACKSTOP AND NOBODY TO ASK. The punch is queued without a reason,
- * and the 428 arrives hours later during a drain, with the person long gone — so a late
- * check-in made in a dead spot would be recorded nowhere and reported as a permanent
- * failure. The same read also carries the geofence the card draws and whether a face is
- * required, both of which the offline path needs for the same reason.
+ * An offline punch needs the rules: the geofence the card draws, and whether a face is
+ * required. With no network `/me/rules` fails, and without this both would read as "no".
  *
  * DELIBERATELY NOT A GENERAL CACHE. `useApi` already has one — ten seconds, in memory, for
  * navigation — and the note on it is emphatic that a wrong answer about attendance is

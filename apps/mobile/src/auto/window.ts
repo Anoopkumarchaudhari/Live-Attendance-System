@@ -46,6 +46,15 @@ export function localClock(now: Date, timeZone: string): { weekday: number; minu
   return { weekday, minutes: hour * 60 + Number(get('minute')) };
 }
 
+/** Whether an arrival at `at` is after the half-day time of a working day, as the server judges it. */
+export function isLateAt(
+  at: Date,
+  rules: { weekOffDays: readonly number[]; halfDayAfter?: string; timezone: string },
+): boolean {
+  const { weekday, minutes } = localClock(at, rules.timezone);
+  return !!rules.halfDayAfter && !rules.weekOffDays.includes(weekday) && minutes > minutesOf(rules.halfDayAfter);
+}
+
 export function autoCheckInAllowed(rules: WorkdayRules, now: Date, timeZone: string): boolean {
   const { weekday, minutes } = localClock(now, timeZone);
   if (weekday < 0 || rules.weekOffDays.includes(weekday)) return false;

@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
+import { LATE_REASON_ALERT_MINUTES } from '@liveattendance/shared';
 import type { Push } from '../services/push.service.js';
-import { daysNeedReviewPush, stillCheckedInPush } from '../services/push.service.js';
+import { daysNeedReviewPush, lateReasonPush, stillCheckedInPush } from '../services/push.service.js';
 import { OVERTIME_DEFAULTS, parseHhMm } from '../services/attendance.service.js';
 import type { CompanyRules } from '../services/rules.service.js';
 
@@ -139,6 +140,33 @@ async function whoToRemind(
   );
 
   return rows.map((row) => ({ userId: row.user_id, minutes: Number(row.minutes) }));
+}
+
+/**
+ * Who arrived late today, was asked why (0047), and has not said: twice, at fixed times
+ * after their own check-in, in the same quarter-hour band as the nudge above. Only while it
+ * is still their day, because the reason can only be written then. The Vision app reminds
+ * with its own alarms; this reaches the people who use the website.
+ */
+export async function whoOwesReason(
+  client: Pick<PoolClient, 'query'>,
+  now: Date,
+  localDate: string,
+): Promise<string[]> {
+  const { rows } = await client.query<{ user_id: string }>(
+    `SELECT a.user_id
+       FROM attendance a
+      WHERE a.work_date = $2::date
+        AND a.is_late
+        AND a.day_status IN ('half_day', 'absent')
+        AND a.first_in IS NOT NULL
+        AND EXISTS (SELECT 1 FROM unnest($3::int[]) AS alert(minutes)
+                     WHERE $1::timestamptz >= a.first_in + make_interval(mins => alert.minutes)
+                       AND $1::timestamptz <  a.first_in + make_interval(mins => alert.minutes + $4::int))
+        AND NOT EXISTS (SELECT 1 FROM late_reasons lr WHERE lr.attendance_id = a.id)`,
+    [now.toISOString(), localDate, [...LATE_REASON_ALERT_MINUTES], TICK_MINUTES],
+  );
+  return rows.map((row) => row.user_id);
 }
 
 /**
@@ -290,6 +318,7 @@ export async function runCloseOpenShifts(
        * that did not happen.
        */
       const reminders = await whoToRemind(client, now, clock.date, rules);
+      const owing = rules.lateReasonRequired ? await whoOwesReason(client, now, clock.date) : [];
 
       /*
        * Past the cut-off, and only then — decided per row inside closeStale, since 0039
@@ -316,6 +345,7 @@ export async function runCloseOpenShifts(
           const hours = `${Math.floor(person.minutes / 60)}h ${String(person.minutes % 60).padStart(2, '0')}m`;
           await push.notify(company.id, [person.userId], stillCheckedInPush(hours));
         }
+        if (owing.length > 0) await push.notify(company.id, owing, lateReasonPush());
         if (closed > 0) {
           await push.notifyOwner(company.id, daysNeedReviewPush(closed));
         }

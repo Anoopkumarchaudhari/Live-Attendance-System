@@ -1,5 +1,5 @@
 /**
- * THE GOLDEN LOOK (1.0.3): a dark bronze header and tab bar, a cream page, ivory cards,
+ * THE GOLDEN LOOK: a light gold header and tab bar, a cream page, ivory cards,
  * and gold saved for the actions that matter (Check out, the Live disc, the main button).
  * Every text colour here was checked at 4.5:1 or better against the surface it sits on
  * (the canvas, a card, or its own fill); the figures are beside the ones that were tight.
@@ -54,17 +54,20 @@ export const colors = {
   weekoff: '#A89668',
   /** Text on a dark fill (the bronze tile, a status letter, a badge): cream, 4.5:1 or more on each. */
   onFill: '#FFF6E0',
-  /** The header and the tab bar (dark bronze). */
+  /** Dark bronze with its gold: the opening screen and the small icon tiles. */
   nav: '#1F1708',
-  navText: '#FBF3DC',
-  navMuted: '#CDB98A',
-  /** An idle tab (7.3:1); the current tab is the lighter `navActive` (11.2:1). */
-  navIdle: '#B8A57A',
   navActive: '#F1C94F',
-  navLine: '#3D2F12',
-  /** The raised Live disc in the tab bar. */
-  accent: '#D4A72C',
-  accentDeep: '#B8901F',
+  /** The header and the tab bar (light gold), and the darker wave across the header. */
+  bar: '#FAE2B0',
+  barWave: '#EDCF93',
+  barLine: '#E0C48A',
+  /** Words on the bar and the current tab; `barIdle` is the other tabs and small lines. */
+  barInk: '#3B2408',
+  barIdle: '#6A4A14',
+  /** The bell's circle, and the raised Live disc with its edge. */
+  barButton: '#FBE8C4',
+  barDisc: '#FEE097',
+  barDiscEdge: '#C79E4C',
   badge: '#C0392B',
 } as const;
 

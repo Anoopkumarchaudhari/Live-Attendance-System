@@ -172,7 +172,7 @@ export default function PermissionsPage() {
                       {account.name}
                     </h2>
                     {!account.isActive && (
-                      <span className="rounded-pill bg-leave-soft/20 px-2 py-0.5 text-label font-semibold uppercase tracking-[0.04em] text-leave">
+                      <span className="rounded-pill bg-absent-soft/20 px-2 py-0.5 text-label font-semibold uppercase tracking-[0.04em] text-absent">
                         Blocked
                       </span>
                     )}

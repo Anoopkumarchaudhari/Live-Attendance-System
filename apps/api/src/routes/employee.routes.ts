@@ -842,6 +842,7 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         to,
         weekOffDays: personal?.weekOffDays ?? [],
         paidLeavePerMonth: personal?.paidLeavePerMonth ?? 0,
+        today,
       });
       const totals = salary.totals;
 
@@ -1937,6 +1938,8 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
        * about how they are judged is a surprise.
        */
       minHalfDayMinutes: rules.minHalfDayMinutes,
+      // For the Vision app with no signal: until when a check-out still ends last night's shift.
+      nightCutoff: rules.nightCutoff,
       geofence: {
         label: rules.geofence.label,
         lat: rules.geofence.lat,
@@ -1961,6 +1964,7 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
       wifiPunch: rules.wifiPunch,
       officeWifiNames: rules.wifiPunch ? rules.officeWifi.networks.map((n) => n.ssid) : [],
       checkoutLocation: rules.checkoutLocation,
+      lateReasonRequired: rules.lateReasonRequired,
       // For the app's own "Forgot to check out?", at the same moment the server's nudge
       // would come: a full day plus this grace after the check-in. 0 means none.
       checkoutReminderMinutes: rules.checkoutReminderMinutes,
@@ -1982,7 +1986,8 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
    */
   fastify.get('/me/salary', approved, async (req) => {
     const { tenant, company } = context(req);
-    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, localDateFor(company.timezone));
+    const today = localDateFor(company.timezone);
+    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, today);
 
     return fastify.withTenant(tenant, async (client) => {
       const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
@@ -1995,6 +2000,8 @@ export async function employeeRoutes(fastify: FastifyInstance, opts: Options): P
         to,
         weekOffDays: personal.weekOffDays,
         paidLeavePerMonth: personal.paidLeavePerMonth,
+        today,
+        byDay: true,
       });
 
       const { rows } = await client.query<{

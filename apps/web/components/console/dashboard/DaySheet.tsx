@@ -56,7 +56,7 @@ export function DaySheet({
 
   if (error) {
     return (
-      <p role="alert" className="mt-4 text-body text-leave">
+      <p role="alert" className="mt-4 text-body text-absent">
         {error}
       </p>
     );

@@ -72,7 +72,7 @@ function perPeriod(cycle: SubscriptionCycle, interval: number): string {
 const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'AUD', 'CAD'];
 
 const STANDING_CHIP: Record<Standing, string> = {
-  expired: 'bg-leave-soft/18 text-leave',
+  expired: 'bg-absent-soft/18 text-absent',
   due: 'bg-half-soft/18 text-half',
   active: 'bg-present-soft/18 text-present',
   open: 'bg-weekoff/18 text-ink2',
@@ -303,13 +303,13 @@ export default function SubscriptionsPage() {
 }
 
 /**
- * The inks a tile may colour its figure in — a closed list, like CARD_TONES. "Pick a
+ * The inks a tile may colour its figure in — a closed list. "Pick a
  * class per tile" is how a page ends up with a fourth red.
  */
 const TILE_INK = {
   neutral: 'text-ink',
   warn: 'text-half',
-  danger: 'text-leave',
+  danger: 'text-absent',
 } as const;
 
 /**
@@ -355,7 +355,7 @@ function SubscriptionCard({
   return (
     <li
       className={`rounded-card border bg-surface p-4 ${
-        standing === 'expired' ? 'border-leave/50' : 'border-line'
+        standing === 'expired' ? 'border-absent/50' : 'border-line'
       }`}
     >
       {/*
@@ -1065,7 +1065,7 @@ function RenewDrawer({
             {history.loading && !history.data ? (
               <p className="mt-3 text-label text-ink3">Loading…</p>
             ) : history.error ? (
-              <p role="alert" className="mt-3 text-label text-leave">
+              <p role="alert" className="mt-3 text-label text-absent">
                 {history.error}
               </p>
             ) : renewals.length === 0 ? (

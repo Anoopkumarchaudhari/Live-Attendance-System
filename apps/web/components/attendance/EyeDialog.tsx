@@ -198,7 +198,7 @@ function PunchPanel({
     <section className="overflow-hidden rounded-ctl border border-line/60">
       <header
         className={`flex items-center justify-between gap-3 px-3 py-2 ${
-          isCheckIn ? "bg-brand-wash" : "bg-leave-soft/12"
+          isCheckIn ? "bg-brand-wash" : "bg-absent-soft/12"
         }`}
       >
         <h3 className="font-display text-body font-semibold uppercase tracking-wide text-brand-ink">

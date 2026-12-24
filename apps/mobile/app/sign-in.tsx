@@ -1,25 +1,29 @@
 import { useState } from 'react';
+import { useRouter } from 'expo-router';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { messageOf } from '../src/api/errors';
-import { WEB_URL } from '../src/config';
+import { useFormError } from '../src/api/recover';
+import { PRIVACY_URL } from '../src/config';
 import { useSession } from '../src/session/SessionContext';
+import { AuthHero } from '../src/ui/AuthHero';
 import { Banner, Button, Credits, Field, Screen } from '../src/ui/components';
 import { PasswordReset } from '../src/ui/PasswordReset';
-import { colors, fonts, space } from '../src/ui/theme';
+import { colors, fonts } from '../src/ui/theme';
 
 /**
  * Email and password: the same account as the website's staff sign-in. The server
  * finds the company from the email, so there's no company code to type. Forgot password
- * is done here too; joining a company stays on the website (it starts from a QR code).
+ * is done here too; signing up is sign-up.tsx.
  */
 export default function SignIn() {
   const { signIn } = useSession();
+  const router = useRouter();
   const [mode, setMode] = useState<'signIn' | 'reset'>('signIn');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFormError();
   const [notice, setNotice] = useState<string | null>(null);
 
   const ready = email.trim().length > 3 && password.length > 0;
@@ -41,11 +45,7 @@ export default function SignIn() {
 
   return (
     <Screen>
-      <View style={styles.hero}>
-        <Text accessibilityRole="header" style={styles.heroTitle}>
-          {resetting ? 'Reset password' : 'Sign in'}
-        </Text>
-      </View>
+      <AuthHero title={resetting ? 'Reset password' : 'Sign in'} />
 
       {resetting ? (
         <PasswordReset
@@ -104,10 +104,13 @@ export default function SignIn() {
 
       <View style={styles.foot}>
         {resetting ? null : (
-          <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(WEB_URL)} style={styles.linkBox}>
-            <Text style={styles.link}>Join your company</Text>
+          <Pressable accessibilityRole="button" onPress={() => router.push('/sign-up')} style={styles.linkBox}>
+            <Text style={styles.link}>Sign up</Text>
           </Pressable>
         )}
+        <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(PRIVACY_URL)} style={styles.linkBox}>
+          <Text style={styles.link}>Privacy policy</Text>
+        </Pressable>
         <Credits />
       </View>
     </Screen>
@@ -115,18 +118,6 @@ export default function SignIn() {
 }
 
 const styles = StyleSheet.create({
-  // The bronze band of the shell's header, carried down behind the title.
-  hero: {
-    backgroundColor: colors.nav,
-    marginHorizontal: -space.lg,
-    marginTop: -space.lg,
-    marginBottom: space.sm,
-    minHeight: 168,
-    justifyContent: 'flex-end',
-    paddingHorizontal: 20,
-    paddingBottom: space.xl,
-  },
-  heroTitle: { fontFamily: fonts.bodyBold, fontSize: 34, lineHeight: 40, letterSpacing: -0.6, color: colors.navText },
   form: { gap: 10 },
   showBox: { alignSelf: 'flex-end', minHeight: 32, justifyContent: 'center' },
   show: { fontFamily: fonts.bodyMedium, fontSize: 14, color: colors.brandInk },

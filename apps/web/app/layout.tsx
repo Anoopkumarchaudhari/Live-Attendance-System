@@ -38,19 +38,14 @@ export const metadata: Metadata = {
    * every iPhone install lands back in the browser — which is why this block exists at all,
    * given the manifest already says display: standalone.
    *
-   * `statusBarStyle: 'black-translucent'` runs the app UNDER the status bar, so the phone's
-   * brand band reaches the top of the screen the way a native app's does instead of sitting
-   * below a white strip. It is what makes `viewport-fit: cover` and the safe-area insets
-   * below load-bearing rather than optional: with this set and no inset handling, the clock
-   * and the battery icon would sit on top of the header's own content.
-   *
    * `title` is the home-screen label. Separate from `applicationName` because iOS truncates
    * differently, and separate from the page <title>, which changes per route — without this
    * the icon would be labelled after whichever page happened to be open when it was added.
    */
   appleWebApp: {
     capable: true,
-    statusBarStyle: 'black-translucent',
+    // Dark clock and battery: the header under them is light gold, and white on it can't be read.
+    statusBarStyle: 'default',
     title: env.NEXT_PUBLIC_APP_NAME,
   },
 
@@ -101,7 +96,7 @@ export const metadata: Metadata = {
  * because iOS reads only this one.
  *
  * VIEWPORT-FIT: COVER extends the page under the notch and the home indicator. It is
- * required by `black-translucent` above, and it is safe because the console already lays
+ * required by the tab bar over the home indicator, and it is safe because the console already lays
  * out against `env(safe-area-inset-*)` — the tab bar pads for the home indicator, and main
  * clears both. Setting it without that padding would put the punch tab under the indicator.
  *

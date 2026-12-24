@@ -37,7 +37,7 @@ export const CONTROL_BARE =
   "transition-colors duration-micro placeholder:text-ink3 " +
   "hover:border-brand-sub/60 " +
   "focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand-sub/40 " +
-  "aria-[invalid=true]:border-leave aria-[invalid=true]:ring-leave/20";
+  "aria-[invalid=true]:border-absent aria-[invalid=true]:ring-absent/20";
 
 export const CONTROL = `mt-1.5 ${CONTROL_BARE}`;
 
@@ -105,7 +105,7 @@ function Label({
     <label htmlFor={htmlFor} className="block text-label font-medium text-ink2">
       {children}
       {required && (
-        <span className="ml-1 text-leave" aria-hidden="true">
+        <span className="ml-1 text-absent" aria-hidden="true">
           *
         </span>
       )}
@@ -210,7 +210,7 @@ export function Field({
         </p>
       </MessageSlot>
       <MessageSlot show={Boolean(error)}>
-        <p id={errorId} className="mt-1.5 text-label text-leave">
+        <p id={errorId} className="mt-1.5 text-label text-absent">
           {error}
         </p>
       </MessageSlot>
@@ -520,7 +520,7 @@ export function FormError({ message }: { message: string | null }) {
   return (
     <div
       role="alert"
-      className="flex items-start gap-2 border-l-4 border-leave bg-leave-soft/18 px-4 py-3 text-body text-leave"
+      className="flex items-start gap-2 border-l-4 border-absent bg-absent-soft/18 px-4 py-3 text-body text-absent"
     >
       <span aria-hidden="true" className="font-semibold">
         !

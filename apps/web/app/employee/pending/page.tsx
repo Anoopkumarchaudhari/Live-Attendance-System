@@ -23,7 +23,7 @@ interface Status {
 const BADGE: Record<string, { label: string; className: string }> = {
   pending: { label: 'Awaiting approval', className: 'bg-warn-soft/18 text-warn' },
   approved: { label: 'Approved', className: 'bg-present-soft/18 text-present' },
-  rejected: { label: 'Not approved', className: 'bg-leave-soft/18 text-leave' },
+  rejected: { label: 'Not approved', className: 'bg-absent-soft/18 text-absent' },
   inactive: { label: 'No longer active', className: 'bg-raised text-ink2' },
   /*
    * Barely reachable, and kept anyway. A removed account is dropped from the login
@@ -32,7 +32,7 @@ const BADGE: Record<string, { label: string; className: string }> = {
    * through to "Awaiting approval" would tell somebody who has been removed that their
    * employer is still thinking about it.
    */
-  deleted: { label: 'Removed', className: 'bg-leave-soft/18 text-leave' },
+  deleted: { label: 'Removed', className: 'bg-absent-soft/18 text-absent' },
 };
 
 export default function PendingPage() {

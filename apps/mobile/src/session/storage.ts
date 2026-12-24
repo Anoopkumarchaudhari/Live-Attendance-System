@@ -1,5 +1,6 @@
 import * as SecureStore from 'expo-secure-store';
 import { SessionUser } from '@liveattendance/shared';
+import { answers } from '../api/answers';
 
 /**
  * What the app keeps on the phone between launches. All of it is in the Android
@@ -45,6 +46,7 @@ export const storage = {
     await Promise.all([
       SecureStore.deleteItemAsync(KEYS.refresh),
       SecureStore.deleteItemAsync(KEYS.user),
+      answers.forget(),
     ]);
   },
 };

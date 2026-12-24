@@ -12,8 +12,8 @@ import type { ExpoConfig } from 'expo/config';
  *     UP. Android refuses to install a build whose code isn't higher than the
  *     installed one, which is what makes the in-app update (phase 2) safe.
  */
-const VERSION = '1.0.8';
-const VERSION_CODE = 9;
+const VERSION = '1.0.11';
+const VERSION_CODE = 12;
 
 /**
  * Fixed forever once the first .apk reaches staff. Android treats a different ID as a
@@ -56,6 +56,10 @@ const config: ExpoConfig = {
       'ACCESS_BACKGROUND_LOCATION',
       // "Checked in at 9:02" and "Forgot to check out?" (Android 13+ asks for it).
       'POST_NOTIFICATIONS',
+      // Scanning a company's QR to join it. Asked for only on that screen.
+      'CAMERA',
+      // "Run in background: Allow": one tap instead of a walk through the battery settings.
+      'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
     ],
     blockedPermissions: [
       // Added by Expo's defaults and not used: updates download to the app's own cache
@@ -64,6 +68,8 @@ const config: ExpoConfig = {
       'READ_EXTERNAL_STORAGE',
       'WRITE_EXTERNAL_STORAGE',
       'SYSTEM_ALERT_WINDOW',
+      // The camera module's default. Vision never records sound.
+      'RECORD_AUDIO',
     ],
   },
   ios: {
@@ -107,6 +113,14 @@ const config: ExpoConfig = {
         isAndroidBackgroundLocationEnabled: true,
         isAndroidForegroundServiceEnabled: false,
         isIosBackgroundLocationEnabled: true,
+      },
+    ],
+    [
+      'expo-camera',
+      {
+        cameraPermission: 'Vision uses the camera to scan your company’s QR code when you join.',
+        microphonePermission: false,
+        recordAudioAndroid: false,
       },
     ],
     // Phase 5: a check every 15 minutes or so with the app closed (Android WorkManager).

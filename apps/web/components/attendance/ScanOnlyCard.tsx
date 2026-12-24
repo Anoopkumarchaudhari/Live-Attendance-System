@@ -42,7 +42,7 @@ export function ScanOnlyCard({
           : "Not checked in yet";
 
   return (
-    <Card title="Today" tone="checkin">
+    <Card title="Today">
       <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2">
         <p className="font-display text-h2 font-bold text-ink">{line}</p>
         {liveStatus === "live" || liveStatus === "checked_out" ? (

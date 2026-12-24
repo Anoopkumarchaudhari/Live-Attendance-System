@@ -79,7 +79,6 @@ export function OfficeWifiCard({ number }: { number: number }) {
     <RuleCard
       title={`${number}. Office Wi-Fi`}
       meta={`Rule ${String(number).padStart(2, '0')}`}
-      tone="brand"
       summary={summary}
       open={open}
       onToggle={() => setOpen((o) => !o)}

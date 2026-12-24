@@ -1,3 +1,5 @@
+import { localClock } from '../auto/window';
+
 /**
  * Today's state, derived from GET /me/attendance. The same rules as the website's
  * punch state machine (apps/web/components/attendance/punchState.ts): one check-in and
@@ -40,8 +42,12 @@ export interface MyRules {
   weekOffDays: number[];
   /** 'HH:MM', the company's local time. */
   workdayStart: string;
+  /** 'HH:MM': arriving after it is late. Absent from rules kept by an older version. */
+  halfDayAfter?: string;
   absentAfter: string;
   minFullDayMinutes: number;
+  /** 'HH:MM': until then a check-out still ends last night's shift. Absent from an older API. */
+  nightCutoff?: string;
   /** Absent from an older API. */
   checkoutReminderMinutes?: number;
   /** 0046: office Wi-Fi counts, and the names to look for. Absent from an older API. */
@@ -49,6 +55,8 @@ export interface MyRules {
   officeWifiNames?: string[];
   /** 0046: whether check-out must be inside the area. Absent from an older API: true. */
   checkoutLocation?: boolean;
+  /** 0047: a late arrival is asked why, after the check-in is recorded. Absent from an older API. */
+  lateReasonRequired?: boolean;
 }
 
 /**
@@ -79,12 +87,22 @@ export interface QueuedForToday {
  * The server's day with the phone's queued punches laid over it, oldest first. Without
  * this, a check-in made offline would leave CHECK IN on screen, and the person would
  * tap it again; with it, they see they are checked in and can check out, offline too.
+ *
+ * `lastNight` (beforeNightCutoff): a check-in queued yesterday is still running.
  */
-export function todayState(data: AttendanceResponse, queued: QueuedForToday[] = []): TodayState {
+export function todayState(
+  data: AttendanceResponse,
+  queued: QueuedForToday[] = [],
+  lastNight = false,
+): TodayState {
   let state = serverState(data);
   for (const punch of queued) {
-    if (punch.direction === 'in' && state.kind === 'not_started' && punch.workDate === data.today) {
-      state = { kind: 'live', firstIn: punch.punchedAt, workDate: punch.workDate, overnight: false, onPhone: true };
+    const overnight = lastNight && punch.workDate === dayBefore(data.today);
+    if (punch.direction === 'in' && state.kind === 'not_started' && (overnight || punch.workDate === data.today)) {
+      state = { kind: 'live', firstIn: punch.punchedAt, workDate: punch.workDate, overnight, onPhone: true };
+    } else if (punch.direction === 'out' && state.kind === 'live' && state.overnight) {
+      // That ended YESTERDAY's shift: today is as the server has it, open for tonight.
+      state = serverState({ ...data, openShift: null });
     } else if (punch.direction === 'out' && state.kind === 'live') {
       state = {
         kind: 'checked_out',
@@ -97,6 +115,23 @@ export function todayState(data: AttendanceResponse, queued: QueuedForToday[] = 
     }
   }
   return state;
+}
+
+/** '2026-12-24' → '2026-12-23'. */
+export function dayBefore(date: string): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Whether a shift from yesterday can still be running: before the company's night cut-off,
+ * the server's isBeforeNightCutoff with its default. After it the server closes the shift.
+ */
+export function beforeNightCutoff(
+  now: Date,
+  rules: { timezone: string; nightCutoff?: string | undefined },
+): boolean {
+  const [h, m] = (rules.nightCutoff ?? '04:00').split(':').map(Number);
+  return localClock(now, rules.timezone).minutes < (h ?? 0) * 60 + (m ?? 0);
 }
 
 function serverState(data: AttendanceResponse): TodayState {
@@ -147,4 +182,22 @@ export function punchMode(rules: MyRules): 'phone' | 'scan_only' | 'face' {
   if (rules.requireQrPunch && !rules.phoneWithCard) return 'scan_only';
   if (rules.requireFacePunch) return 'face';
   return 'phone';
+}
+
+interface Asked {
+  data: unknown;
+  error: unknown;
+}
+
+/**
+ * Whether Live has everything to show: the day, the rules, and where the phone is when the
+ * company has an office area. A failure counts as an answer, so it is shown and not waited on.
+ */
+export function liveLoaded(
+  day: Asked,
+  rules: Asked,
+  place: { needed: boolean; fix: unknown; problem: unknown },
+): boolean {
+  const answered = (asked: Asked) => asked.data !== null || asked.error !== null;
+  return answered(day) && answered(rules) && (!place.needed || place.fix !== null || place.problem !== null);
 }

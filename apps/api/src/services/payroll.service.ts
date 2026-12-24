@@ -57,7 +57,16 @@ const Money = Decimal.clone({
  * overtime is extra pay for extra hours and not part of the wage PF is reckoned on.
  * Changing that would be another version.
  */
-export const FORMULA_VERSION = 3;
+/**
+ * 4 — A MONTH WHOSE SALARY STARTS PART-WAY IS PAID FROM THAT DAY.
+ *
+ * Approval writes a NULL placeholder row from the joining date, and the first salary is
+ * usually set later, from that day. Up to 3 any stretch with no salary made the whole month
+ * NULL, so everyone's first month showed a dash however long they had worked on a salary.
+ * Now the days with a salary are paid, the days before it add nothing, and the month says
+ * so (SALARY_STARTS_LATER). No salary at all in the period is still NULL, never zero.
+ */
+export const FORMULA_VERSION = 4;
 
 /**
  * The open decisions from §5.1, recorded here because payroll_snapshots stores
@@ -83,6 +92,8 @@ export const FORMULA_NOTES = {
 
 export type WarningFlag =
   | 'NO_SALARY_CONFIGURED'
+  /** Some worked or paid days fall where no salary was set: they are not in the figure. */
+  | 'SALARY_STARTS_LATER'
   | 'NEGATIVE_PAYABLE_CLAMPED'
   | 'ATTENDANCE_EXCEEDS_MONTH'
   | 'HALF_DAYS_EXCEED_PRESENT';
@@ -231,9 +242,15 @@ export function computePayroll(input: PayrollComputation): PayrollResult {
     warningFlags.push('ATTENDANCE_EXCEEDS_MONTH');
   }
 
-  // §5.5: NULL salary means not configured. If any segment lacks one, the period is
-  // not fully configured and there is no honest figure to report.
-  const salaryMissing = segments.some((s) => s.monthlySalary === null);
+  // §5.5: NULL salary means not configured. With none in the whole period there is no
+  // honest figure to report; with one for part of it, that part is paid (version 4).
+  const salaryMissing = segments.every((s) => s.monthlySalary === null);
+  const unpaidDays = segments.some(
+    (s) =>
+      s.monthlySalary === null &&
+      s.presentDays + s.paidLeaveDays + s.weekOffDays + s.holidayDays + (s.overtimeDays?.length ?? 0) > 0,
+  );
+  if (!salaryMissing && unpaidDays) warningFlags.push('SALARY_STARTS_LATER');
 
   const monthDaysDec = new Money(monthDays);
   const perSegment: PayrollResult['breakdown']['perSegment'] = [];
@@ -282,6 +299,7 @@ export function computePayroll(input: PayrollComputation): PayrollResult {
     let segmentOvertime = new Money(0);
     for (const day of segment.overtimeDays ?? []) {
       overtimeMinutes += day.minutes;
+      if (segment.monthlySalary === null) continue;
       if (segment.overtimeRate !== null && segment.overtimeRate !== undefined) {
         segmentOvertime = segmentOvertime.plus(
           new Money(day.minutes).times(new Money(segment.overtimeRate)).dividedBy(60),
@@ -469,6 +487,58 @@ export function buildSegments(
         overtimeDays: overtime,
       };
     });
+}
+
+/** What one day earned: its share of the salary plus its approved overtime. */
+export interface EarnedDay {
+  date: string;
+  /** Null for a date with overtime but no paid day of its own. */
+  kind: PaidDayKind | null;
+  /** 2 dp, before PF and allowance, which are monthly. Null when no salary is set. */
+  amount: string | null;
+}
+
+/**
+ * The month's gross and overtime, day by day, for the salary screens.
+ *
+ * Each day is computePayroll over that one date, so it is the same formula and not a
+ * second one. Days are rounded for display; the month is still rounded once, so the days
+ * can differ from it by a few paise.
+ */
+export function earnedByDay(
+  monthDays: number,
+  rows: CompensationRow[],
+  dayStatuses: ReadonlyMap<string, PaidDayKind>,
+  overtimeDays: ReadonlyMap<string, OvertimeDay> = new Map(),
+): EarnedDay[] {
+  const dates = [...new Set([...dayStatuses.keys(), ...overtimeDays.keys()])].sort();
+  return dates.flatMap((date) => {
+    const kind = dayStatuses.get(date) ?? null;
+    const overtime = overtimeDays.get(date);
+    const segments = buildSegments(
+      date,
+      date,
+      rows,
+      new Map(kind ? [[date, kind]] : []),
+      new Map(overtime ? [[date, overtime]] : []),
+    );
+    // Before the first pay record: the month pays nothing for it either.
+    if (segments.length === 0) return [];
+    const result = computePayroll({ daysInMonth: monthDays, segments });
+    return [
+      {
+        date,
+        kind,
+        amount:
+          result.payable === null
+            ? null
+            : new Money(result.breakdown.grossEarnedExact)
+                .plus(result.breakdown.overtimePayExact)
+                .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+                .toFixed(2),
+      },
+    ];
+  });
 }
 
 /** Date helpers on plain 'YYYY-MM-DD' keys, in UTC so no zone can shift a day. */

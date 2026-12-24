@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { messageOf } from '../src/api/errors';
+import { useFormError } from '../src/api/recover';
 import { useSession, useUser } from '../src/session/SessionContext';
 import { Banner, Body, Button, Card, Screen, Title } from '../src/ui/components';
 
@@ -12,7 +13,7 @@ export default function Pending() {
   const { reload, signOut } = useSession();
   const user = useUser();
   const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useFormError();
 
   async function checkAgain() {
     setBusy(true);

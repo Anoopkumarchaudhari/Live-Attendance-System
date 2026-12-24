@@ -94,7 +94,7 @@ export default function EmployeeHolidaysPage() {
   if (loading && !data) return <ListSkeleton rows={4} label="Loading…" />;
   if (error)
     return (
-      <p role="alert" className="text-body text-leave">
+      <p role="alert" className="text-body text-absent">
         {error}
       </p>
     );

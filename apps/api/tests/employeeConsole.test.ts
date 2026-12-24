@@ -780,6 +780,7 @@ describe('§9 the read-only rules screen', () => {
     const rules = res.json();
     expect(rules.halfDayAfter).toBe('09:15');
     expect(rules.absentAfter).toBe('13:00');
+    expect(rules.nightCutoff).toBe('04:00');
     expect(rules.geofence.radiusM).toBeGreaterThan(0);
     // A deliberate subset: the owner's operational settings are not an employee's
     // business, and showing emp_id_next would only invite questions.

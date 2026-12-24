@@ -253,7 +253,7 @@ function VerdictPill({
   return (
     <span
       className={`shrink-0 rounded-pill border border-line px-2 py-0.5 text-label font-medium ${
-        verdict === 'approved' ? 'bg-present-soft/18 text-present' : 'bg-leave-soft/18 text-leave'
+        verdict === 'approved' ? 'bg-present-soft/18 text-present' : 'bg-absent-soft/18 text-absent'
       }`}
     >
       <span aria-hidden="true">{verdict === 'approved' ? '✓' : '✕'}</span> {label ?? verdict}
@@ -501,7 +501,7 @@ export default function RequestsPage() {
           had been rejected was a row in the audit trail.
         */}
         {joinHistory.error && (
-          <p role="alert" className="mt-4 text-body text-leave">
+          <p role="alert" className="mt-4 text-body text-absent">
             {joinHistory.error}
           </p>
         )}

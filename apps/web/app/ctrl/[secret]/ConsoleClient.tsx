@@ -207,7 +207,7 @@ function SignIn({ base, onSignedIn }: { base: string; onSignedIn: () => void }) 
           </label>
 
           {error && (
-            <p role="alert" className="text-label text-leave">
+            <p role="alert" className="text-label text-absent">
               {error}
             </p>
           )}
@@ -339,7 +339,7 @@ function Stat({
   hint?: string | undefined;
 }) {
   const colour =
-    tone === "good" ? "text-present" : tone === "warn" ? "text-warn" : tone === "bad" ? "text-leave" : "text-ink";
+    tone === "good" ? "text-present" : tone === "warn" ? "text-warn" : tone === "bad" ? "text-absent" : "text-ink";
   return (
     <div className="rounded-ctl border border-line/60 bg-raised p-3">
       <span className="block font-mono text-label uppercase tracking-[0.08em] text-ink3">{label}</span>
@@ -378,7 +378,7 @@ function MonitoringPanel({ base, onSignedOut }: { base: string; onSignedOut: () 
 
   if (error) {
     return (
-      <p role="alert" className="rounded-card border border-leave/40 bg-surface p-3 text-body text-leave">
+      <p role="alert" className="rounded-card border border-absent/40 bg-surface p-3 text-body text-absent">
         {error}
       </p>
     );
@@ -417,9 +417,9 @@ function MonitoringPanel({ base, onSignedOut }: { base: string; onSignedOut: () 
       {problems.length > 0 ? (
         <section
           role="alert"
-          className="rounded-card border border-leave/50 bg-leave-soft/12 p-4"
+          className="rounded-card border border-absent/50 bg-absent-soft/12 p-4"
         >
-          <h2 className="font-display text-body font-bold uppercase tracking-[0.06em] text-leave">
+          <h2 className="font-display text-body font-bold uppercase tracking-[0.06em] text-absent">
             Needs attention
           </h2>
           <ul className="mt-2 space-y-1 text-body text-ink">
@@ -515,7 +515,7 @@ function MonitoringPanel({ base, onSignedOut }: { base: string; onSignedOut: () 
                       {job.ok === true ? (
                         <span className="text-present">Succeeded</span>
                       ) : job.ok === false ? (
-                        <span className="text-leave" title={job.error ?? undefined}>
+                        <span className="text-absent" title={job.error ?? undefined}>
                           Failed
                         </span>
                       ) : (
@@ -534,7 +534,7 @@ function MonitoringPanel({ base, onSignedOut }: { base: string; onSignedOut: () 
                     <td className="tnum whitespace-nowrap px-3 py-2 text-ink2">
                       {job.okRuns7d} ok
                       {job.failedRuns7d > 0 && (
-                        <span className="text-leave"> · {job.failedRuns7d} failed</span>
+                        <span className="text-absent"> · {job.failedRuns7d} failed</span>
                       )}
                     </td>
                     <td className="px-3 py-2 font-mono text-label text-ink3">
@@ -557,7 +557,7 @@ function MonitoringPanel({ base, onSignedOut }: { base: string; onSignedOut: () 
               .map((j) => (
                 <li
                   key={j.job}
-                  className="rounded-ctl border border-leave/40 bg-surface p-2 font-mono text-label text-leave"
+                  className="rounded-ctl border border-absent/40 bg-surface p-2 font-mono text-label text-absent"
                 >
                   {j.job}: {j.error}
                 </li>
@@ -788,7 +788,7 @@ function CompanyDetailPanel({
       </div>
 
       {error && (
-        <p role="alert" className="rounded-card border border-leave/40 bg-surface p-3 text-body text-leave">
+        <p role="alert" className="rounded-card border border-absent/40 bg-surface p-3 text-body text-absent">
           {error}
         </p>
       )}
@@ -827,7 +827,7 @@ function CompanyDetailPanel({
                  * half-completed and every screen in that company's console is currently
                  * failing with RULES_MISSING.
                  */
-                <p className="rounded-ctl border border-leave/40 bg-leave-soft/12 p-3 text-body text-ink">
+                <p className="rounded-ctl border border-absent/40 bg-absent-soft/12 p-3 text-body text-ink">
                   This company has no attendance_rules row. Provisioning writes one at
                   signup, so this company&apos;s console is failing with RULES_MISSING on
                   every screen.
@@ -1124,7 +1124,7 @@ function SuspiciousPanel({ base, onSignedOut }: { base: string; onSignedOut: () 
       </div>
 
       {error && (
-        <p role="alert" className="rounded-card border border-leave/40 bg-surface p-3 text-body text-leave">
+        <p role="alert" className="rounded-card border border-absent/40 bg-surface p-3 text-body text-absent">
           {error}
         </p>
       )}
@@ -1167,7 +1167,7 @@ function SuspiciousPanel({ base, onSignedOut }: { base: string; onSignedOut: () 
                           {company.status !== "active" ? ` · ${company.status}` : ""}
                         </span>
                       </td>
-                      <td className="tnum py-3 pr-3 text-right font-semibold text-leave">
+                      <td className="tnum py-3 pr-3 text-right font-semibold text-absent">
                         {company.suspiciousPunches}
                       </td>
                       <td className="tnum py-3 pr-3 text-right text-ink2">{company.employees}</td>
@@ -1237,7 +1237,7 @@ function SuspiciousPanel({ base, onSignedOut }: { base: string; onSignedOut: () 
                             {person.status}
                           </span>
                         </td>
-                        <td className="tnum px-3 py-2 text-right font-semibold text-leave">
+                        <td className="tnum px-3 py-2 text-right font-semibold text-absent">
                           {person.suspiciousPunches}
                         </td>
                         <td className="tnum px-3 py-2 text-right text-ink2">{person.days}</td>
@@ -1408,7 +1408,7 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
           >
             {view === "suspicious" ? "Companies" : "Suspicious punches"}
             {view !== "suspicious" && flagged !== null && flagged > 0 && (
-              <span className="tnum ml-2 rounded-pill bg-leave-soft/20 px-1.5 text-label font-semibold text-leave">
+              <span className="tnum ml-2 rounded-pill bg-absent-soft/20 px-1.5 text-label font-semibold text-absent">
                 {flagged}
               </span>
             )}
@@ -1455,7 +1455,7 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
       </header>
 
       {error && (
-        <p role="alert" className="rounded-card border border-leave/40 bg-surface p-3 text-body text-leave">
+        <p role="alert" className="rounded-card border border-absent/40 bg-surface p-3 text-body text-absent">
           {error}
         </p>
       )}
@@ -1556,7 +1556,7 @@ function Dashboard({ base, onSignedOut }: { base: string; onSignedOut: () => voi
                               {company.status === "active" ? "Deactivate" : "Activate"}
                             </button>
                             {/*
-                              `btn-danger`, not a ghost tinted with `text-leave`. The
+                              `btn-danger`, not a ghost tinted with `text-absent`. The
                               ghost draws its label with `background-clip: text` over a
                               transparent colour, so a colour utility does not tint it —
                               it replaces the thing rendering it, leaving flat words with
@@ -1798,7 +1798,7 @@ function DeleteDialog({
         </label>
 
         {error && (
-          <p role="alert" className="mt-2 text-label text-leave">
+          <p role="alert" className="mt-2 text-label text-absent">
             {error}
           </p>
         )}

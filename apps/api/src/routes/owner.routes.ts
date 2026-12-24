@@ -1442,6 +1442,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           to,
           weekOffDays: personal.weekOffDays,
           paidLeavePerMonth: personal.paidLeavePerMonth,
+          today,
         });
 
         employees.push({
@@ -1497,7 +1498,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   fastify.get('/owner/salary/export', owner, async (req) => {
     const { tenant, company } = context(req);
     const query = req.query as Record<string, string | undefined>;
-    const { from, to } = resolveSalaryRange(query, localDateFor(company.timezone));
+    const today = localDateFor(company.timezone);
+    const { from, to } = resolveSalaryRange(query, today);
     const only = query.employees
       ? query.employees.split(',').map((id) => Uuid.parse(id))
       : null;
@@ -1603,6 +1605,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           to,
           weekOffDays: personal.weekOffDays,
           paidLeavePerMonth: personal.paidLeavePerMonth,
+          today,
         });
 
         const days = (exceptionsFor.get(person.id) ?? []).map((day) => ({
@@ -1706,7 +1709,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   fastify.get('/owner/salary/slips', owner, async (req) => {
     const { tenant, company } = context(req);
     const query = req.query as Record<string, string | undefined>;
-    const { from, to } = resolveSalaryRange(query, localDateFor(company.timezone));
+    const today = localDateFor(company.timezone);
+    const { from, to } = resolveSalaryRange(query, today);
     const only = query.employees
       ? query.employees.split(',').map((id) => Uuid.parse(id))
       : null;
@@ -1740,6 +1744,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           to,
           weekOffDays: personal.weekOffDays,
           paidLeavePerMonth: personal.paidLeavePerMonth,
+          today,
         });
         slips.push({
           employee: {
@@ -1773,7 +1778,8 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
   fastify.get('/owner/salary/:id', owner, async (req) => {
     const { tenant, company } = context(req);
     const { id } = req.params as { id: string };
-    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, localDateFor(company.timezone));
+    const today = localDateFor(company.timezone);
+    const { from, to } = resolveSalaryRange(req.query as Record<string, string | undefined>, today);
 
     return fastify.withTenant(tenant, async (client) => {
       const rules = await loadRules(client, rulesCache, tenant.companyId, company.timezone);
@@ -1807,8 +1813,10 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
         userId: id,
         from,
         to,
+        byDay: true,
         weekOffDays: personal.weekOffDays,
         paidLeavePerMonth: personal.paidLeavePerMonth,
+        today,
       });
 
       return {
@@ -4559,7 +4567,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
                 require_qr_punch, phone_with_card, emp_id_prefix, emp_id_start,
                 default_pf_percent, default_allowance, paid_leave_per_month,
                 night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,
-                overtime_needs_approval, checkout_reminder_minutes
+                overtime_needs_approval, checkout_reminder_minutes, late_reason_required
            FROM attendance_rules`;
 
       const { rows: before } = await client.query(SNAPSHOT);
@@ -4662,6 +4670,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
             overtime_cap_minutes      = COALESCE($22::int,     overtime_cap_minutes),
             overtime_needs_approval   = COALESCE($23::boolean, overtime_needs_approval),
             checkout_reminder_minutes = COALESCE($24::int,     checkout_reminder_minutes),
+            late_reason_required      = COALESCE($28::boolean, late_reason_required),
             updated_by = $17, updated_at = now()
           WHERE company_id = $18`,
         [
@@ -4692,6 +4701,7 @@ export async function ownerRoutes(fastify: FastifyInstance, opts: Options): Prom
           body.requireLocationPunch ?? null,
           body.requireQrPunch ?? null,
           phoneWithCard,
+          body.lateReasonRequired ?? null,
         ],
       );
       if ((rowCount ?? 0) === 0) throw new AppError(500, 'RULES_MISSING', 'No rules row updated.');

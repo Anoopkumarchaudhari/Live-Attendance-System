@@ -15,13 +15,13 @@ describe('syncBadge', () => {
   it('SURFACES A BACKLOG while the panel is shut, with the count', () => {
     expect(
       syncBadge({ state: 'pending', outboxDepth: 3 }, { showSync: true, open: false }),
-    ).toEqual({ tone: 'bg-absent-soft', label: '3 pending' });
+    ).toEqual({ tone: 'bg-warn-soft', label: '3 pending' });
   });
 
   it('SURFACES AN ERROR while the panel is shut', () => {
     expect(
       syncBadge({ state: 'error', outboxDepth: 7 }, { showSync: true, open: false }),
-    ).toEqual({ tone: 'bg-leave-soft', label: 'Sync error' });
+    ).toEqual({ tone: 'bg-absent-soft', label: 'Sync error' });
   });
 
   it('defers to the pill once the panel is open, rather than saying it twice', () => {
@@ -50,6 +50,6 @@ describe('syncBadge', () => {
     // stall behind an off-by-one in the depth.
     expect(
       syncBadge({ state: 'pending', outboxDepth: 0 }, { showSync: true, open: false }),
-    ).toEqual({ tone: 'bg-absent-soft', label: '0 pending' });
+    ).toEqual({ tone: 'bg-warn-soft', label: '0 pending' });
   });
 });

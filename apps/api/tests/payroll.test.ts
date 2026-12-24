@@ -15,6 +15,7 @@ import {
   clampPaidLeave,
   computePayroll,
   daysInMonth,
+  earnedByDay,
   type PayrollSegment,
 } from '../src/services/payroll.service.js';
 
@@ -223,15 +224,23 @@ describe('§5.5 edge case 3: no salary set', () => {
     expect(zero.warningFlags).not.toContain('NO_SALARY_CONFIGURED');
   });
 
-  it('returns null if any segment of a split period lacks a salary', () => {
+  it('pays from the day the salary starts, and says the earlier days are not in it', () => {
+    const placeholder = oneSegment({ presentDays: 10, monthlySalary: null, overtimeRate: '100', overtimeDays: [{ minutes: 60, fullDayMinutes: 480 }] });
     const result = computePayroll({
       daysInMonth: 31,
-      segments: [
-        oneSegment({ presentDays: 10, monthlySalary: '30000' }),
-        oneSegment({ presentDays: 10, monthlySalary: null }),
-      ],
+      segments: [placeholder, oneSegment({ presentDays: 10, monthlySalary: '31000' })],
     });
-    expect(result.payable).toBeNull();
+    expect(result.payable).toBe('10000.00');
+    expect(result.warningFlags).toEqual(['SALARY_STARTS_LATER']);
+  });
+
+  it('says nothing when no day falls before the salary', () => {
+    const result = computePayroll({
+      daysInMonth: 31,
+      segments: [oneSegment({ monthlySalary: null }), oneSegment({ presentDays: 10, monthlySalary: '31000' })],
+    });
+    expect(result.payable).toBe('10000.00');
+    expect(result.warningFlags).toEqual([]);
   });
 });
 
@@ -544,7 +553,7 @@ describe('FORMULA_VERSION 3: approved overtime is paid', () => {
     expect(result.overtimeMinutes).toBe(90);
     expect(result.overtimePay).toBe('150.00');
     expect(result.payable).toBe('1150.00');
-    expect(result.formulaVersion).toBe(3);
+    expect(result.formulaVersion).toBe(4);
   });
 
   it('derives the rate from the salary and the day’s own full-day length', () => {
@@ -624,5 +633,77 @@ describe('FORMULA_VERSION 3: approved overtime is paid', () => {
     // One hour by salary (31,000 ÷ 31 ÷ 8 = 125) plus one hour at the new flat 200.
     expect(result.overtimePay).toBe('325.00');
     expect(result.overtimeMinutes).toBe(120);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The salary screens' day-by-day list
+// ---------------------------------------------------------------------------
+
+describe('earnedByDay', () => {
+  const pay = (effectiveFrom: string, monthlySalary: string) => ({
+    effectiveFrom,
+    monthlySalary,
+    pfPercent: '12',
+    allowance: '1500',
+    customAdditions: '0',
+  });
+  const amounts = (days: ReturnType<typeof earnedByDay>) => days.map((d) => [d.date, d.kind, d.amount]);
+
+  it('pays each day its share, half for a half day, in date order', () => {
+    const days = earnedByDay(31, [pay('2026-01-01', '31000')], new Map([
+      ['2026-07-03', 'half_day'],
+      ['2026-07-01', 'present'],
+      ['2026-07-05', 'week_off'],
+    ]));
+    expect(amounts(days)).toEqual([
+      ['2026-07-01', 'present', '1000.00'],
+      ['2026-07-03', 'half_day', '500.00'],
+      ['2026-07-05', 'week_off', '1000.00'],
+    ]);
+  });
+
+  it('uses the salary in force on that day', () => {
+    const days = earnedByDay(31, [pay('2026-01-01', '31000'), pay('2026-07-16', '62000')], new Map([
+      ['2026-07-15', 'present'],
+      ['2026-07-16', 'present'],
+    ]));
+    expect(days.map((d) => d.amount)).toEqual(['1000.00', '2000.00']);
+  });
+
+  it('has no amount for a day before the salary was set', () => {
+    const days = earnedByDay(31, [{ ...pay('2026-04-07', '0'), monthlySalary: null }, pay('2026-07-16', '31000')], new Map([
+      ['2026-07-15', 'present'],
+      ['2026-07-16', 'present'],
+    ]));
+    expect(days.map((d) => d.amount)).toEqual([null, '1000.00']);
+  });
+
+  it('adds approved overtime, also on a day with no pay of its own', () => {
+    const days = earnedByDay(
+      31,
+      [{ ...pay('2026-01-01', '31000'), overtimeRate: '100' }],
+      new Map([['2026-07-01', 'present']]),
+      new Map([
+        ['2026-07-01', { minutes: 60, fullDayMinutes: 480 }],
+        ['2026-07-02', { minutes: 30, fullDayMinutes: 480 }],
+      ]),
+    );
+    expect(amounts(days)).toEqual([
+      ['2026-07-01', 'present', '1100.00'],
+      ['2026-07-02', null, '50.00'],
+    ]);
+  });
+
+  it('adds up to the month, within a paisa a day', () => {
+    const statuses = new Map(
+      Array.from({ length: 24 }, (_, i) => [`2026-07-${String(i + 1).padStart(2, '0')}`, 'present'] as const),
+    );
+    const sum = earnedByDay(31, [pay('2026-01-01', '30000')], statuses).reduce((n, d) => n + Number(d.amount), 0);
+    const month = computePayroll({
+      daysInMonth: 31,
+      segments: buildSegments('2026-07-01', '2026-07-31', [pay('2026-01-01', '30000')], statuses),
+    });
+    expect(Math.abs(sum - Number(month.grossEarned))).toBeLessThan(0.24);
   });
 });

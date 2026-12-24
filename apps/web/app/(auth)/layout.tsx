@@ -1,6 +1,8 @@
+import type { Viewport } from "next";
 import Link from "next/link";
 import { env } from "../../lib/env";
 import { MAKER } from "../../lib/brand";
+import { BarWave } from "../../components/ui/BarWave";
 import { AuthNav } from "../../components/ui/AuthNav";
 import { MotionProvider } from "../../components/motion/MotionProvider";
 import { PageTransition } from "../../components/motion/PageTransition";
@@ -10,10 +12,11 @@ import { AlertProvider } from "../../components/ui/AlertDialog";
  * The auth shell. Deliberately plainer than the marketing one: no navigation to
  * wander off into while someone is halfway through a signup.
  *
- * The chrome carries the LANDING PAGE's colours so the hand-off from marketing to
- * signup reads as one product: the same navy glass bar on top (§7's `.glass-header`,
- * `checkin` at 72% with white identity), the same `raised` footer under a hairline.
+ * The chrome is the signed-in site's and the Android app's light gold bar, not the
+ * landing page's bronze: this is the first screen of the console, not the last of the pitch.
  */
+export const viewport: Viewport = { themeColor: '#FAE2B0' };
+
 export default function AuthLayout({
   children,
 }: {
@@ -22,7 +25,8 @@ export default function AuthLayout({
   return (
     <AlertProvider>
       <div className="flex min-h-screen flex-col bg-surface">
-        <header className="glass-header">
+        <header className="relative isolate border-b border-bar-line bg-bar">
+          <BarWave />
           {/*
            * FULL-BLEED, for the reason SiteHeader is — and it is the same bar, so it
            * had to be the same decision. `mx-auto max-w-6xl` capped this row at 1152px,
@@ -36,7 +40,7 @@ export default function AuthLayout({
            * the one motion neither header intended.
            */}
           <div className="flex items-center justify-between gap-3 px-4 py-3 sm:gap-4 sm:px-6 lg:px-10 xl:px-14">
-            <Link href="/" className="flex items-center gap-2 text-white">
+            <Link href="/" className="flex items-center gap-2 text-bar-ink">
               {/* The same logo the landing header and the console shell use, so signing
                   in does not pass through a screen wearing a different mark. */}
               <img
@@ -65,11 +69,11 @@ export default function AuthLayout({
 
         {/* Black, like the marketing footer — the two are the same band and a person
             crossing from one to the other should not see it change colour. */}
-        <footer className="on-black border-t border-line">
+        <footer className="border-t border-bar-line bg-bar">
           {/* Same gutters as the header above it, so the two bands line up down the
               page — a footer still on the old 1152px column under a full-bleed header
               reads as a mistake rather than as a narrower measure. */}
-          <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 px-4 py-4 text-label text-ink3 sm:px-6 lg:px-10 xl:px-14">
+          <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 px-4 py-4 text-label text-bar-idle sm:px-6 lg:px-10 xl:px-14">
             <div className="flex gap-5">
               <Link href="/terms" className="hover:text-brand-ink">
                 Terms

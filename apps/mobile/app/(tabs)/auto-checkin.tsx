@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AppState, Linking, Platform, StyleSheet, Switch, Text, View } from 'react-native';
-import * as IntentLauncher from 'expo-intent-launcher';
+import { Alert, AppState, Linking, Platform, StyleSheet, Switch, Text, View } from 'react-native';
 import { messageOf } from '../../src/api/errors';
 import { useApiData } from '../../src/api/useApiData';
 import {
@@ -11,8 +10,10 @@ import {
   turnAutoOn,
   type AutoStatus,
 } from '../../src/auto/setup';
+import { PRIVACY_URL } from '../../src/config';
 import { punchMode, type MyRules } from '../../src/punch/today';
 import { useUser } from '../../src/session/SessionContext';
+import { BackgroundRow, maker } from '../../src/ui/BackgroundRow';
 import { Banner, Group, ListRow, Loading, Screen, Section, Small } from '../../src/ui/components';
 import { colors, fonts, space } from '../../src/ui/theme';
 
@@ -54,7 +55,7 @@ export default function AutoCheckInSetup() {
 
   async function allowLocation() {
     setBusy(true);
-    const result = await askForBackgroundLocation();
+    const result = await askForBackgroundLocation(explainLocation);
     setLocationBlocked(result === 'blocked');
     await refreshStatus();
     setBusy(false);
@@ -142,7 +143,7 @@ export default function AutoCheckInSetup() {
               last={Platform.OS !== 'android'}
               onPress={() => void (status.notifications ? Linking.openSettings() : allowNotifications())}
             />
-            {Platform.OS === 'android' ? <BatteryRow /> : null}
+            <BackgroundRow last />
           </Group>
           {Platform.OS === 'android' ? <Small>{batteryTip()}</Small> : null}
         </>
@@ -151,9 +152,26 @@ export default function AutoCheckInSetup() {
   );
 }
 
-function maker(): string {
-  const constants = Platform.constants as { Manufacturer?: string; Brand?: string };
-  return `${constants.Manufacturer ?? ''} ${constants.Brand ?? ''}`.toLowerCase();
+/** Shown before the phone's own question (Google Play requires it, and staff should know). */
+function explainLocation(): Promise<boolean> {
+  return new Promise((resolve) => {
+    Alert.alert(
+      'Location when the app is closed',
+      'Vision uses this phone’s location even when the app is closed, to check you in when you arrive at the office. Your location is sent only with a check-in or check-out.\n\nOn the next screen choose "Allow all the time".',
+      [
+        {
+          text: 'Privacy policy',
+          onPress: () => {
+            resolve(false);
+            void Linking.openURL(PRIVACY_URL);
+          },
+        },
+        { text: 'Not now', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Continue', onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) },
+    );
+  });
 }
 
 /** Each maker hides the switch somewhere else, so the line names the maker's own words. */
@@ -164,28 +182,6 @@ function batteryTip(): string {
   if (/oppo|realme|oneplus/.test(m)) return 'Battery: allow background running and Auto launch';
   if (/samsung/.test(m)) return 'Battery: "Unrestricted", not in "Sleeping apps"';
   return 'Battery: "Unrestricted" or "Don\'t optimise"';
-}
-
-/**
- * The permission the app cannot check. Xiaomi's Autostart page has its own address, tried
- * first; otherwise the nearest page Android offers.
- */
-function BatteryRow() {
-  async function open() {
-    try {
-      if (/xiaomi|redmi|poco/.test(maker())) {
-        await IntentLauncher.startActivityAsync('android.intent.action.MAIN', {
-          packageName: 'com.miui.securitycenter',
-          className: 'com.miui.permcenter.autostart.AutoStartManagementActivity',
-        });
-      } else {
-        await IntentLauncher.startActivityAsync('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS');
-      }
-    } catch {
-      await Linking.openSettings();
-    }
-  }
-  return <ListRow label="Battery" value="Settings" valueColor={colors.brandInk} onPress={() => void open()} last />;
 }
 
 const styles = StyleSheet.create({

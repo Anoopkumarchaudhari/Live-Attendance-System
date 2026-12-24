@@ -73,7 +73,7 @@ export function SavedLetters({
   const [busy, setBusy] = useState(false);
 
   if (list.loading && !list.data) return <ListSkeleton rows={4} label="Loading…" />;
-  if (list.error) return <p className="text-body text-leave">{list.error}</p>;
+  if (list.error) return <p className="text-body text-absent">{list.error}</p>;
 
   const letters = list.data?.letters ?? [];
 
@@ -243,7 +243,7 @@ export function SavedLetters({
           }
         >
           {opened.error ? (
-            <p className="text-body text-leave">{opened.error}</p>
+            <p className="text-body text-absent">{opened.error}</p>
           ) : document_ ? (
             <>
               <p className="mb-4 text-label text-ink3">

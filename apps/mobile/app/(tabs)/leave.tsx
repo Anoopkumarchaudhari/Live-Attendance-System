@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { LeaveRequestCreate, type LeaveType } from '@liveattendance/shared';
 import { api } from '../../src/api/client';
 import { messageOf } from '../../src/api/errors';
+import { useFormError } from '../../src/api/recover';
 import { useApiData } from '../../src/api/useApiData';
 import { Banner, Body, Button, Card, Field, Loading, Screen, Segmented } from '../../src/ui/components';
 import { RangeCalendar } from '../../src/ui/Calendar';
@@ -41,8 +42,8 @@ const VIEWS = [
 ] as const;
 
 export default function Leave() {
-  const requests = useApiData<{ requests: LeaveRequest[] }>('/me/leave');
-  const holidays = useApiData<HolidaysResponse>('/me/holidays');
+  const requests = useApiData<{ requests: LeaveRequest[] }>('/me/leave', { keep: true });
+  const holidays = useApiData<HolidaysResponse>('/me/holidays', { keep: true });
   const [view, setView] = useState<'apply' | 'requests'>('apply');
   const [sent, setSent] = useState<string | null>(null);
   const [form, setForm] = useState(0);
@@ -118,7 +119,7 @@ function ApplyForm({
   const [type, setType] = useState<LeaveType | null>(null);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFormError();
 
   async function submit() {
     if (!from) return setError('Choose the days.');

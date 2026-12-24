@@ -33,6 +33,7 @@ export default function Holidays() {
   const [year, setYear] = useState<number | null>(null);
   const { data, error, loading, reload } = useApiData<Payload>(
     year === null ? '/me/holidays' : `/me/holidays?year=${year}`,
+    { keep: true },
   );
   const shownYear = year ?? Number(data?.year ?? new Date().getFullYear());
   const holidays = data?.holidays ?? [];

@@ -120,7 +120,7 @@ export function SignOutButton({
           compact
             ? `btn btn-icon shrink-0 ${tone}`
             : row
-              ? `${RAIL_ROW} text-leave hover:bg-leave-soft/10`
+              ? `${RAIL_ROW} text-absent hover:bg-absent-soft/10`
               : `btn btn-sm shrink-0 font-mono uppercase tracking-[0.08em] ${tone}`
         }
       >

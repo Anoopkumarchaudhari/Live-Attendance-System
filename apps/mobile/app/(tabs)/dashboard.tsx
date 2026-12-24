@@ -43,7 +43,7 @@ type Day = CalendarDay;
  */
 export default function DashboardScreen() {
   const router = useRouter();
-  const { data, error, loading, reload } = useApiData<Dashboard>('/me/dashboard');
+  const { data, error, loading, reload } = useApiData<Dashboard>('/me/dashboard', { keep: true });
 
   if (!data && loading) return <Loading />;
   if (!data) {

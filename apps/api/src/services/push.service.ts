@@ -285,6 +285,17 @@ export function stillCheckedInPush(hours: string): PushMessage {
   };
 }
 
+/** Arrived late, checked in, and has not said why (0047). To the employee, twice at most. */
+export function lateReasonPush(): PushMessage {
+  return {
+    title: 'Why were you late?',
+    body: 'Your check-in is saved. Open the app and write the reason.',
+    url: '/employee/live',
+    tag: 'late-reason',
+    topic: 'attendance',
+  };
+}
+
 /**
  * THE MORNING AFTER. To the owner, once, with a count.
  *

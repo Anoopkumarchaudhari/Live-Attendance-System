@@ -360,7 +360,7 @@ function MonthTable({
               // Sunday and Saturday in their own colours, the way a wall calendar prints
               // them. This is the HEADING — a Saturday the company works is still headed
               // Saturday; whether it is off is the cell's business, not the column's.
-              index === 0 ? "text-leave" : index === 6 ? "text-brand-ink" : "text-ink2"
+              index === 0 ? "text-absent" : index === 6 ? "text-brand-ink" : "text-ink2"
             }`}
           >
             <span aria-hidden="true">{name.slice(0, 3)}</span>

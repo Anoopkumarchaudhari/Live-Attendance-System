@@ -551,7 +551,7 @@ function EmployeeSalary({
         </div>
 
         {error && (
-          <p role="alert" className="mt-6 text-body text-leave">
+          <p role="alert" className="mt-6 text-body text-absent">
             {error}
           </p>
         )}

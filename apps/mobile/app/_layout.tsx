@@ -12,8 +12,8 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <UpdateProvider>
         <SessionProvider>
-          {/* White icons: every screen has the navy band at the top. */}
-          <StatusBar style="light" />
+          {/* Dark icons: every screen has the light gold band at the top (Opening sets its own). */}
+          <StatusBar style="dark" />
           <RootNavigator />
         </SessionProvider>
       </UpdateProvider>
@@ -49,16 +49,22 @@ function RootNavigator() {
 
   const signedIn = state.kind === 'signedIn';
   const approved = signedIn && state.user.status === 'approved';
+  // Named, never left to the router: its own choice is the allowed screen with the shortest
+  // name, which opened "join" instead of "sign-in" (1.0.9) with no way back.
+  const home = !signedIn ? 'sign-in' : approved ? '(tabs)' : 'pending';
 
   return (
     <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Protected guard={!signedIn}>
+      <Stack.Protected guard={!signedIn} redirectTo={home}>
         <Stack.Screen name="sign-in" />
+        <Stack.Screen name="sign-up" />
+        <Stack.Screen name="join" />
+        <Stack.Screen name="new-company" />
       </Stack.Protected>
-      <Stack.Protected guard={signedIn && !approved}>
+      <Stack.Protected guard={signedIn && !approved} redirectTo={home}>
         <Stack.Screen name="pending" />
       </Stack.Protected>
-      <Stack.Protected guard={approved}>
+      <Stack.Protected guard={approved} redirectTo={home}>
         <Stack.Screen name="(tabs)" />
       </Stack.Protected>
     </Stack>

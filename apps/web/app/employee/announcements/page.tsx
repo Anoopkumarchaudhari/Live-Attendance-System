@@ -94,7 +94,7 @@ export default function EmployeeAnnouncementsPage() {
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     {notice.urgent && !notice.expired && (
-                      <span className="rounded-pill bg-leave-soft/20 px-2 py-0.5 text-label font-semibold uppercase tracking-[0.04em] text-leave">
+                      <span className="rounded-pill bg-absent-soft/20 px-2 py-0.5 text-label font-semibold uppercase tracking-[0.04em] text-absent">
                         Urgent
                       </span>
                     )}

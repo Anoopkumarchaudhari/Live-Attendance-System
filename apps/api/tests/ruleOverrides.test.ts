@@ -50,6 +50,7 @@ const COMPANY: CompanyRules = {
   phoneWithCard: false,
   wifiPunch: false,
   checkoutLocation: true,
+  lateReasonRequired: true,
   officeWifi: { networks: [], trusted: [] },
   geofence: { label: 'HQ', lat: 28.6, lng: 77.2, radiusM: 50, strict: false },
   empIdPrefix: 'EMP',
@@ -365,8 +366,7 @@ describe('saving groups', () => {
   });
 
   /**
-   * THE PUNCH PATH. The late-reason gate reads the half-day cutoff before anything is
-   * recorded, so a 10:00 arrival is the one instant that tells the two cutoffs apart:
+   * THE PUNCH PATH. Lateness reads the half-day cutoff, so a 10:00 arrival is the one instant that tells the two cutoffs apart:
    * late for the company's 09:15, on time for the group's 10:30. Today in the company's
    * zone, so the clock-skew check is cleared whatever hour the suite runs.
    */
@@ -389,9 +389,7 @@ describe('saving groups', () => {
       });
 
     const priya = await checkIn(staff.priya.token);
-    expect(priya.statusCode, priya.body).toBe(428);
-    expect(priya.json().error.code).toBe('LATE_REASON_REQUIRED');
-    expect(priya.json().error.details.halfDayAfter).toBe('09:15');
+    expect(priya.statusCode, priya.body).toBe(201);
 
     const arjun = await checkIn(staff.arjun.token);
     expect(arjun.statusCode, arjun.body).toBe(201);
@@ -406,6 +404,12 @@ describe('saving groups', () => {
     );
     expect(rows[0].rules_snapshot.halfDayAfter).toBe('10:30');
     expect(rows[0].rules_snapshot.weekOffDays).toEqual([0]);
+    const { rows: late } = await h.superuser.query(
+      `SELECT user_id, is_late FROM attendance WHERE user_id = ANY($1) AND work_date = $2`,
+      [[staff.priya.id, staff.arjun.id], todayInIndia],
+    );
+    expect(late.find((r) => r.user_id === staff.priya.id)?.is_late).toBe(true);
+    expect(late.find((r) => r.user_id === staff.arjun.id)?.is_late).toBe(false);
     // The reminder grace travels with the day now, too.
     expect(rows[0].rules_snapshot.checkoutReminderMinutes).toBe(30);
   });

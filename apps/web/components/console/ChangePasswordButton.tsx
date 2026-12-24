@@ -253,7 +253,7 @@ export function ChangePasswordButton({
                 // `leave` is this palette's red — the same one FormError draws with.
                 // There is no `danger` token, and `absent` is the amber that means
                 // something else.
-                className={`${field} pr-16 ${mismatch ? "border-leave" : ""}`}
+                className={`${field} pr-16 ${mismatch ? "border-absent" : ""}`}
               />
               <RevealToggle shown={shown} onToggle={() => setShown((v) => !v)} />
             </div>
@@ -263,7 +263,7 @@ export function ChangePasswordButton({
              * otherwise never hear about.
              */}
             {mismatch && (
-              <span role="alert" className="mt-1 block text-label text-leave">
+              <span role="alert" className="mt-1 block text-label text-absent">
                 The two passwords do not match.
               </span>
             )}

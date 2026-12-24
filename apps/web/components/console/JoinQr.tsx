@@ -54,7 +54,7 @@ function JoinQrPanel() {
   const [rotating, setRotating] = useState(false);
 
   if (link.error) {
-    return <p className="text-body text-leave">{link.error}</p>;
+    return <p className="text-body text-absent">{link.error}</p>;
   }
   if (!link.data) {
     return <div className="mx-auto aspect-square w-full max-w-xs animate-pulse bg-raised" aria-hidden="true" />;

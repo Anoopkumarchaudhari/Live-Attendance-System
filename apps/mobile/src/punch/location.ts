@@ -10,7 +10,7 @@ import type { Coordinates } from '@liveattendance/shared';
  */
 export type PositionResult =
   | { ok: true; coords: Coordinates }
-  | { ok: false; reason: 'denied' | 'blocked' | 'services_off' | 'timeout'; message: string };
+  | { ok: false; reason: 'denied' | 'blocked' | 'services_off' | 'timeout' | 'failed'; message: string };
 
 /** A fix this recent is as good as a new one, and it's instant. */
 const FRESH_MS = 30_000;
@@ -31,6 +31,20 @@ const QUICK_TIMEOUT_MS = 8_000;
 export async function positionForPunch(
   opts: { quick?: boolean; ask?: boolean } = {},
 ): Promise<PositionResult> {
+  try {
+    return await readPosition(opts);
+  } catch {
+    // The phone's location service itself failed. An answer like the others, never a throw:
+    // a tap must always end in something the person can read.
+    return {
+      ok: false,
+      reason: 'failed',
+      message: "Your phone could not give its location. Turn Location off and on, then try again.",
+    };
+  }
+}
+
+async function readPosition(opts: { quick?: boolean; ask?: boolean }): Promise<PositionResult> {
   const { quick = false, ask = true } = opts;
   let permission = await Location.getForegroundPermissionsAsync();
   if (!permission.granted && permission.canAskAgain && ask) {

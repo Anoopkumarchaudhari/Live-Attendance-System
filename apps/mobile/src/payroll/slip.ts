@@ -1,5 +1,6 @@
 import * as Print from 'expo-print';
 import { amountInWords, slipFigures, type SlipSource } from '@liveattendance/shared';
+import { ApiError } from '../api/errors';
 import { formatMinutes, formatMoney } from '../ui/format';
 
 /** GET /me/salary, as the slip reads it. */
@@ -84,7 +85,55 @@ ${f?.deductions.other ? row('Other Deductions', money(f.deductions.other)) : ''}
 <footer>– This is a system-generated document. –</footer></body></html>`;
 }
 
+const LOGO_MS = 3_000;
+const PRINT_MS = 20_000;
+/** Logos already read, by address without its signature, which changes every few minutes. */
+const logos = new Map<string, string>();
+
+/**
+ * The logo as text inside the slip. As a link, the print screen waited for it to download,
+ * with no limit: on a weak signal "Preparing slip…" never ended. Too slow, or not
+ * readable: the slip goes without it.
+ */
+async function logoData(url: string): Promise<string | null> {
+  const key = url.split('?')[0] ?? url;
+  const known = logos.get(key);
+  if (known) return known;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), LOGO_MS);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    if (!response.ok) return null;
+    const blob = await response.blob();
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(new Error('logo not readable'));
+      reader.readAsDataURL(blob);
+    });
+    logos.set(key, data);
+    return data;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Opens the phone's print screen with the slip; "Save as PDF" there downloads it. */
 export async function printSlip(data: SlipPayload): Promise<void> {
-  await Print.printAsync({ html: slipHtml(data) });
+  const { company } = data;
+  const logoUrl = company.logoUrl ? await logoData(company.logoUrl) : null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const tooLong = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new ApiError(0, 'SLIP_NOT_READY', 'The slip did not open. Try again.')),
+      PRINT_MS,
+    );
+  });
+  try {
+    await Promise.race([Print.printAsync({ html: slipHtml({ ...data, company: { ...company, logoUrl } }) }), tooLong]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

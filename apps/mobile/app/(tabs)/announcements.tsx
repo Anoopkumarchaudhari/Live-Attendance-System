@@ -14,7 +14,7 @@ import { colors, fonts, space } from '../../src/ui/theme';
  * days. Opening the list marks what is on it as read, as reading the website's list does.
  */
 export default function Announcements() {
-  const list = useApiData<AnnouncementsResponse>('/me/announcements');
+  const list = useApiData<AnnouncementsResponse>('/me/announcements', { keep: true });
   const marked = useRef(new Set<string>());
 
   useEffect(() => {

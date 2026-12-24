@@ -170,7 +170,7 @@ export default function EmployeeDashboardPage() {
       {/* One period for the calendar and the figures below. */}
       {period && <PeriodFilter period={period} onChange={setPeriod} today={data.today} />}
       {error && (
-        <p role="alert" className="text-label text-leave">
+        <p role="alert" className="text-label text-absent">
           {error} Showing the last figures that loaded.
         </p>
       )}

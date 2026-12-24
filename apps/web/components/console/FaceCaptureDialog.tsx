@@ -197,11 +197,11 @@ export function FaceCaptureDialog({
         aria-label={title}
         className="my-auto w-full max-w-md overflow-hidden rounded-card border border-line bg-surface shadow-xl"
       >
-        <div className="flex items-center gap-3 bg-gradient-to-r from-brand to-brand-ink px-4 py-3.5">
-          <span aria-hidden="true" className="text-lg text-white/90">
+        <div className="flex items-center gap-3 border-b border-bar-line bg-bar px-4 py-3.5">
+          <span aria-hidden="true" className="text-lg text-bar-idle">
             ◎
           </span>
-          <h2 className="flex-1 font-display text-lg font-bold text-white">{title}</h2>
+          <h2 className="flex-1 font-display text-lg font-bold text-bar-ink">{title}</h2>
           <button
             type="button"
             onClick={() => {
@@ -209,7 +209,7 @@ export function FaceCaptureDialog({
               onCancel();
             }}
             aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded bg-white/20 text-white transition-colors hover:bg-white/30"
+            className="flex h-8 w-8 items-center justify-center rounded-pill bg-bar-button text-bar-ink transition-colors hover:bg-bar-wave"
           >
             <span aria-hidden="true">✕</span>
           </button>
@@ -259,7 +259,7 @@ export function FaceCaptureDialog({
           <p
             role="status"
             className={`mt-3 text-body ${
-              camera.phase === "error" ? "text-leave" : "text-ink2"
+              camera.phase === "error" ? "text-absent" : "text-ink2"
             }`}
           >
             {captured

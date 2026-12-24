@@ -156,7 +156,7 @@ export function ConfirmDialog({
         {/* A colour bar AND a glyph AND a word — colour is never the only channel. */}
         <div
           aria-hidden="true"
-          className={`h-1 w-full ${destructive ? "bg-leave" : "bg-brand"}`}
+          className={`h-1 w-full ${destructive ? "bg-absent" : "bg-brand"}`}
         />
 
         <div className="p-5">
@@ -165,7 +165,7 @@ export function ConfirmDialog({
               aria-hidden="true"
               className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-card text-lg font-bold ${
                 destructive
-                  ? "bg-leave-soft/18 text-leave"
+                  ? "bg-absent-soft/18 text-absent"
                   : "bg-brand-wash text-brand-ink"
               }`}
             >

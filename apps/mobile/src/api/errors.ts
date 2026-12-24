@@ -17,6 +17,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Shown when nothing answered. Taken off the screen when the network returns (recover.ts). */
+export const NO_SERVER = 'Could not reach the server. Check your internet connection and try again.';
+
 /** The request never reached the server: no signal, airplane mode, server down. */
 export function isOffline(err: unknown): boolean {
   return err instanceof ApiError && err.status === 0;
@@ -56,6 +59,14 @@ export function isRetryable(err: unknown): boolean {
     err.status === 429 ||
     err.status >= 500
   );
+}
+
+/**
+ * Whether a punch that just failed is kept on the phone and sent again: anything but a
+ * refusal the server meant. A server fault must not cost somebody their check-in.
+ */
+export function shouldKeep(err: unknown): boolean {
+  return isRetryable(err) && !(err instanceof ApiError && (err.status === 401 || err.status === 403));
 }
 
 /**

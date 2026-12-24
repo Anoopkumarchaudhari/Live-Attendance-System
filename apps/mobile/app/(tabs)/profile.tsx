@@ -1,15 +1,18 @@
 import { useCallback, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { Alert, Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, Text } from 'react-native';
 import { EmployeeSelfUpdateRequest } from '@liveattendance/shared';
 import { api } from '../../src/api/client';
 import { messageOf } from '../../src/api/errors';
+import { useFormError } from '../../src/api/recover';
 import { useApiData } from '../../src/api/useApiData';
 import { autoStatus } from '../../src/auto/setup';
-import { APP_VERSION, WEB_URL } from '../../src/config';
+import { APP_VERSION, PRIVACY_URL, WEB_URL } from '../../src/config';
 import { useSession, useUser } from '../../src/session/SessionContext';
+import { BackgroundRow } from '../../src/ui/BackgroundRow';
 import { Banner, Button, Credits, Field, Group, ListRow, Screen, Section } from '../../src/ui/components';
 import { formatWorkDate } from '../../src/ui/format';
+import { confirmSignOut } from '../../src/ui/shell';
 import { colors, fonts } from '../../src/ui/theme';
 import { BUILD } from '../../src/update/build';
 import { useUpdate } from '../../src/update/UpdateContext';
@@ -69,41 +72,10 @@ export default function Profile() {
     setChecking(false);
   }
 
-  function confirmSignOut() {
-    Alert.alert('Sign out of Vision?', 'You will need your email and password to sign in again.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Sign out', style: 'destructive', onPress: () => void signOut() },
-    ]);
-  }
-
   const me = profile.data?.user;
   const company = profile.data?.company;
-  const initials = user.name
-    .split(/\s+/)
-    .map((part) => part[0] ?? '')
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
-
   return (
     <Screen onRefresh={() => void Promise.all([profile.reload(), face.reload()])} refreshing={profile.loading}>
-      <View style={styles.head}>
-        {me?.photoUrl ? (
-          <Image source={{ uri: me.photoUrl }} style={styles.photo} accessibilityLabel="Your photo" />
-        ) : (
-          <View style={[styles.photo, styles.initials]}>
-            <Text style={styles.initialsText}>{initials}</Text>
-          </View>
-        )}
-        <View style={styles.headText}>
-          <Text style={styles.name} numberOfLines={2}>
-            {user.name}
-          </Text>
-          <Text style={styles.sub} numberOfLines={1}>
-            {[me?.employeeCode ?? user.employeeCode, me?.department].filter(Boolean).join(' · ')}
-          </Text>
-        </View>
-      </View>
       {profile.error ? <Banner tone="error">{messageOf(profile.error)}</Banner> : null}
 
       <PhotoRows face={face.data} onSent={() => void face.reload()} />
@@ -128,15 +100,16 @@ export default function Profile() {
           label="Automatic check-in"
           value={autoOn === null ? '…' : autoOn ? 'On' : 'Off'}
           onPress={() => router.push('/auto-checkin')}
-          last
         />
+        <BackgroundRow />
+        <ListRow label="Privacy policy" onPress={() => void Linking.openURL(PRIVACY_URL)} last />
       </Group>
       {upToDate ? <Banner tone="success">Up to date</Banner> : null}
       <UpdateCard />
 
       <Pressable
         accessibilityRole="button"
-        onPress={confirmSignOut}
+        onPress={() => confirmSignOut(signOut)}
         style={({ pressed }) => [styles.signOut, pressed && { backgroundColor: colors.hairline }]}
       >
         <Text style={styles.signOutText}>Sign out</Text>
@@ -154,7 +127,7 @@ function PhotoRows({ face, onSent }: { face: FaceState | null; onSent: () => voi
   const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFormError();
   const openWeb = () => void Linking.openURL(`${WEB_URL}/employee/profile`);
 
   async function send() {
@@ -206,7 +179,7 @@ function MyDetails({ me, onSaved }: { me: ProfilePayload['user']; onSaved: () =>
   const [district, setDistrict] = useState(me.addressDistrict ?? '');
   const [address, setAddress] = useState(me.addressFull ?? '');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFormError();
 
   function startEdit() {
     setPhone(me.phone ?? '');
@@ -256,6 +229,8 @@ function MyDetails({ me, onSaved }: { me: ProfilePayload['user']; onSaved: () =>
         </>
       ) : (
         <Group>
+          <ListRow label="Employee ID" value={dash(me.employeeCode)} />
+          <ListRow label="Department" value={dash(me.department)} />
           <ListRow label="Email" value={me.email} />
           <ListRow label="Phone" value={dash(me.phone)} />
           <ListRow label="State" value={dash(me.addressState)} />
@@ -270,13 +245,6 @@ function MyDetails({ me, onSaved }: { me: ProfilePayload['user']; onSaved: () =>
 }
 
 const styles = StyleSheet.create({
-  head: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  photo: { width: 72, height: 72, borderRadius: 36, backgroundColor: colors.raised },
-  initials: { alignItems: 'center', justifyContent: 'center', backgroundColor: colors.brand },
-  initialsText: { fontFamily: fonts.bodyBold, fontSize: 26, color: colors.onBrand },
-  headText: { flex: 1, gap: 2 },
-  name: { fontFamily: fonts.bodyBold, fontSize: 22, color: colors.ink },
-  sub: { fontFamily: fonts.body, fontSize: 15, color: colors.ink2 },
   signOut: {
     minHeight: 46,
     alignItems: 'center',

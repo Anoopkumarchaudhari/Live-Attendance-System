@@ -388,10 +388,10 @@ export function FaceScanner(props: FaceScannerProps) {
         <div
           className={`flex items-center gap-3 px-4 py-3.5 ${
             mode === "enrol"
-              ? "bg-gradient-to-r from-brand to-brand-ink"
+              ? "bg-brand-ink"
               : direction === "in"
-                ? "bg-gradient-to-r from-checkin to-brand-ink"
-                : "bg-gradient-to-r from-checkout to-leave-soft"
+                ? "bg-checkin"
+                : "bg-checkout"
           }`}
         >
           <span aria-hidden="true" className="text-lg text-white/90">
@@ -472,7 +472,7 @@ export function FaceScanner(props: FaceScannerProps) {
                   ? "bg-brand-wash text-brand-ink"
                   : direction === "in"
                     ? "bg-brand-wash text-brand-ink"
-                    : "bg-leave-soft/18 text-leave"
+                    : "bg-absent-soft/18 text-absent"
               }`}
             >
               {mode === "enrol" ? "Photo" : direction === "in" ? "Check in" : "Check out"}
@@ -480,7 +480,7 @@ export function FaceScanner(props: FaceScannerProps) {
             <p
               role="status"
               className={`min-w-0 flex-1 text-body ${
-                camera.phase === "error" ? "text-leave" : "text-ink2"
+                camera.phase === "error" ? "text-absent" : "text-ink2"
               }`}
             >
               {result ? "Ready for the next person" : message}

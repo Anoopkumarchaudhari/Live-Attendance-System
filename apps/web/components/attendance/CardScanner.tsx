@@ -302,16 +302,16 @@ export function CardScanner({
         aria-label="Scan a card"
         className="my-auto w-full max-w-md overflow-hidden rounded-card border border-line bg-surface shadow-xl"
       >
-        <div className="flex items-center gap-3 bg-gradient-to-r from-checkin to-brand-ink px-4 py-3.5">
-          <span aria-hidden="true" className="text-lg text-white/90">
+        <div className="flex items-center gap-3 border-b border-bar-line bg-bar px-4 py-3.5">
+          <span aria-hidden="true" className="text-lg text-bar-idle">
             ▣
           </span>
-          <h2 className="flex-1 font-display text-lg font-bold text-white">Scan a card</h2>
+          <h2 className="flex-1 font-display text-lg font-bold text-bar-ink">Scan a card</h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="flex h-8 w-8 items-center justify-center rounded bg-white/20 text-white transition-colors hover:bg-white/30"
+            className="flex h-8 w-8 items-center justify-center rounded-pill bg-bar-button text-bar-ink transition-colors hover:bg-bar-wave"
           >
             <span aria-hidden="true">✕</span>
           </button>
@@ -368,7 +368,7 @@ export function CardScanner({
 
 const TONE = {
   success: "border-present bg-present-soft/18 text-present",
-  error: "border-leave bg-leave-soft/18 text-leave",
+  error: "border-absent bg-absent-soft/18 text-absent",
   info: "border-brand bg-brand-wash text-brand-ink",
 } as const;
 

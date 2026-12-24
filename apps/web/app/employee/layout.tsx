@@ -1,7 +1,11 @@
+import type { Viewport } from 'next';
 import { EmployeeShell } from '../../components/console/EmployeeShell';
 import { MotionProvider } from '../../components/motion/MotionProvider';
 import { AlertProvider } from '../../components/ui/AlertDialog';
 import { PermissionProvider } from '../../components/ui/PermissionDialog';
+
+/** The phone's status bar matches the light gold header (`--bar`). */
+export const viewport: Viewport = { themeColor: '#FAE2B0' };
 
 /**
  * AlertProvider is OUTSIDE the shell so a failure can still be shown when the shell

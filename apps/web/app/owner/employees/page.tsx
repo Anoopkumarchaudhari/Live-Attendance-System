@@ -102,7 +102,7 @@ function StatusBadge({ status }: { status: string }) {
   return (
     <span
       className={`mt-0.5 inline-block px-1.5 py-0.5 font-mono text-label uppercase tracking-[0.1em] ${
-        removed ? 'bg-leave-soft/25 text-leave' : 'bg-warn-soft/25 text-warn'
+        removed ? 'bg-absent-soft/25 text-absent' : 'bg-warn-soft/25 text-warn'
       }`}
     >
       {STATUS_LABEL[status] ?? status}
@@ -191,7 +191,7 @@ export default function EmployeesPage() {
     <div className="space-y-8 print:hidden">
       {/* A failed roster load reports itself; the salary dialog carries its own error. */}
       {roster.error && (
-        <p role="alert" className="border-l-4 border-leave bg-leave-soft/18 px-4 py-3 text-body text-leave">
+        <p role="alert" className="border-l-4 border-absent bg-absent-soft/18 px-4 py-3 text-body text-absent">
           {roster.error}
         </p>
       )}
@@ -832,7 +832,7 @@ function AccessSection({
 
               That was the previous shape and it rendered as a paragraph. `.btn-ghost`
               carries its label in a clipped gradient (`background-clip: text` with
-              `color: transparent`), so a `text-leave` utility does not tint it, it
+              `color: transparent`), so a `text-absent` utility does not tint it, it
               REPLACES the mechanism drawing it: flat red words, no fill, no rim, no
               bloom. The one control on this panel that ends somebody's access was the
               only one that did not look pressable.

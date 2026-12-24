@@ -29,7 +29,7 @@ interface SyncStatus {
 const STYLES = {
   synced: "bg-present-soft/10 text-present",
   pending: "bg-warn-soft/10 text-warn",
-  error: "bg-leave-soft/10 text-leave",
+  error: "bg-absent-soft/10 text-absent",
 } as const;
 
 /**
@@ -43,7 +43,7 @@ const STYLES = {
 const DOT = {
   synced: "bg-present-soft",
   pending: "bg-warn-soft",
-  error: "bg-leave-soft",
+  error: "bg-absent-soft",
 } as const;
 
 /**
@@ -296,7 +296,7 @@ export function SyncPill({
     <div className="flex items-center gap-2">
       <span
         className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-label font-medium ${
-          onFill ? "bg-white/10 text-white" : STYLES[status.state]
+          onFill ? "bg-bar-button text-bar-ink" : STYLES[status.state]
         }`}
         // Announced when it changes, so a backlog appearing is not sighted-only.
         role="status"
@@ -320,7 +320,7 @@ export function SyncPill({
           // edge against the field regardless of its own hue.
           className={`h-1.5 w-1.5 shrink-0 rounded-pill ${
             onFill
-              ? `${DOT[status.state]} ring-1 ring-white/40`
+              ? `${DOT[status.state]} ring-1 ring-bar-ink/30`
               : "bg-current"
           }`}
         />
@@ -337,7 +337,7 @@ export function SyncPill({
            * over the brand field and invisible over the desktop header's pale surface —
            * where this pill also renders. It was unconditional.
            */
-          className={`btn btn-ghost btn-sm ${onFill ? "btn-on-fill" : ""}`}
+          className={`btn btn-ghost btn-sm ${onFill ? "btn-on-bar" : ""}`}
         >
           {retrying ? "Retrying…" : "Retry now"}
         </button>

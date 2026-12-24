@@ -108,8 +108,8 @@ export function LetterWorkspace({ kind }: { kind: LetterKind }) {
   if ((profile.loading && !profile.data) || (letter.loading && !letter.data)) {
     return <ListSkeleton rows={4} label="Loading…" />;
   }
-  if (profile.error) return <p className="text-body text-leave">{profile.error}</p>;
-  if (letter.error) return <p className="text-body text-leave">{letter.error}</p>;
+  if (profile.error) return <p className="text-body text-absent">{profile.error}</p>;
+  if (letter.error) return <p className="text-body text-absent">{letter.error}</p>;
   if (!profile.data || !letter.data || !signing) return null;
 
   const designed = template !== null;

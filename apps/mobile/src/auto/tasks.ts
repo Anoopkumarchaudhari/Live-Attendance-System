@@ -1,9 +1,9 @@
 import * as BackgroundTask from 'expo-background-task';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
-import { backgroundCheck } from './attempt';
+import { backgroundCheck, sendSavedPunches } from './attempt';
 import { prepareNotifications } from './notify';
-import { OFFICE_GEOFENCE_TASK, PERIODIC_TASK } from './registration';
+import { OFFICE_GEOFENCE_TASK, PERIODIC_TASK, QUEUE_TASK } from './registration';
 
 /**
  * THE BACKGROUND TASKS, defined at the top level of the bundle. Android and iOS start the
@@ -24,5 +24,10 @@ TaskManager.defineTask(OFFICE_GEOFENCE_TASK, async ({ data, error }) => {
 
 TaskManager.defineTask(PERIODIC_TASK, async () => {
   await backgroundCheck('periodic');
+  return BackgroundTask.BackgroundTaskResult.Success;
+});
+
+TaskManager.defineTask(QUEUE_TASK, async () => {
+  await sendSavedPunches();
   return BackgroundTask.BackgroundTaskResult.Success;
 });

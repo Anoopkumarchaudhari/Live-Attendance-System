@@ -205,11 +205,11 @@ export function NoticeBanner({
       <aside
         role="status"
         aria-label="Announcement"
-        className="mb-5 border-y-2 border-leave bg-leave-soft/12 print:hidden"
+        className="mb-5 border-y-2 border-warn bg-warn-soft/12 print:hidden"
       >
         <div className="flex flex-wrap items-start justify-between gap-3 px-4 py-3">
           <div className="min-w-0">
-            <p className="font-display text-body font-bold uppercase tracking-[0.08em] text-leave">
+            <p className="font-display text-body font-bold uppercase tracking-[0.08em] text-warn">
               Announcement
             </p>
             <p className="mt-1 font-display text-h1 font-bold text-ink">
@@ -268,7 +268,7 @@ export function NoticeBanner({
            * date, smaller, because they are the detail under it.
            */}
           <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-            <span className="font-display text-body font-bold uppercase tracking-[0.08em] text-leave">
+            <span className="font-display text-body font-bold uppercase tracking-[0.08em] text-warn">
               Holiday
             </span>
             <span className="tnum text-label font-medium text-present">

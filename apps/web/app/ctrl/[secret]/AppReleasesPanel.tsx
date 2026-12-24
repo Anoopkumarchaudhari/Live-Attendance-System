@@ -64,7 +64,7 @@ export function AppReleasesPanel({ base, onSignedOut }: { base: string; onSigned
       </div>
 
       {error && (
-        <p role="alert" className="rounded-card border border-leave/40 bg-surface p-3 text-body text-leave">
+        <p role="alert" className="rounded-card border border-absent/40 bg-surface p-3 text-body text-absent">
           {error}
         </p>
       )}
@@ -324,7 +324,7 @@ function PlatformCard({
                       <a href={release.url} className="font-medium text-brand-ink underline-offset-2 hover:underline">
                         {release.versionName}
                       </a>
-                      {release.withdrawnAt && <span className="ml-2 text-label text-leave">withdrawn</span>}
+                      {release.withdrawnAt && <span className="ml-2 text-label text-absent">withdrawn</span>}
                       {release.notes && <p className="text-label text-ink3">{release.notes}</p>}
                     </td>
                     <td className="tnum py-2 pr-3 text-right">{release.versionCode}</td>
@@ -335,7 +335,7 @@ function PlatformCard({
                         <button
                           type="button"
                           onClick={() => void withdraw(release)}
-                          className="btn btn-ghost btn-sm text-leave"
+                          className="btn btn-ghost btn-sm text-absent"
                         >
                           Withdraw
                         </button>

@@ -108,6 +108,8 @@ export interface CompanyRules extends DerivationRules {
   wifiPunch: boolean;
   /** 0046 — the office area is checked at check-out too. On unless the owner turns it off. */
   checkoutLocation: boolean;
+  /** 0047 — a late arrival is asked for a reason and reminded. The check-in is recorded either way. */
+  lateReasonRequired: boolean;
   /**
    * 0046 — the office's Wi-Fi names and the access points trusted on them. Loaded only
    * while `wifiPunch` is on (empty otherwise), so a company that does not use it pays
@@ -186,6 +188,7 @@ interface RulesRow {
   phone_with_card: boolean;
   wifi_punch: boolean;
   checkout_location: boolean;
+  late_reason_required: boolean;
   emp_id_prefix: string;
   emp_id_start: number;
   emp_id_next: number;
@@ -328,6 +331,7 @@ function toRules(
     phoneWithCard: row.phone_with_card,
     wifiPunch: row.wifi_punch,
     checkoutLocation: row.checkout_location,
+    lateReasonRequired: row.late_reason_required,
     officeWifi,
     empIdPrefix: row.emp_id_prefix,
     empIdStart: row.emp_id_start,
@@ -364,7 +368,7 @@ export async function queryRules(
             absent_after::text, min_full_day_minutes, min_half_day_minutes,
             geofence_label, geofence_lat, geofence_lng, geofence_radius_m,
             geofence_strict, require_face_punch, require_location_punch, require_qr_punch,
-            phone_with_card, wifi_punch, checkout_location,
+            phone_with_card, wifi_punch, checkout_location, late_reason_required,
             emp_id_prefix, emp_id_start, emp_id_next,
             default_pf_percent, default_allowance, paid_leave_per_month, auto_absent_hour,
             night_cutoff::text, overtime_after_minutes, overtime_cap_minutes,

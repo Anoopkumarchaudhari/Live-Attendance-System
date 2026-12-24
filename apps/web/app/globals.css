@@ -182,7 +182,19 @@
    * a 232px sidebar running the height of a monitor that read as a block of colour
    * rather than as chrome. The same value on a phone band is only ever seen in strips.
    */
-  --nav: 31 23 8; /* #1F1708  header, rail and tab bar */
+  --nav: 31 23 8; /* #1F1708  the landing page's bronze */
+  /* The signed-in site's header, rail and tab bar: the Android app's light gold (theme.ts `bar*`). */
+  --bar: 250 226 176; /* #FAE2B0 */
+  --bar-wave: 237 207 147; /* #EDCF93  the wave, a pressed or current row */
+  --bar-line: 224 196 138; /* #E0C48A */
+  --bar-ink: 59 36 8; /* #3B2408  words and the current tab */
+  --bar-idle: 106 74 20; /* #6A4A14  the other tabs, small lines */
+  --bar-button: 251 232 196; /* #FBE8C4  the bell's circle */
+  --bar-disc: 254 224 151; /* #FEE097  the Live disc */
+  --bar-disc-edge: 199 158 76; /* #C79E4C */
+  --bar-mark: 125 91 12; /* #7D5B0C  "you are here" */
+  --bar-tile: 31 23 8; /* #1F1708  the current item's icon tile, gold on bronze */
+  --bar-tile-ink: 241 201 79; /* #F1C94F */
   --nav-muted: 205 185 138; /* #CDB98A  the company line on the band */
   --nav-idle: 184 165 122; /* #B8A57A  an unselected tab */
   --accent: 241 201 79; /* #F1C94F  the one solid object */
@@ -540,6 +552,18 @@
      nothing, and it is what separates the header from the page beneath it. */
   --hairline: 61 47 18; /* #3D2F12 */
   --accent-100: 61 47 18; /* #3D2F12 — matched to --brand-wash, same job */
+  /* The bars stay bronze here: light gold around a near-black page would glare. */
+  --bar: 31 23 8;
+  --bar-wave: 61 47 18;
+  --bar-line: 61 47 18;
+  --bar-ink: 248 239 217;
+  --bar-idle: 184 165 122;
+  --bar-button: 42 32 16;
+  --bar-disc: 241 201 79;
+  --bar-disc-edge: 212 167 44;
+  --bar-mark: 241 201 79;
+  --bar-tile: 241 201 79;
+  --bar-tile-ink: 31 23 8;
   /* The steel accent as TEXT has to lighten like every other ink on this canvas —
      #33506C on the page is 1.6:1, which is not text, it is a stain. */
   --accent-700: 241 201 79; /* #F1C94F */
@@ -1085,6 +1109,22 @@
     border-color: rgb(255 255 255 / 0.45);
   }
 
+  /* A ghost on the signed-in bar. */
+  .btn-ghost.btn-on-bar {
+    --btn-label: var(--bar-ink);
+    --btn-hover: rgb(var(--bar-wave));
+    --btn-active: rgb(var(--bar-wave));
+    --btn-ring: var(--bar-mark);
+
+    background-color: rgb(var(--bar-button));
+    border-color: rgb(var(--bar-line));
+  }
+
+  .btn-ghost.btn-on-bar:hover:not(:disabled) {
+    background-color: rgb(var(--bar-wave));
+    border-color: rgb(var(--bar-line));
+  }
+
   /* The one dark pill: the back control on the auth screens. */
   .btn-back {
     /* Tinted, as Apple draws a secondary control: gold ink on the pale gold wash. */
@@ -1178,21 +1218,9 @@
    * two, so there is no second element and nothing to keep in sync — and because it is a
    * shadow rather than a background, it sits under the glyph without a stacking context.
    *
-   * A COLOUR PER ITEM, ASSIGNED BY POSITION. The rail was one flat `nav-idle` column, and
-   * twelve identical grey glyphs are a list you read rather than a set of places you
-   * recognise. Five hues cycling down the list give each row a constant identity — the
-   * fourth item is always the same colour — which is what makes a rail navigable by shape
-   * and colour instead of by reading every label.
+   * ONE TILE, the app's own: bronze with a gold glyph, as its More sheet draws every icon.
    *
-   * `nth-child` and not a prop: the palette then belongs to the rail rather than to
-   * twelve call sites, and a screen added next month is coloured without being told.
-   *
-   * THE FIVE ARE THE PRODUCT'S OWN, not the reference's. Its teal, crimson and lime are
-   * pleasant and mean nothing here; these are the -soft halves of §1.2 pairs, which are
-   * pinned across themes and already carry every other coloured thing in the console. A
-   * rail that used colours found nowhere else would be the one surface off the palette.
-   *
-   * The glyph goes white as the fill lands, and it is `position: relative` in the markup
+   * The glyph goes gold as the fill lands, and it is `position: relative` in the markup
    * so it paints above the shadow rather than under it.
    * ---------------------------------------------------------------------- */
   .rail-icon {
@@ -1207,7 +1235,7 @@
     border-radius: 10px;
     /* The ring at rest. `inset 0 0 0 1px` is a hairline; the hover grows the same
        shadow to 17px — half the box — which is the point at which it is solid. */
-    box-shadow: inset 0 0 0 1px rgb(var(--rail-fx) / 0.55);
+    box-shadow: inset 0 0 0 1px rgb(var(--bar-mark) / 0.4);
     transition:
       box-shadow 280ms cubic-bezier(0.16, 1, 0.3, 1),
       color 200ms ease-out;
@@ -1215,29 +1243,12 @@
 
   a:hover > .rail-icon,
   a[aria-current='page'] > .rail-icon {
-    box-shadow: inset 0 0 0 17px rgb(var(--rail-fx));
+    box-shadow: inset 0 0 0 17px rgb(var(--bar-tile));
   }
 
   a:hover > .rail-icon > svg,
   a[aria-current='page'] > .rail-icon > svg {
-    color: rgb(255 255 255);
-  }
-
-  /* The cycle. Five hues, repeating down however long the list is. */
-  .rail-icon {
-    --rail-fx: var(--brand-sub);
-  }
-  li:nth-child(5n + 2) .rail-icon {
-    --rail-fx: var(--present-soft);
-  }
-  li:nth-child(5n + 3) .rail-icon {
-    --rail-fx: var(--warn-soft);
-  }
-  li:nth-child(5n + 4) .rail-icon {
-    --rail-fx: var(--leave-soft);
-  }
-  li:nth-child(5n + 5) .rail-icon {
-    --rail-fx: var(--accent);
+    color: rgb(var(--bar-tile-ink));
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -1391,9 +1402,9 @@
     ),
     linear-gradient(
       180deg,
-      rgb(var(--accent) / 1) 0%,
-      rgb(var(--accent) / 1) 38%,
-      rgb(var(--accent-600) / 1) 100%
+      rgb(var(--bar-disc)) 0%,
+      rgb(var(--bar-disc)) 60%,
+      rgb(var(--bar-disc-edge) / 0.7) 100%
     );
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 0.42),
@@ -2121,84 +2132,6 @@
 .menu-enter {
   transform-origin: top;
   animation: enter-menu 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-/* ---------------------------------------------------------------------------
- * TONED CARDS — a colour per panel, and the one variable that names it.
- *
- * WHAT THIS IS FOR. The Rules screen is nine panels of settings that all look alike,
- * and an owner hunting for "where do I set the geofence" reads nine identical titles
- * to find it. Giving each panel its own hue makes the page navigable by memory —
- * "the green one" — which is a real navigational aid on a screen people return to
- * rather than read once.
- *
- * ONE VARIABLE DRIVES THE PANEL'S COLOUR. `--rim` holds a token's RGB CHANNELS, so the
- * tint and the border are the same colour by construction rather than by two call sites
- * agreeing. It also means dark mode is free: the channels swap with the theme, so a tint
- * that is 7% of a mid blue on white becomes 7% of a light blue on near-black without a
- * single `dark:` variant.
- *
- * NO BOX ANIMATES ITS BORDER. Every card used to run a five-colour line round its edge
- * on hover and focus-within, and for a while the buttons ran the same line; both are gone.
- * A hover is one step of the fill now (see the button rules), and the only thing left in
- * this section is the tint a toned panel wears.
- *
- * The tinted heading band and the coloured hairline are opt-in, and deliberately so. They
- * are a navigational aid for a screen of many similar panels found by memory, which is
- * Rules; applied everywhere they would repaint every heading in the product to no
- * purpose. See the `tone` prop.
- * ------------------------------------------------------------------------ */
-
-/*
- * The default tone for a panel that sets none. `--rim` holds a token's RGB channels and
- * is what tints a toned card's heading band and colours its hairline (see `.tone-card`
- * and `.tone-head` below); the Card primitive overrides it per panel.
- *
- * (The animated five-colour rim that once lived here, with its registered `--rim-angle`
- * and `--rim-glow` properties, is gone — see the RIM note in the button block above.
- * Only this default survived it.)
- */
-:root {
-  --rim: var(--gold);
-}
-
-/**
- * The panel: a hairline in its own colour rather than the neutral `--line`.
- *
- * 55% ALPHA. It began at 30 on the reasoning that nine coloured outlines at full
- * strength read as nine warnings — which is true of FULL strength and was over-applied:
- * at 30 the colour was legible on a bright screen and gone on a dim one, so the thing it
- * was there to do (say which panel this is, at a glance, from across the page) only
- * worked in good light. Just over half is where it identifies without shouting.
- */
-.tone-card {
-  border-color: rgb(var(--rim) / 0.55);
-}
-
-/**
- * The heading band, full-bleed to the panel's edges and following its top corners.
- *
- * FULL-BLEED IS THE POINT. A tinted strip inset by the card's own padding leaves a
- * five-pixel frame of white above it and reads as a mistake — as though a background
- * had failed to load. Running it to the edge and rounding the top corners to match
- * the card is what makes it read as part of the panel's construction.
- *
- * The radius is one pixel under the card's 14px: this sits INSIDE a 1px border, and
- * two arcs of identical radius one pixel apart leave a hairline of white showing
- * through at each corner.
- */
-.tone-head {
-  /*
-   * 14%, up from 7. A wash this size is read as a FIELD rather than as text, so the
-   * usual contrast floor does not apply to it — what matters is that the heading above
-   * it stays legible, and `brand-ink` on a 14% tint of any token here clears AA
-   * comfortably on both themes. Below about 10% the band stopped being visible at all on
-   * a dimmed laptop screen, which is the condition most of this app is read in.
-   */
-  background: rgb(var(--rim) / 0.14);
-  border-bottom-color: rgb(var(--rim) / 0.4);
-  border-top-left-radius: 13px;
-  border-top-right-radius: 13px;
 }
 
 /* §4.7 — the sync-pending dot. One of only two elements permitted to loop. */

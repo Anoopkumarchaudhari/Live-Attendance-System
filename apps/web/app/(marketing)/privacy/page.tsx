@@ -31,17 +31,19 @@ const CLAUSES: Clause[] = [
     heading: 'What we collect',
     paragraphs: [
       'Account details: your name, email address, phone number if you provide one, your home address as entered at signup, your department and joining date, and a hashed password. We never store your password itself.',
-      'Attendance records: the time of each punch, the GPS latitude, longitude and accuracy reported by your device at that moment, the distance from your employer’s configured office location, and a photograph captured at the punch.',
+      'Attendance records: the time of each punch, the GPS latitude, longitude and accuracy reported by your device at that moment, the distance from your employer’s configured office location, and, where your employer requires it, a photograph captured at the punch. The Vision app also sends the name and router address of the Wi-Fi network the phone is on, when it can read them, so that office Wi-Fi can confirm the place.',
       'Compensation records: monthly salary, provident fund percentage, allowances and any custom fields your employer configures, together with the dates from which each applies.',
-      'Technical records: IP address, browser user agent, and a device identifier — a cookie our server sets on your browser, which stays when you sign out — used to notice when one phone signs in or records attendance for more than one person. When that happens the punches are flagged and your employer is told. Request logs carry a request identifier and a company identifier, never a password, token or decrypted field.',
+      'Technical records: IP address, browser user agent, and a device identifier — a cookie our server sets on your browser or, in the Vision app, a value kept on the phone, which stays when you sign out — used to notice when one phone signs in or records attendance for more than one person. When that happens the punches are flagged and your employer is told. Request logs carry a request identifier and a company identifier, never a password, token or decrypted field.',
       'Aadhaar number, if your employer asks for it and you supply it. It is optional. It is encrypted at rest, only its last four digits are ever displayed, and it is never included in any list or export of multiple people. We recommend employers do not collect it at all: it serves no attendance purpose.',
     ],
   },
   {
     heading: 'Why we collect it',
     paragraphs: [
-      'Location and photographs exist to establish that a punch was made by the right person at the right place. They are used for that, for the audit trail your employer can inspect, and for nothing else. We do not build location profiles, and we do not record your location except at the instant you press check in or check out.',
-      'We do not track your location between punches, and the Service has no background location capability.',
+      'Location and photographs exist to establish that a punch was made by the right person at the right place. They are used for that, for the audit trail your employer can inspect, and for nothing else. We do not build location profiles, and we receive your location only with a check-in or check-out.',
+      'The website cannot read your location in the background. The Vision app can, but only if your employer allows automatic check-in and you turn it on yourself and choose “Allow all the time”. The phone then watches for your arrival at the office and, on a working day around your start time when you have not checked in, reads its location from time to time to see whether you are there. If you are, you are checked in and that location is sent with the check-in. If you are not, the reading is not sent to us or kept.',
+      'You can turn automatic check-in off in the app at any time, or take the permission back in the phone’s settings. Check in and Check out still work without it. A punch made with no signal is kept on the phone, with its location, and sent when there is signal.',
+      'The Vision app uses the camera only to read your company’s QR code when you join. Nothing it sees there is saved or sent, apart from the code itself.',
     ],
   },
   {

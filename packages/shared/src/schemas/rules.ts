@@ -339,6 +339,8 @@ export const RulesUpdateRequest = z
     requireQrPunch: z.boolean(),
     /** 0044 — with Card scan, whether the employee's own Check In works too. */
     phoneWithCard: z.boolean(),
+    /** 0047 — whether a late arrival must be explained. Company-wide, not per group. */
+    lateReasonRequired: z.boolean(),
     empIdPrefix: EmployeeIdScheme.shape.empIdPrefix,
     empIdStart: EmployeeIdScheme.shape.empIdStart,
     defaultPfPercent: Percent,

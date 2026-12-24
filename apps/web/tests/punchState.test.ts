@@ -4,7 +4,6 @@ import {
   derivePunchState,
   enabledAction,
   formatCountdown,
-  isLateArrival,
   OPPOSITE_PUNCH_COOLDOWN_SECONDS,
   SUCCESS_HOLD_MS,
 } from '../components/attendance/punchState';
@@ -216,52 +215,5 @@ describe('formatCountdown', () => {
 
   it('never goes negative when the clock drifts past zero', () => {
     expect(formatCountdown(-3)).toBe('0:00');
-  });
-});
-
-/**
- * The comparison that decides whether somebody is asked to explain their morning.
- *
- * It is the client half of a rule the server also enforces, and the two have to agree:
- * a card that does not ask produces a punch the server refuses, and a card that asks
- * when it should not puts a box in front of somebody who arrived on time. Both failures
- * are silent — the button still looks right — and both depend on a timezone the device
- * this runs on almost never shares.
- */
-describe('isLateArrival', () => {
-  const IST = 'Asia/Kolkata';
-  // 09:40 in Delhi, written as the instant it actually is. Every case below reads the
-  // same moment through a different company's zone, which is the whole question.
-  const at0940IST = new Date('2026-03-17T04:10:00Z');
-
-  it('is late after the cutoff and not before it', () => {
-    expect(isLateArrival(at0940IST, '09:15', IST)).toBe(true);
-    expect(isLateArrival(at0940IST, '10:00', IST)).toBe(false);
-  });
-
-  it('treats the cutoff minute itself as on time', () => {
-    // `deriveDayStatus` uses `arrival > cutoff`, so 09:15:00 is not late. Getting this
-    // backwards would ask somebody to explain a day the server records as present.
-    expect(isLateArrival(new Date('2026-03-17T03:45:00Z'), '09:15', IST)).toBe(false);
-  });
-
-  it('reads the clock in the COMPANY’S zone, not the device’s', () => {
-    /*
-     * The same instant is 09:40 in Delhi and 04:10 in London. A company on London time
-     * with an 09:15 cutoff has a punctual arrival here; one in Delhi has a late one.
-     * Reading the browser's own zone is how somebody travelling — or a laptop set to
-     * the wrong region — gets interrogated about a morning they were early for.
-     */
-    expect(isLateArrival(at0940IST, '09:15', 'Europe/London')).toBe(false);
-    expect(isLateArrival(at0940IST, '09:15', IST)).toBe(true);
-  });
-
-  it('says NOT LATE while the rules are still in flight', () => {
-    // Deliberate: the server refuses a late punch that carries no reason and the card
-    // opens the sheet on that refusal, so guessing wrong this way is recoverable.
-    // Guessing the other way interrogates people who are on time.
-    expect(isLateArrival(at0940IST, undefined, IST)).toBe(false);
-    expect(isLateArrival(at0940IST, '09:15', undefined)).toBe(false);
-    expect(isLateArrival(at0940IST, null, null)).toBe(false);
   });
 });

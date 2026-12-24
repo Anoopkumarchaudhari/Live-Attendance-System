@@ -36,6 +36,8 @@ export interface Rules {
   requireQrPunch: boolean;
   /** 0044 — with Card scan, the employee's own Check In works too. */
   phoneWithCard: boolean;
+  /** 0047 — a late arrival must be explained. The check-in is recorded either way. */
+  lateReasonRequired: boolean;
   empIdPrefix: string;
   empIdStart: number;
   empIdNext: number;
@@ -89,7 +91,7 @@ export const CARD_TITLE: Record<RuleCard, string> = {
  */
 export const CARD_FIELDS: { readonly [C in RuleCard]: readonly (keyof Rules)[] } = {
   week: ['weekOffDays'],
-  cutoffs: ['workdayStart', 'halfDayAfter', 'absentAfter'],
+  cutoffs: ['workdayStart', 'halfDayAfter', 'absentAfter', 'lateReasonRequired'],
   hours: ['minFullDayMinutes', 'minHalfDayMinutes'],
   check: ['requireFacePunch', 'requireLocationPunch', 'requireQrPunch', 'phoneWithCard'],
   area: ['geofence'],
@@ -278,6 +280,7 @@ export function cardSummary(card: RuleCard, rules: Rules, groups = 0): string {
         `Starts ${formatHhMm(rules.workdayStart)}`,
         `Half day after ${formatHhMm(rules.halfDayAfter)}`,
         `Absent after ${formatHhMm(rules.absentAfter)}`,
+        rules.lateReasonRequired ? 'Late reason required' : 'Late reason optional',
       );
       break;
     case 'hours':

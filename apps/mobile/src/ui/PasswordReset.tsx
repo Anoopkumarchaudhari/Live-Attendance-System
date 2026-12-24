@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import { api } from '../api/client';
 import { messageOf } from '../api/errors';
+import { useFormError } from '../api/recover';
+import { resetPassword, sendResetCode } from '../api/passwordReset';
 import { Banner, Button, Field, Link } from './components';
 import { colors, fonts } from './theme';
 
@@ -19,7 +20,7 @@ export function PasswordReset({ email: knownEmail, onDone }: { email?: string; o
   const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useFormError();
 
   async function run(work: () => Promise<void>) {
     setBusy(true);
@@ -35,16 +36,13 @@ export function PasswordReset({ email: knownEmail, onDone }: { email?: string; o
 
   const sendCode = () =>
     run(async () => {
-      await api('/auth/password/forgot', { method: 'POST', body: { email: email.trim() } });
+      await sendResetCode(email);
       setSent(true);
     });
 
   const change = () =>
     run(async () => {
-      await api('/auth/password/reset', {
-        method: 'POST',
-        body: { email: email.trim(), code: code.trim(), newPassword: password },
-      });
+      await resetPassword(email, code, password);
       onDone();
     });
 

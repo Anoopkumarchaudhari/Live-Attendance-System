@@ -90,7 +90,7 @@ export function AuthNav() {
              */
             className={`btn btn-sm ${tone} whitespace-nowrap px-2.5 sm:px-3.5 ${
               wideOnly ? 'hidden sm:inline-flex' : ''
-            } ${active ? 'outline outline-2 outline-offset-2 outline-white/80' : ''}`}
+            } ${active ? 'outline outline-2 outline-offset-2 outline-bar-ink' : ''}`}
           >
             {label}
           </Link>

@@ -2,10 +2,10 @@ import * as BackgroundTask from 'expo-background-task';
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import type { MyRules } from '../punch/today';
-import { cancelCheckoutReminder } from './notify';
+import { cancelCheckoutReminder, remindUnsent } from './notify';
 
 /**
- * The two ways Vision wakes up with the app closed (phase 5):
+ * The ways Vision wakes up with the app closed (phase 5):
  *
  *   OFFICE_GEOFENCE_TASK  Android's geofence (iPhone's region monitoring) around the office
  *                         area. Arriving inside it wakes the app, usually within a minute
@@ -17,16 +17,21 @@ import { cancelCheckoutReminder } from './notify';
  *                         missed, and puts the geofence back after a restart (Android
  *                         forgets geofences when the phone reboots).
  *
- * Both run the same code (attempt.ts); the tasks themselves are defined in tasks.ts, which
+ *   QUEUE_TASK            for everyone, automatic check-in or not, and only while a punch is
+ *                         waiting on the phone: sends it when there is signal, so it does not
+ *                         wait for the app to be opened again. No location.
+ *
+ * The first two run the same code (attempt.ts); the tasks themselves are defined in tasks.ts, which
  * the app's entry file loads before anything else.
  */
 export const OFFICE_GEOFENCE_TASK = 'vision-office-geofence';
 export const PERIODIC_TASK = 'vision-periodic-check';
+export const QUEUE_TASK = 'vision-punch-queue';
 
 /**
  * Android's geofences are unreliable below about 100 m: the phone's own fix wanders that
- * much indoors. A larger wake-up circle costs nothing, because the server still judges the
- * punch by the real area: a wake-up a little early only means a check that refuses.
+ * much indoors. So the wake-up circle can be larger than the office area, and attempt.ts
+ * checks the real area before it checks anyone in.
  */
 const MIN_GEOFENCE_RADIUS_M = 100;
 
@@ -70,6 +75,22 @@ export async function ensureRegistered(rules: MyRules): Promise<void> {
   if (!(await TaskManager.isTaskRegisteredAsync(PERIODIC_TASK))) {
     await BackgroundTask.registerTaskAsync(PERIODIC_TASK, { minimumInterval: 15 });
   }
+}
+
+let queueTask: Promise<void> = Promise.resolve();
+
+/** QUEUE_TASK and its reminders on while a punch is waiting, off when none is. One at a time. */
+export function keepQueueTask(waiting: boolean): Promise<void> {
+  queueTask = queueTask
+    .then(async () => {
+      await remindUnsent(waiting);
+      if ((await TaskManager.isTaskRegisteredAsync(QUEUE_TASK)) === waiting) return;
+      if (waiting) await BackgroundTask.registerTaskAsync(QUEUE_TASK, { minimumInterval: 15 });
+      else await BackgroundTask.unregisterTaskAsync(QUEUE_TASK);
+    })
+    // The open app still sends the queue; nothing on screen depends on this.
+    .catch(() => undefined);
+  return queueTask;
 }
 
 function startGeofence(lat: number, lng: number, radiusM: number): Promise<void> {

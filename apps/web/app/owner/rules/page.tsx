@@ -412,7 +412,7 @@ export default function RulesPage() {
           server rejected — this form has a dozen of them. */}
 
       {/* ---- 1. working week ------------------------------------------- */}
-      <RuleCard {...cardProps('week')} tone="brand">
+      <RuleCard {...cardProps('week')}>
         <DefaultCaption hasGroups={variants.week.length > 0} />
         <WeekFields
           value={{ weekOffDays: current.weekOffDays }}
@@ -439,7 +439,7 @@ export default function RulesPage() {
       </RuleCard>
 
       {/* ---- 2. day cutoffs ------------------------------------------- */}
-      <RuleCard {...cardProps('cutoffs')} tone="accent">
+      <RuleCard {...cardProps('cutoffs')}>
         <DefaultCaption hasGroups={variants.cutoffs.length > 0} />
         <CutoffFields
           value={{
@@ -450,6 +450,10 @@ export default function RulesPage() {
           onChange={(v) => {
             setDraft((d) => ({ ...d, ...v }));
           }}
+        />
+        <LateReasonField
+          required={current.lateReasonRequired}
+          onChange={(lateReasonRequired) => setDraft((d) => ({ ...d, lateReasonRequired }))}
         />
         <GroupList
           section="cutoffs"
@@ -478,7 +482,7 @@ export default function RulesPage() {
         — but they are separate questions, and an owner looking for "working hours" needs
         to be able to find them under that name rather than inside a card about cutoffs.
       */}
-      <RuleCard {...cardProps('hours')} tone="present">
+      <RuleCard {...cardProps('hours')}>
         <DefaultCaption hasGroups={variants.hours.length > 0} />
         <HoursFields
           value={{
@@ -508,7 +512,7 @@ export default function RulesPage() {
       </RuleCard>
 
       {/* ---- 4. how a punch is proved ---------------------------------- */}
-      <RuleCard {...cardProps('check')} tone="checkin">
+      <RuleCard {...cardProps('check')}>
         <DefaultCaption hasGroups={variants.check.length > 0} />
         <CheckFields
           value={{
@@ -538,7 +542,7 @@ export default function RulesPage() {
       </RuleCard>
 
       {/* ---- 5. office area -------------------------------------------- */}
-      <RuleCard {...cardProps('area')} tone="weekoff">
+      <RuleCard {...cardProps('area')}>
         <p className="text-body text-ink3">Checked on every punch, in both modes above.</p>
         <DefaultCaption hasGroups={variants.area.length > 0} />
         <AreaFields
@@ -559,7 +563,7 @@ export default function RulesPage() {
       </RuleCard>
 
       {/* ---- 6. employee IDs ------------------------------------------ */}
-      <RuleCard {...cardProps('ids')} tone="bronze">
+      <RuleCard {...cardProps('ids')}>
         {data.employeeIdLocked ? (
           <>
             <p className="text-body text-ink2">
@@ -641,7 +645,7 @@ export default function RulesPage() {
             </dl>
 
             {!/^[A-Z]{2,5}$/.test(current.empIdPrefix) && (
-              <p role="alert" className="mt-2 text-label text-leave">
+              <p role="alert" className="mt-2 text-label text-absent">
                 The prefix has to be two to five letters, e.g. GFD.
               </p>
             )}
@@ -664,7 +668,7 @@ export default function RulesPage() {
       </RuleCard>
 
       {/* ---- 7. pay defaults ------------------------------------------ */}
-      <RuleCard {...cardProps('pay')} tone="warn">
+      <RuleCard {...cardProps('pay')}>
         <p className="text-body text-ink3">
           Applied to each employee&rsquo;s first compensation record when you approve them.
           Changing these does not touch anybody already on the roster — each person&rsquo;s own
@@ -702,7 +706,7 @@ export default function RulesPage() {
       </RuleCard>
 
       {/* ---- 8. paid leave -------------------------------------------- */}
-      <RuleCard {...cardProps('leave')} tone="leave">
+      <RuleCard {...cardProps('leave')}>
         <DefaultCaption hasGroups={variants.leave.length > 0} />
         <LeaveFields
           value={{ paidLeavePerMonth: current.paidLeavePerMonth }}
@@ -731,7 +735,7 @@ export default function RulesPage() {
         the other in the data, so what these settings actually control is how much of the
         guessing the product refuses to do.
       */}
-      <RuleCard {...cardProps('overtime')} tone="holiday">
+      <RuleCard {...cardProps('overtime')}>
         <DefaultCaption hasGroups={variants.overtime.length > 0} />
         <OvertimeFields
           value={{
@@ -795,7 +799,7 @@ export default function RulesPage() {
                 : `${dirtyCards.length} rules have unsaved changes.`}
             </p>
             {blockedCards.length > 0 && (
-              <p className="mt-0.5 text-label text-leave">
+              <p className="mt-0.5 text-label text-absent">
                 Finish the groups in {blockedCards.map((card) => CARD_TITLE[card]).join(', ')}{' '}
                 first.
               </p>
@@ -851,7 +855,7 @@ function CardActions({
   return (
     <div className="mt-6 border-t border-line pt-4">
       {problems.length > 0 && (
-        <ul role="alert" className="mb-3 space-y-1 text-label text-leave">
+        <ul role="alert" className="mb-3 space-y-1 text-label text-absent">
           {problems.map((problem) => (
             <li key={problem}>{problem}</li>
           ))}
@@ -1044,7 +1048,7 @@ function GroupList<S extends RuleSection>({
                       />
                     </div>
                     {variant.memberIds.length === 0 && (
-                      <p role="alert" className="mt-1.5 text-label text-leave">
+                      <p role="alert" className="mt-1.5 text-label text-absent">
                         Tick at least one employee, or remove the group.
                       </p>
                     )}
@@ -1114,7 +1118,7 @@ function WeekFields({
           })}
         </div>
         {value.weekOffDays.length === 7 && (
-          <p role="alert" className="mt-2 text-label text-leave">
+          <p role="alert" className="mt-2 text-label text-absent">
             At least one day has to be a working day.
           </p>
         )}
@@ -1153,11 +1157,56 @@ function CutoffFields({
         />
       </div>
       {value.halfDayAfter >= value.absentAfter && (
-        <p role="alert" className="mt-3 text-label text-leave">
+        <p role="alert" className="mt-3 text-label text-absent">
           The absent cutoff has to be later than the half-day cutoff.
         </p>
       )}
     </>
+  );
+}
+
+/** 0047 — for the whole company, so it sits beside the cutoffs and not inside a group. */
+function LateReasonField({
+  required,
+  onChange,
+}: {
+  required: boolean;
+  onChange: (required: boolean) => void;
+}) {
+  const options = [
+    {
+      value: false,
+      label: 'Optional',
+      hint: 'Nothing is asked. The employee can write a reason on their Live page.',
+    },
+    {
+      value: true,
+      label: 'Required',
+      hint: 'The app asks right after the check-in, and reminds twice that day until it is written.',
+    },
+  ];
+  return (
+    <fieldset className="mt-4">
+      <legend className="text-label font-medium text-ink2">Reason for arriving late</legend>
+      {options.map((option) => (
+        <label key={option.label} className="mt-2 flex items-start gap-2 text-body">
+          <input
+            type="radio"
+            name="late-reason"
+            checked={required === option.value}
+            onChange={() => onChange(option.value)}
+            className="mt-1"
+          />
+          <span>
+            {option.label}
+            <span className="block text-label text-ink3">{option.hint}</span>
+          </span>
+        </label>
+      ))}
+      <p className="mt-2 text-label text-ink3">
+        A late check-in is always recorded, with or without a reason.
+      </p>
+    </fieldset>
   );
 }
 
@@ -1190,7 +1239,7 @@ function HoursFields({
         a rejection here costs every other rule on the page its save too.
       */}
       {value.minHalfDayMinutes > value.minFullDayMinutes && (
-        <p role="alert" className="mt-3 text-label text-leave">
+        <p role="alert" className="mt-3 text-label text-absent">
           A half day cannot require more time than a full day.
         </p>
       )}

@@ -926,7 +926,7 @@ describe('§6.3 the punch route enforces the geofence', () => {
  * per day is the whole design. Beta's owner has punched nothing, and its cutoff is
  * 10:45, so the two instants below are unambiguously either side of it.
  */
-describe('a late check-in has to say why', () => {
+describe('a late check-in and its reason', () => {
   const office = { lat: 28.6139, lng: 77.209, accuracy: 8 };
 
   /*
@@ -953,15 +953,18 @@ describe('a late check-in has to say why', () => {
       },
     });
 
-  it('REFUSES ONE THAT DOES NOT, and says what the cutoff was', async () => {
+  it('RECORDS ONE THAT DOES NOT, with no reason yet', async () => {
     const res = await checkIn({ punchedAt: at('12:00') });
+    expect(res.statusCode, res.body).toBe(201);
+    await drainOnce({ db: h.outbox, pool: h.pool });
 
-    expect(res.statusCode, res.body).toBe(428);
-    expect(res.json().error.code).toBe('LATE_REASON_REQUIRED');
-    // The numbers, not just the refusal: the app puts "after 10:45" in front of the
-    // person, and a message that only says "late" cannot.
-    expect(res.json().error.details.halfDayAfter).toBe('10:45');
-    expect(res.json().error.details.lateByMinutes).toBe(75);
+    const { rows } = await h.superuser.query(
+      `SELECT a.id, a.day_status, a.is_late, lr.reason
+         FROM attendance a LEFT JOIN late_reasons lr ON lr.attendance_id = a.id
+        WHERE a.user_id = $1 AND a.work_date = $2`,
+      [beta.ownerId, todayInIndia],
+    );
+    expect(rows[0]).toMatchObject({ day_status: 'half_day', is_late: true, reason: null });
   });
 
   it('refuses a blank one, and one too short to explain anything', async () => {

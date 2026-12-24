@@ -3,14 +3,28 @@ import { StyleSheet, Text, View } from 'react-native';
 import { messageOf } from '../../src/api/errors';
 import { useApiData } from '../../src/api/useApiData';
 import { printSlip, type SlipPayload } from '../../src/payroll/slip';
+import { useUser } from '../../src/session/SessionContext';
 import { Banner, Button, Group, ListRow, Loading, MonthSwitcher, Screen, Section } from '../../src/ui/components';
-import { formatMinutes, formatMoney } from '../../src/ui/format';
+import { formatMinutes, formatMoney, formatWorkDate, localDateOf } from '../../src/ui/format';
 import { colors, fonts } from '../../src/ui/theme';
+
+const KIND = {
+  present: 'Present',
+  half_day: 'Half day',
+  paid_leave: 'Paid leave',
+  week_off: 'Week off',
+  holiday: 'Holiday',
+} as const;
 
 /** GET /me/salary (employee.routes.ts): what the screen and the slip show. */
 interface SalaryPayload extends SlipPayload {
   today?: string;
-  months: (SlipPayload['months'][number] & { overtimeRate: string | null })[];
+  months: (SlipPayload['months'][number] & {
+    overtimeRate: string | null;
+    unitSalary: string;
+    /** Absent from an older API. */
+    days?: { date: string; kind: keyof typeof KIND | null; amount: string | null }[];
+  })[];
   totals: SlipPayload['totals'] & {
     overtimePay: string;
     grossEarned: string;
@@ -21,6 +35,7 @@ interface SalaryPayload extends SlipPayload {
 
 const WARNING_TEXT: Record<string, string> = {
   NO_SALARY_CONFIGURED: 'No salary set for this month',
+  SALARY_STARTS_LATER: 'No salary was set for some earlier days',
   NEGATIVE_PAYABLE_CLAMPED: 'Deductions were more than earnings; pay held at zero',
   ATTENDANCE_EXCEEDS_MONTH: 'Attendance needs correcting',
   HALF_DAYS_EXCEED_PRESENT: 'Half days need checking',
@@ -28,6 +43,7 @@ const WARNING_TEXT: Record<string, string> = {
 
 /** The website's Payroll screen: the month's days, the pay, and the salary slip. */
 export default function Payroll() {
+  const user = useUser();
   const [month, setMonth] = useState<string | null>(null);
   const [printing, setPrinting] = useState(false);
   const [slipError, setSlipError] = useState<string | null>(null);
@@ -35,18 +51,27 @@ export default function Payroll() {
     month ? `/me/salary?period=${month}` : '/me/salary',
   );
 
-  if (!data && loading) return <Loading />;
+  if (!data && loading && month === null) return <Loading />;
+
+  const current = (data?.today ?? localDateOf(new Date().toISOString(), user.timezone)).slice(0, 7);
+  const shown = month ?? data?.from.slice(0, 7) ?? current;
+  const switcher = (
+    <MonthSwitcher month={shown} current={current} onChange={(next) => setMonth(next === current ? null : next)} />
+  );
   if (!data) {
     return (
       <Screen onRefresh={() => void reload()} refreshing={loading}>
-        <Banner tone="error">{messageOf(error)}</Banner>
-        <Button label="Try again" onPress={() => void reload()} />
+        {switcher}
+        {loading ? null : (
+          <>
+            <Banner tone="error">{messageOf(error)}</Banner>
+            <Button label="Try again" onPress={() => void reload()} />
+          </>
+        )}
       </Screen>
     );
   }
 
-  const current = (data.today ?? data.to).slice(0, 7);
-  const shown = month ?? data.from.slice(0, 7);
   const { totals, months } = data;
   const configured = totals.payable !== null;
   const money = (value: string) => (configured ? formatMoney(value) : '—');
@@ -65,7 +90,10 @@ export default function Payroll() {
     { label: 'Week off', value: totals.weekOffDays, ink: colors.ink },
     { label: 'Holiday', value: totals.holidayDays, ink: colors.holiday },
   ];
-  const monthly = months[months.length - 1]?.monthlySalary ?? null;
+  const last = months[months.length - 1];
+  const monthly = last?.monthlySalary ?? null;
+  // Newest first: what today added is the first thing looked for.
+  const earned = [...(last?.days ?? [])].reverse();
 
   async function slip() {
     if (!data) return;
@@ -82,7 +110,7 @@ export default function Payroll() {
 
   return (
     <Screen onRefresh={() => void reload()} refreshing={loading}>
-      <MonthSwitcher month={shown} current={current} onChange={(next) => setMonth(next === current ? null : next)} />
+      {switcher}
       {error ? <Banner tone="error">{messageOf(error)}</Banner> : null}
       {[...flags].map((flag) => (
         <Banner key={flag} tone="warn">
@@ -103,7 +131,8 @@ export default function Payroll() {
       <Section>Pay</Section>
       <Group>
         <ListRow label="Monthly salary" value={formatMoney(monthly)} />
-        <ListRow label="Earned" value={money(totals.grossEarned)} />
+        <ListRow label="One day" value={last && monthly ? formatMoney(last.unitSalary) : '—'} />
+        <ListRow label={shown === current ? 'Earned till today' : 'Earned'} value={money(totals.grossEarned)} />
         <ListRow
           label={totals.overtimeMinutes > 0 ? `Overtime · ${formatMinutes(totals.overtimeMinutes)}` : 'Overtime'}
           value={money(totals.overtimePay)}
@@ -120,6 +149,22 @@ export default function Payroll() {
         />
       </Group>
       {slipError ? <Banner tone="error">{slipError}</Banner> : null}
+
+      {configured && earned.length > 0 ? (
+        <>
+          <Section>Day by day</Section>
+          <Group>
+            {earned.map((day, index) => (
+              <ListRow
+                key={day.date}
+                label={`${formatWorkDate(day.date)} · ${day.kind ? KIND[day.kind] : 'Overtime'}`}
+                value={formatMoney(day.amount)}
+                last={index === earned.length - 1}
+              />
+            ))}
+          </Group>
+        </>
+      ) : null}
     </Screen>
   );
 }

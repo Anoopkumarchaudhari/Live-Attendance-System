@@ -37,6 +37,23 @@ export async function currentWifi(): Promise<WifiEvidence | null> {
   }
 }
 
+/** Calls back when the phone gets a connection, of any kind. */
+export function onConnected(listener: () => void): () => void {
+  return NetInfo.addEventListener((state) => {
+    if (state.isConnected) listener();
+  });
+}
+
+/** Calls back when the internet returns after being seen to be gone, not for one already there. */
+export function onReconnected(listener: () => void): () => void {
+  let down = false;
+  return NetInfo.addEventListener((state) => {
+    const up = state.isConnected === true && state.isInternetReachable !== false;
+    if (up && down) listener();
+    down = !up;
+  });
+}
+
 /** Calls back whenever the phone joins or leaves a network while the app is open. */
 export function onNetworkChange(listener: (wifi: WifiEvidence | null) => void): () => void {
   return NetInfo.addEventListener((state) => listener(wifiOf(state)));

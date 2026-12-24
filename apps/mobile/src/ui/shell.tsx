@@ -1,19 +1,20 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { AppState, Image, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Alert, AppState, Image, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { usePathname, useRouter } from 'expo-router';
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
 import { api } from '../api/client';
 import { useApiData } from '../api/useApiData';
 import type { Notices } from '../notices/types';
-import { useUser } from '../session/SessionContext';
-import { Credits } from './components';
+import { useSession, useUser } from '../session/SessionContext';
+import { onConnected } from '../wifi/currentWifi';
+import { BarWave, Credits } from './components';
 import { Icon, type IconName } from './icons';
 import { colors, fonts, space } from './theme';
 
 /**
- * THE SHELL (the Golden look, 1.0.3): a bronze header that names the screen, with the
- * person's name on Live; a bronze tab bar with the gold Live disc raised in the middle,
+ * THE SHELL (the Golden look, 1.0.3): a light gold header with the person's photo, name
+ * and company on every screen; a light gold tab bar with the gold Live disc raised in the middle,
  * because punching is why staff open the app; and More, which opens the rest as a sheet.
  */
 
@@ -24,8 +25,8 @@ import { colors, fonts, space } from './theme';
  */
 const NOTICES_POLL_MS = 5 * 60_000;
 
-type ShellData = { notices: Notices | null; reloadNotices: () => void; photo: string | null };
-const ShellContext = createContext<ShellData>({ notices: null, reloadNotices: () => {}, photo: null });
+type ShellData = { notices: Notices | null; reloadNotices: () => void; photo: string | null; reloadPhoto: () => void };
+const ShellContext = createContext<ShellData>({ notices: null, reloadNotices: () => {}, photo: null, reloadPhoto: () => {} });
 
 /** The bell's count, the Live screen's notices and the person's photo. */
 export function useShellNotices(): ShellData {
@@ -35,7 +36,7 @@ export function useShellNotices(): ShellData {
 export function ShellProvider({ children }: { children: ReactNode }) {
   const notices = useApiData<Notices>('/me/notices');
   const { reload } = notices;
-  const photo = useOwnPhoto();
+  const { photo, reloadPhoto } = useOwnPhoto();
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => {
@@ -63,43 +64,42 @@ export function ShellProvider({ children }: { children: ReactNode }) {
     };
   }, [reload]);
   const reloadNotices = useCallback(() => void reload(), [reload]);
-  const value = useMemo(() => ({ notices: notices.data, reloadNotices, photo }), [notices.data, reloadNotices, photo]);
+  const value = useMemo(() => ({ notices: notices.data, reloadNotices, photo, reloadPhoto }), [notices.data, reloadNotices, photo, reloadPhoto]);
   return <ShellContext.Provider value={value}>{children}</ShellContext.Provider>;
 }
 
 /**
  * The person's own photo beside their name (/me/profile, a signed link that expires), so
- * it is read once each time the app opens. No photo, or no signal: the initials stand in.
+ * it is read each time the app opens, again for the full-size view, and once connected when
+ * the app opened with no signal. No photo, or no signal: the initials stand in.
  */
-function useOwnPhoto(): string | null {
+function useOwnPhoto(): { photo: string | null; reloadPhoto: () => void } {
   const [url, setUrl] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
+  const missed = useRef(false);
+  const reloadPhoto = useCallback(() => {
+    missed.current = false;
     api<{ user?: { photoUrl?: string | null } }>('/me/profile')
-      .then((me) => {
-        if (alive) setUrl(me.user?.photoUrl ?? null);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
+      .then((me) => setUrl(me.user?.photoUrl ?? null))
+      .catch(() => {
+        missed.current = true;
+      });
   }, []);
-  return url;
+  useEffect(() => {
+    reloadPhoto();
+    return onConnected(() => {
+      if (missed.current) reloadPhoto();
+    });
+  }, [reloadPhoto]);
+  return { photo: url, reloadPhoto };
 }
 
-/** The header's title for each screen. Live ('/') shows the person instead. */
-const TITLES: Record<string, string> = {
-  dashboard: 'Dashboard',
-  attendance: 'Attendance',
-  payroll: 'Payroll',
-  rules: 'Rules',
-  holidays: 'Holidays',
-  announcements: 'Notifications',
-  leave: 'Leave',
-  profile: 'Profile',
-  'auto-checkin': 'Auto check-in',
-  password: 'Reset password',
-};
+/** Signing out always asks first, from More and from Profile. */
+export function confirmSignOut(signOut: () => Promise<void>): void {
+  Alert.alert('Sign out of Vision?', 'You will need your email and password to sign in again.', [
+    { text: 'Cancel', style: 'cancel' },
+    { text: 'Sign out', style: 'destructive', onPress: () => void signOut() },
+  ]);
+}
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
@@ -118,66 +118,85 @@ function Avatar({ size }: { size: number }) {
   );
 }
 
+/** All of the person's photo, on the whole screen. A tap or Back closes it. */
+function FullPhoto({ uri, onClose }: { uri: string; onClose: () => void }) {
+  return (
+    <Modal animationType="fade" onRequestClose={onClose}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Close photo" onPress={onClose} style={styles.full}>
+        <Image source={{ uri }} style={styles.fullPhoto} resizeMode="contain" />
+        <View style={styles.fullClose}>
+          <Icon name="close" size={24} color={colors.navActive} />
+        </View>
+      </Pressable>
+    </Modal>
+  );
+}
+
+/** The person, on every screen: a tap opens Profile, and on Profile the photo itself. */
 export function AppHeader({ onBell }: { onBell: () => void }) {
   const user = useUser();
-  const { notices } = useShellNotices();
+  const { notices, photo, reloadPhoto } = useShellNotices();
+  const [photoOpen, setPhotoOpen] = useState(false);
   const insets = useSafeAreaInsets();
   const unread = notices?.unread ?? 0;
   const router = useRouter();
-  const route = usePathname().replace(/^\//, '');
-  const title = TITLES[route];
-  const back = IN_MORE.has(route);
+  const screen = usePathname().replace(/^\//, '');
+  const back = IN_MORE.has(screen);
+  const onProfile = screen === 'profile';
 
   return (
     <View style={[styles.header, { paddingTop: insets.top + 10 }]}>
-      {title ? (
-        <View style={styles.who}>
-          {back ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Back"
-              onPress={() => (router.canGoBack() ? router.back() : router.navigate('/'))}
-              style={styles.back}
-              hitSlop={4}
-            >
-              <Icon name="chevronLeft" size={24} strokeWidth={2.2} color={colors.navText} />
-            </Pressable>
-          ) : null}
-          <View style={styles.titleBlock}>
-            <Text accessibilityRole="header" style={styles.title} numberOfLines={1}>
-              {title}
-            </Text>
-            <Text style={styles.company} numberOfLines={1}>
-              {user.companyName}
-            </Text>
-          </View>
-        </View>
-      ) : (
-        <View style={styles.who}>
+      <BarWave />
+      <View style={styles.who}>
+        {back ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            onPress={() => (router.canGoBack() ? router.back() : router.navigate('/'))}
+            style={styles.back}
+            hitSlop={4}
+          >
+            <Icon name="chevronLeft" size={24} strokeWidth={2.2} color={colors.barInk} />
+          </Pressable>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${user.name}, ${user.companyName}. ${onProfile ? 'View photo' : 'Profile'}`}
+          disabled={onProfile && !photo}
+          onPress={() => {
+            if (!onProfile) return router.navigate('/profile');
+            // Its link lasts minutes: a new one, in case the app has been open longer.
+            reloadPhoto();
+            setPhotoOpen(true);
+          }}
+          style={({ pressed }) => [styles.me, pressed && styles.mePressed]}
+          hitSlop={4}
+        >
           <Avatar size={40} />
           <View style={styles.titleBlock}>
-            <Text accessibilityRole="header" style={styles.name} numberOfLines={1}>
+            <Text style={styles.name} numberOfLines={1}>
               {user.name}
             </Text>
             <Text style={styles.company} numberOfLines={1}>
               {user.companyName}
             </Text>
           </View>
-        </View>
-      )}
+        </Pressable>
+      </View>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={unread > 0 ? `Notifications, ${unread} unread` : 'Notifications'}
         onPress={onBell}
         style={({ pressed }) => [styles.bell, pressed && styles.bellPressed]}
       >
-        <Icon name="bell" size={20} color={colors.navText} />
+        <Icon name="bell" size={22} strokeWidth={1.8} color={colors.barInk} />
         {unread > 0 ? (
           <View style={styles.badge}>
             <Text style={styles.badgeText}>{unread > 9 ? '9+' : unread}</Text>
           </View>
         ) : null}
       </Pressable>
+      {photoOpen && photo ? <FullPhoto uri={photo} onClose={() => setPhotoOpen(false)} /> : null}
     </View>
   );
 }
@@ -213,7 +232,7 @@ export function VisionTabBar({ state, navigateToTab }: BottomTabBarProps) {
         onPress={() => go(item.route)}
         style={styles.tab}
       >
-        <Icon name={item.icon} strokeWidth={active ? 2.2 : 1.8} color={active ? colors.navActive : colors.navIdle} />
+        <Icon name={item.icon} strokeWidth={active ? 2.2 : 1.8} color={active ? colors.barInk : colors.barIdle} />
         <Text style={[styles.tabLabel, active && styles.tabLabelActive]} numberOfLines={1}>
           {item.label}
         </Text>
@@ -237,7 +256,7 @@ export function VisionTabBar({ state, navigateToTab }: BottomTabBarProps) {
         {({ pressed }) => (
           <>
             <View style={[styles.disc, pressed && styles.discPressed]}>
-              <Icon name="live" size={24} strokeWidth={2.1} color={colors.onBrand} />
+              <Icon name="live" size={26} strokeWidth={2.1} color={colors.barInk} />
             </View>
             <Text style={[styles.tabLabel, liveActive && styles.tabLabelActive]}>Live</Text>
           </>
@@ -250,7 +269,7 @@ export function VisionTabBar({ state, navigateToTab }: BottomTabBarProps) {
         onPress={() => setMoreOpen(true)}
         style={styles.tab}
       >
-        <Icon name="more" strokeWidth={moreActive ? 2.2 : 1.8} color={moreActive ? colors.navActive : colors.navIdle} />
+        <Icon name="more" strokeWidth={moreActive ? 2.2 : 1.8} color={moreActive ? colors.barInk : colors.barIdle} />
         <Text style={[styles.tabLabel, moreActive && styles.tabLabelActive]}>More</Text>
       </Pressable>
 
@@ -278,8 +297,7 @@ const GROUPS: { route: string; label: string; icon: IconName }[][] = [
 
 /**
  * The rest of the app as a sheet, grouped the way an iPhone's Settings are. Sign out
- * lives on Profile, behind its own confirmation, and never here: a second tap on More
- * used to land on it (VIS-023).
+ * is last and asks first: a second tap on More used to land on it (VIS-023).
  */
 function MoreSheet({
   open,
@@ -291,6 +309,7 @@ function MoreSheet({
   go: (route: string) => void;
 }) {
   const user = useUser();
+  const { signOut } = useSession();
   const { notices } = useShellNotices();
   const insets = useSafeAreaInsets();
   const unread = notices?.unread ?? 0;
@@ -309,47 +328,53 @@ function MoreSheet({
           </Pressable>
         </View>
 
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={`${user.name}. Profile`}
-          onPress={() => go('profile')}
-          style={({ pressed }) => [styles.group, styles.profileRow, pressed && styles.rowPressed]}
-        >
-          <Avatar size={42} />
-          <View style={styles.profileText}>
-            <Text style={styles.profileName} numberOfLines={1}>
-              {user.name}
-            </Text>
-            <Text style={styles.profileHint}>Profile</Text>
-          </View>
-          <Icon name="chevronRight" size={18} color={colors.ink3} />
-        </Pressable>
+        <ScrollView style={styles.menuScroll} contentContainerStyle={styles.menuRows} bounces={false}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${user.name}. Profile`}
+            onPress={() => go('profile')}
+            style={({ pressed }) => [styles.group, styles.profileRow, pressed && styles.rowPressed]}
+          >
+            <Avatar size={42} />
+            <View style={styles.profileText}>
+              <Text style={styles.profileName} numberOfLines={1}>
+                {user.name}
+              </Text>
+              <Text style={styles.profileHint}>Profile</Text>
+            </View>
+            <Icon name="chevronRight" size={18} color={colors.ink3} />
+          </Pressable>
 
-        {GROUPS.map((group, g) => (
-          <View key={g} style={styles.group}>
-            {group.map((item, i) => (
-              <MenuRow
-                key={item.route}
-                icon={item.icon}
-                label={item.label}
-                badge={item.route === 'announcements' && unread > 0 ? unread : 0}
-                last={i === group.length - 1 && g !== GROUPS.length - 1}
-                onPress={() => go(item.route)}
-              />
-            ))}
-            {g === GROUPS.length - 1 ? (
-              <MenuRow
-                icon="key"
-                label="Reset password"
-                badge={0}
-                last
-                onPress={() => go('password')}
-              />
-            ) : null}
-          </View>
-        ))}
+          {GROUPS.map((group, g) => (
+            <View key={g} style={styles.group}>
+              {group.map((item, i) => (
+                <MenuRow
+                  key={item.route}
+                  icon={item.icon}
+                  label={item.label}
+                  badge={item.route === 'announcements' && unread > 0 ? unread : 0}
+                  last={i === group.length - 1 && g !== GROUPS.length - 1}
+                  onPress={() => go(item.route)}
+                />
+              ))}
+              {g === GROUPS.length - 1 ? (
+                <MenuRow
+                  icon="key"
+                  label="Reset password"
+                  badge={0}
+                  last
+                  onPress={() => go('password')}
+                />
+              ) : null}
+            </View>
+          ))}
 
-        <Credits />
+          <View style={styles.group}>
+            <MenuRow icon="signout" label="Sign out" badge={0} danger last onPress={() => confirmSignOut(signOut)} />
+          </View>
+
+          <Credits />
+        </ScrollView>
       </View>
     </Modal>
   );
@@ -360,12 +385,14 @@ function MenuRow({
   label,
   badge,
   last,
+  danger = false,
   onPress,
 }: {
   icon: IconName;
   label: string;
   badge: number;
   last: boolean;
+  danger?: boolean;
   onPress: () => void;
 }) {
   return (
@@ -379,13 +406,13 @@ function MenuRow({
         <Icon name={icon} size={18} strokeWidth={2} color={colors.navActive} />
       </View>
       <View style={[styles.menuRowBody, !last && styles.menuRowLine]}>
-        <Text style={styles.menuLabel}>{label}</Text>
+        <Text style={[styles.menuLabel, danger && styles.menuDanger]}>{label}</Text>
         {badge > 0 ? (
           <View style={styles.rowBadge}>
             <Text style={styles.badgeText}>{badge > 9 ? '9+' : badge}</Text>
           </View>
         ) : null}
-        <Icon name="chevronRight" size={18} color={colors.ink3} />
+        {danger ? null : <Icon name="chevronRight" size={18} color={colors.ink3} />}
       </View>
     </Pressable>
   );
@@ -393,7 +420,7 @@ function MenuRow({
 
 const styles = StyleSheet.create({
   header: {
-    backgroundColor: colors.nav,
+    backgroundColor: colors.bar,
     paddingHorizontal: space.lg,
     paddingBottom: space.md,
     flexDirection: 'row',
@@ -402,12 +429,16 @@ const styles = StyleSheet.create({
     gap: space.md,
   },
   who: { flexDirection: 'row', alignItems: 'center', gap: space.md, flexShrink: 1 },
+  me: { flexDirection: 'row', alignItems: 'center', gap: space.md, flexShrink: 1 },
+  full: { flex: 1, backgroundColor: colors.nav },
+  fullPhoto: { flex: 1 },
+  fullClose: { position: 'absolute', top: 48, right: 16, width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  mePressed: { opacity: 0.6 },
   titleBlock: { gap: 2, flexShrink: 1 },
-  back: { width: 44, height: 44, marginLeft: -12, alignItems: 'center', justifyContent: 'center' },
-  title: { fontFamily: fonts.bodyBold, fontSize: 28, lineHeight: 34, letterSpacing: -0.5, color: colors.navText },
-  name: { fontFamily: fonts.bodyBold, fontSize: 20, lineHeight: 25, letterSpacing: -0.2, color: colors.navText },
-  company: { fontFamily: fonts.body, fontSize: 12, lineHeight: 16, color: colors.navMuted },
-  avatar: { backgroundColor: 'rgba(255,246,224,0.08)' },
+  back: { width: 44, height: 44, marginLeft: -12, marginRight: -space.md, alignItems: 'center', justifyContent: 'center' },
+  name: { fontFamily: fonts.bodyBold, fontSize: 20, lineHeight: 25, letterSpacing: -0.2, color: colors.barInk },
+  company: { fontFamily: fonts.body, fontSize: 12, lineHeight: 16, color: colors.barIdle },
+  avatar: { backgroundColor: colors.barWave },
   avatarInitials: { backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center' },
   avatarText: { fontFamily: fonts.bodyBold, color: colors.onBrand },
   bell: {
@@ -415,11 +446,12 @@ const styles = StyleSheet.create({
     height: 44,
     borderRadius: 22,
     borderWidth: 1,
-    borderColor: colors.navLine,
+    borderColor: colors.barLine,
+    backgroundColor: colors.barButton,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  bellPressed: { backgroundColor: 'rgba(255,246,224,0.08)' },
+  bellPressed: { backgroundColor: colors.barWave },
   badge: {
     position: 'absolute',
     right: -4,
@@ -437,27 +469,29 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-end',
     justifyContent: 'space-around',
-    backgroundColor: colors.nav,
+    backgroundColor: colors.bar,
+    borderTopWidth: 1,
+    borderTopColor: colors.barLine,
     paddingTop: 6,
     paddingHorizontal: 4,
   },
   tab: { flex: 1, minHeight: 50, alignItems: 'center', justifyContent: 'flex-end', gap: 3 },
-  tabLabel: { fontFamily: fonts.bodyMedium, fontSize: 12, color: colors.navIdle },
-  tabLabelActive: { fontFamily: fonts.bodyBold, color: colors.navActive },
+  tabLabel: { fontFamily: fonts.bodyMedium, fontSize: 12, color: colors.barIdle },
+  tabLabelActive: { fontFamily: fonts.bodyBold, color: colors.barInk },
   discSlot: { width: 72, alignItems: 'center', justifyContent: 'flex-end', gap: 3 },
   disc: {
     width: 54,
     height: 54,
     marginTop: -28,
     borderRadius: 27,
-    borderWidth: 4,
-    borderColor: colors.nav,
-    backgroundColor: colors.accent,
+    borderWidth: 2,
+    borderColor: colors.barDiscEdge,
+    backgroundColor: colors.barDisc,
     alignItems: 'center',
     justifyContent: 'center',
-    elevation: 8,
+    elevation: 4,
   },
-  discPressed: { backgroundColor: colors.accentDeep },
+  discPressed: { backgroundColor: colors.barWave },
   backdrop: { flex: 1, backgroundColor: 'rgba(15,10,2,0.55)' },
   menu: {
     backgroundColor: colors.canvas,
@@ -466,7 +500,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.md,
     paddingTop: space.sm,
     gap: space.md,
+    maxHeight: '92%',
   },
+  menuScroll: { flexShrink: 1 },
+  menuRows: { gap: space.md },
   grabber: { alignSelf: 'center', width: 40, height: 5, borderRadius: 3, backgroundColor: colors.cardLine },
   menuHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 44, paddingLeft: 4 },
   menuTitle: { fontFamily: fonts.bodyBold, fontSize: 28, letterSpacing: -0.5, color: colors.ink },
@@ -503,6 +540,7 @@ const styles = StyleSheet.create({
   },
   menuRowLine: { borderBottomWidth: 1, borderBottomColor: colors.hairline },
   menuLabel: { flex: 1, fontFamily: fonts.body, fontSize: 16, color: colors.ink },
+  menuDanger: { color: colors.absent },
   rowBadge: {
     minWidth: 22,
     height: 22,

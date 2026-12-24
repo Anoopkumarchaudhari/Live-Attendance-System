@@ -37,6 +37,7 @@ function rules(patch: Partial<Rules> = {}): Rules {
     requireLocationPunch: true,
     requireQrPunch: false,
     phoneWithCard: false,
+    lateReasonRequired: true,
     empIdPrefix: 'EMP',
     empIdStart: 1000,
     empIdNext: 1004,
@@ -103,6 +104,7 @@ describe('cardsPayload', () => {
       workdayStart: '09:00',
       halfDayAfter: '10:30',
       absentAfter: '11:00',
+      lateReasonRequired: true,
     });
   });
 
@@ -181,7 +183,7 @@ describe('cardSummary', () => {
 
   it('prints clock times and durations the way the employee screen does', () => {
     expect(cardSummary('cutoffs', rules())).toBe(
-      'Starts 9:00 AM · Half day after 10:00 AM · Absent after 11:00 AM',
+      'Starts 9:00 AM · Half day after 10:00 AM · Absent after 11:00 AM · Late reason required',
     );
     expect(cardSummary('hours', rules({ minFullDayMinutes: 465 }))).toBe(
       'Full day 7h 45m · Half day 4h 00m',

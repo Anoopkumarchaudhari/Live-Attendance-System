@@ -15,7 +15,8 @@ import {
 import { useRouter } from 'expo-router';
 import type { WifiEvidence } from '@liveattendance/shared';
 import { api } from '../../src/api/client';
-import { ApiError, isUnreachable, messageOf } from '../../src/api/errors';
+import { ApiError, messageOf, NO_SERVER, shouldKeep } from '../../src/api/errors';
+import { useFormError } from '../../src/api/recover';
 import { useApiData } from '../../src/api/useApiData';
 import { WEB_URL } from '../../src/config';
 import type { Notices } from '../../src/notices/types';
@@ -32,7 +33,9 @@ import {
 import { newPunch, sendPunch, type Punch, type PunchResponse } from '../../src/punch/punch';
 import {
   checkoutAvailableIn,
+  liveLoaded,
   punchMode,
+  beforeNightCutoff,
   todayState,
   type AttendanceResponse,
   type MyRules,
@@ -40,14 +43,16 @@ import {
 } from '../../src/punch/today';
 import { useOutbox, useOutboxDrain } from '../../src/punch/useOutbox';
 import { offlineDay, readLastDay, saveLastDay } from '../../src/punch/lastDay';
-import { cancelCheckoutReminder, scheduleCheckoutReminder } from '../../src/auto/notify';
+import { loadAutoContext } from '../../src/auto/context';
+import { askForNotifications, cancelCheckoutReminder, remindLateReason, scheduleCheckoutReminder } from '../../src/auto/notify';
 import { syncAuto } from '../../src/auto/setup';
-import { autoCheckInAllowed } from '../../src/auto/window';
-import { currentWifi } from '../../src/wifi/currentWifi';
+import { autoCheckInAllowed, isLateAt } from '../../src/auto/window';
+import { currentWifi, onReconnected } from '../../src/wifi/currentWifi';
 import { useAutoCheckIn } from '../../src/wifi/useAutoCheckIn';
 import { useSession, useUser } from '../../src/session/SessionContext';
 import { UpdateCard } from '../../src/update/UpdateViews';
 import { Banner, Body, Button, Card, Group, Link, ListRow, Loading, Screen, Section, Small } from '../../src/ui/components';
+import { BackgroundRow } from '../../src/ui/BackgroundRow';
 import { DayRow } from '../../src/ui/DayRow';
 import { Icon } from '../../src/ui/icons';
 import { useShellNotices } from '../../src/ui/shell';
@@ -56,7 +61,16 @@ import { formatLongDate, formatMinutes, formatTime, formatWorkDate, localDateOf 
 import { LeaveTimeSheet, ReasonSheet } from '../../src/ui/sheets';
 import { alpha, colors, fonts, space } from '../../src/ui/theme';
 
-type Note = { tone: 'error' | 'success' | 'warn' | 'info'; text: string; action?: 'settings' | 'website' };
+type Note = {
+  tone: 'error' | 'success' | 'warn' | 'info';
+  text: string;
+  action?: 'settings' | 'website';
+  /** Gone by itself once this has happened: the punch was sent, or location is on again. */
+  until?: 'sent' | 'located';
+};
+
+/** Longest wait for everything on Live: a weak GPS must not keep anyone from checking in. */
+const OPEN_BY_MS = 6_000;
 
 /** Refusals the app can't resolve: face check-in is on the website until a later update. */
 const FACE_CODES = new Set([
@@ -90,11 +104,15 @@ export default function Today() {
   const [busy, setBusy] = useState<'in' | 'out' | 'sheet' | null>(null);
   const [note, setNote] = useState<Note | null>(null);
   const [asking, setAsking] = useState<Asking | null>(null);
-  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [sheetError, setSheetError] = useFormError();
   const [now, setNow] = useState(() => Date.now());
-  // The day as last seen, for a launch with no signal (VIS-001). undefined: not read yet.
+  // The day as last seen: drawn at once while the server is asked, and for a launch with
+  // no signal (VIS-001). undefined: not read yet.
   const [lastDay, setLastDay] = useState<AttendanceResponse | null | undefined>(undefined);
+  // And the rules as last seen, for the company's night cut-off.
+  const [lastRules, setLastRules] = useState<MyRules | null>(null);
   useEffect(() => {
+    void loadAutoContext().then((kept) => setLastRules(kept?.userId === user.id ? kept.rules : null));
     void readLastDay(user.id).then(setLastDay);
   }, [user.id]);
   useEffect(() => {
@@ -102,9 +120,13 @@ export default function Today() {
   }, [attendance.data, user.id]);
   const localToday = localDateOf(new Date(now).toISOString(), user.timezone);
   const offline = session.kind === 'signedIn' && session.offline;
+  const lastNight = beforeNightCutoff(new Date(now), {
+    timezone: user.timezone,
+    nightCutoff: (rules.data ?? lastRules)?.nightCutoff,
+  });
   const day =
     attendance.data ??
-    (lastDay !== undefined && (attendance.error || offline) ? offlineDay(lastDay, localToday, user.timezone) : null);
+    (lastDay || (lastDay === null && (attendance.error || offline)) ? offlineDay(lastDay ?? null, localToday, user.timezone, lastNight) : null);
 
   // Held punches count as made: they are on the phone, waiting only for a late reason.
   const inLine = [...queue.pending, ...queue.held];
@@ -115,9 +137,35 @@ export default function Today() {
     punchedAt: entry.punchedAt,
     workDate: localDateOf(entry.punchedAt, user.timezone),
   }));
-  const today: TodayState | null = day ? todayState(day, queued) : null;
+  const today: TodayState | null = day ? todayState(day, queued, lastNight) : null;
   const cooldownMs = today ? checkoutAvailableIn(today, now) : 0;
   const todayRow = day?.rows.find((row) => row.workDate === day.today);
+
+  /*
+   * A late arrival with no reason written (0047). The check-in is recorded; what is left is
+   * to ask: at once and twice more when the company requires it, else only by a button.
+   */
+  const lateRow =
+    attendance.data && todayRow?.isLate && todayRow.firstIn && !todayRow.lateReason && todayRow.dayStatus !== 'present'
+      ? todayRow
+      : null;
+  const reasonRequired = rules.data?.lateReasonRequired === true;
+  const lateOnPhone =
+    rules.data && today?.kind === 'live' && today.onPhone && isLateAt(new Date(today.firstIn), rules.data)
+      ? today.firstIn
+      : null;
+  const lateSince = reasonRequired ? (lateRow?.firstIn ?? lateOnPhone) : null;
+  /** The day already asked about since the app came to the front. */
+  const askedWhy = useRef<string | null>(null);
+  useEffect(() => {
+    if (!reasonRequired || !lateRow || askedWhy.current === lateRow.id || busy !== null || asking !== null) return;
+    askedWhy.current = lateRow.id;
+    setAsking({ kind: 'editLate', attendanceId: lateRow.id, text: '' });
+  }, [reasonRequired, lateRow, busy, asking]);
+  useEffect(() => {
+    // Without the day from the server there is no knowing that it was written.
+    if (rules.data && (attendance.data || lateSince)) void remindLateReason(lateSince);
+  }, [rules.data !== null, attendance.data !== null, lateSince]);
 
   // A clock for "working 3h 10m", and every second while the check-out cooldown runs.
   useEffect(() => {
@@ -129,6 +177,7 @@ export default function Today() {
   const sentBefore = useRef(queue.pending.length);
   useEffect(() => {
     if (queue.pending.length < sentBefore.current) void attendance.reload();
+    if (queue.pending.length === 0 && sentBefore.current > 0) setNote((now) => (now?.until === 'sent' ? null : now));
     sentBefore.current = queue.pending.length;
   }, [queue.pending.length, attendance.reload]);
 
@@ -140,15 +189,23 @@ export default function Today() {
   }, [attendance.reload, rules.reload, notices.reload, user.id]);
 
   function closeSheet() {
+    if (asking?.kind === 'editLate') {
+      askedWhy.current = asking.attendanceId;
+      // They will be reminded, so the phone must be allowed to show it.
+      if (reasonRequired) void askForNotifications();
+    }
     setAsking(null);
     setSheetError(null);
   }
 
   function keptOnPhone(punch: Punch) {
     closeSheet();
+    // So "A punch is not sent yet" can be shown if the phone stops Vision in the background.
+    void askForNotifications();
     setNote({
       tone: 'success',
       text: `${didText(punch, user.timezone)} Saved on this phone; it sends when you have signal.`,
+      until: 'sent',
     });
   }
 
@@ -189,7 +246,7 @@ export default function Today() {
         await opts.gpsFallback();
         return;
       }
-      if (isUnreachable(err)) {
+      if (shouldKeep(err)) {
         await enqueue(punch, user.id);
         keptOnPhone(punch);
         return;
@@ -241,6 +298,7 @@ export default function Today() {
               : {
                   tone: 'error',
                   text: position.message,
+                  until: 'located',
                   ...(position.reason === 'blocked' ? { action: 'settings' as const } : {}),
                 },
           );
@@ -265,6 +323,9 @@ export default function Today() {
             }
           : {}),
       });
+    } catch (err) {
+      // Whatever went wrong, the tap ends in words (a punch the full phone could not keep).
+      setNote({ tone: 'error', text: messageOf(err) });
     } finally {
       setBusy(null);
     }
@@ -275,6 +336,8 @@ export default function Today() {
     setSheetError(null);
     try {
       await run();
+    } catch (err) {
+      setSheetError(messageOf(err));
     } finally {
       setBusy(null);
     }
@@ -297,7 +360,7 @@ export default function Today() {
             body: { reason },
           });
           closeSheet();
-          setNote({ tone: 'success', text: 'Your reason was changed.' });
+          setNote({ tone: 'success', text: asking.text ? 'Your reason was changed.' : 'Your reason is saved.' });
           void attendance.reload();
         } catch (err) {
           setSheetError(messageOf(err));
@@ -351,7 +414,9 @@ export default function Today() {
   // Back to the front: the day may have changed, or a colleague's phone checked them in.
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (next) => {
-      if (next === 'active') refresh();
+      if (next !== 'active') return;
+      askedWhy.current = null;
+      refresh();
     });
     return () => subscription.remove();
   }, [refresh]);
@@ -375,9 +440,38 @@ export default function Today() {
     run: (wifi) => void punch('in', wifi),
   });
 
+  const mode = rules.data ? punchMode(rules.data) : 'phone';
+  const fence = rules.data?.geofence;
+  const office =
+    mode === 'phone' && fence && fence.lat !== null && fence.lng !== null && rules.data?.requireLocationPunch !== false
+      ? { lat: fence.lat, lng: fence.lng, radius: fence.radiusM, label: fence.label, strict: fence.strict }
+      : null;
+  const live = useLiveFix(office !== null);
+
+  // An error that is over does not stay on screen.
+  useEffect(() => {
+    if (live.problem === null) setNote((now) => (now?.until === 'located' ? null : now));
+  }, [live.problem]);
+  useEffect(
+    () => (note?.text === NO_SERVER ? onReconnected(() => setNote(null)) : undefined),
+    [note],
+  );
+
+  // The first time only: from then on the page stays, whatever is being read again.
+  const loaded = liveLoaded(attendance, rules, { needed: office !== null, ...live });
+  const [opened, setOpened] = useState(false);
+  useEffect(() => {
+    if (loaded) setOpened(true);
+  }, [loaded]);
+  useEffect(() => {
+    const timer = setTimeout(() => setOpened(true), OPEN_BY_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  // An automatic check-in has something to say or ask: show the page for it.
+  const speaking = busy !== null || note !== null || asking !== null;
+  if (!opened && !loaded && !speaking) return <Loading />;
   if (!day && attendance.loading) return <Loading />;
 
-  const mode = rules.data ? punchMode(rules.data) : 'phone';
   const info = notices.data;
   // The two days before today, newest first (the list comes newest first).
   // Today first (marked Live while checked in), then the two days before it.
@@ -385,15 +479,10 @@ export default function Today() {
     ...(todayRow ? [todayRow] : []),
     ...(day?.rows ?? []).filter((row) => row.workDate !== day?.today).slice(0, 2),
   ];
-  const fence = rules.data?.geofence;
-  const office =
-    fence && fence.lat !== null && fence.lng !== null && rules.data?.requireLocationPunch !== false
-      ? { lat: fence.lat, lng: fence.lng, radius: fence.radiusM, label: fence.label, strict: fence.strict }
-      : null;
 
   return (
     <Screen onRefresh={refresh} refreshing={attendance.loading}>
-      {offline ? (
+      {offline && !(attendance.data && !attendance.error) ? (
         <Banner tone="warn">Offline · punches are saved on this phone</Banner>
       ) : null}
       {attendance.error && !attendance.data ? (
@@ -509,9 +598,20 @@ export default function Today() {
                 </Small>
               </View>
               <Button label="Send now" variant="secondary" onPress={() => void flush(user.id)} />
+              <BackgroundRow last />
             </View>
           ) : null}
         </View>
+      ) : null}
+
+      {lateRow ? (
+        <Card title="You are late today">
+          <Button
+            label={reasonRequired ? 'Write reason' : 'Write reason (optional)'}
+            variant={reasonRequired ? 'primary' : 'secondary'}
+            onPress={() => setAsking({ kind: 'editLate', attendanceId: lateRow.id, text: '' })}
+          />
+        </Card>
       ) : null}
 
       {todayRow?.lateReason ? (
@@ -531,7 +631,7 @@ export default function Today() {
         </Card>
       ) : null}
 
-      {office && mode === 'phone' ? <WhereYouAre office={office} /> : null}
+      {office ? <WhereYouAre office={office} live={live} /> : null}
 
       <Group>
         <ListRow label="Request leave" icon="leave" onPress={() => router.navigate('/leave')} last />
@@ -563,8 +663,12 @@ export default function Today() {
       />
       <ReasonSheet
         visible={asking?.kind === 'editLate'}
-        title="Change your reason"
-        text="You can change it until the end of today."
+        title={asking?.kind === 'editLate' && !asking.text ? 'Why were you late?' : 'Change your reason'}
+        text={
+          asking?.kind === 'editLate' && !asking.text
+            ? 'Your check-in is saved.'
+            : 'You can change it until the end of today.'
+        }
         submitLabel="Save"
         initial={asking?.kind === 'editLate' ? asking.text : ''}
         busy={busy === 'sheet'}
@@ -759,10 +863,11 @@ function PunchTile({
  */
 function WhereYouAre({
   office,
+  live: { fix, problem, allow },
 }: {
   office: { lat: number; lng: number; radius: number; label: string | null; strict: boolean };
+  live: ReturnType<typeof useLiveFix>;
 }) {
-  const { fix, problem, allow } = useLiveFix(true);
   const distance = fix ? distanceMetres(fix, office) : null;
   const inside = distance !== null && distance <= office.radius;
   const tone = distance === null ? colors.ink2 : inside ? colors.present : colors.warn;
@@ -793,7 +898,10 @@ function WhereYouAre({
               )}
             </>
           ) : (
-            <Text style={[styles.whereDistance, { color: colors.ink2 }]}>Locating…</Text>
+            <View style={styles.pendingLine}>
+              <ActivityIndicator color={colors.brand} />
+              <Text style={[styles.whereDistance, { color: colors.ink2 }]}>Locating…</Text>
+            </View>
           )
         ) : (
           <>

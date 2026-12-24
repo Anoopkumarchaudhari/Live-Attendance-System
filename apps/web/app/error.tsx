@@ -60,7 +60,7 @@ export default function RouteError({
   return (
     <div className="mx-auto max-w-md px-4 pb-16 pt-[30px]">
       <div className="overflow-hidden rounded-card border border-line bg-surface">
-        <div aria-hidden="true" className="h-1 w-full bg-leave" />
+        <div aria-hidden="true" className="h-1 w-full bg-absent" />
         <div className="p-5">
           <h1 className="font-display text-h1 font-bold uppercase tracking-wide text-brand-ink">
             {described.title}
